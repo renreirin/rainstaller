@@ -1,9 +1,11 @@
 package state
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -128,5 +130,54 @@ func TestNormalizePathKeyAndBackupFilenameCaseInsensitive(t *testing.T) {
 	}
 	if filepath.Ext(b1) != ".bak" || len(b1) != 64+4 {
 		t.Fatalf("unexpected BackupFilename format: %q", b1)
+	}
+}
+
+func TestStateStoreConcurrentUpdatesPreserveAllGames(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	const numGames = 16
+
+	var wg sync.WaitGroup
+	errs := make(chan error, numGames)
+	for i := 0; i < numGames; i++ {
+		gameID := fmt.Sprintf("game-%d", i)
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			if err := store.Update(func(s *State) error {
+				gs := s.EnsureGame(id)
+				gs.DeployedRoot = filepath.Join(`C:\Games`, id)
+				gs.Mods["mod-"+id] = &InstalledMod{
+					ID:      "mod-" + id,
+					GameID:  id,
+					Version: "1.0.0",
+					Enabled: true,
+					Files:   []DeployedFile{{RelPath: "a.dll", SHA256: "abc", Size: 3}},
+				}
+				return nil
+			}); err != nil {
+				errs <- err
+			}
+		}(gameID)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent Update() error: %v", err)
+	}
+
+	got, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if len(got.Games) != numGames {
+		t.Fatalf("got %d games after concurrent updates, want %d", len(got.Games), numGames)
+	}
+	for i := 0; i < numGames; i++ {
+		id := fmt.Sprintf("game-%d", i)
+		if gs := got.Games[id]; gs == nil || gs.Mods["mod-"+id] == nil {
+			t.Fatalf("game %q missing after concurrent updates: %+v", id, gs)
+		}
 	}
 }

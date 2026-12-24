@@ -46,11 +46,12 @@ type InstalledMod struct {
 
 // DeployedFile records metadata for a single file managed by an installed mod.
 type DeployedFile struct {
-	RelPath  string `json:"relPath"`
-	SHA256   string `json:"sha256"`
-	Size     int64  `json:"size"`
-	BackedUp bool   `json:"backedUp"`
-	Preserve bool   `json:"preserve"`
+	RelPath            string `json:"relPath"`
+	SHA256             string `json:"sha256"`
+	Size               int64  `json:"size"`
+	BackedUp           bool   `json:"backedUp"`
+	Preserve           bool   `json:"preserve"`
+	PreservedOnDisable bool   `json:"preservedOnDisable,omitempty"`
 }
 
 // BackupEntry maps a normalized relative game path to its original backup blob under backups/<gameId>/.
@@ -113,7 +114,33 @@ func (st *Store) Path() string { return st.path }
 func (st *Store) Load() (*State, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return st.loadLocked()
+}
 
+// Save validates and atomically writes s to state.json.
+func (st *Store) Save(s *State) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.saveLocked(s)
+}
+
+// Update holds the store mutex across reload, mutation via fn, and atomic save
+// so concurrent updates to different games cannot overwrite each other.
+func (st *Store) Update(fn func(s *State) error) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	s, err := st.loadLocked()
+	if err != nil {
+		return err
+	}
+	if err := fn(s); err != nil {
+		return err
+	}
+	return st.saveLocked(s)
+}
+
+func (st *Store) loadLocked() (*State, error) {
 	raw, err := os.ReadFile(st.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -135,11 +162,7 @@ func (st *Store) Load() (*State, error) {
 	return &s, nil
 }
 
-// Save validates and atomically writes s to state.json.
-func (st *Store) Save(s *State) error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
+func (st *Store) saveLocked(s *State) error {
 	if s == nil {
 		return errors.New("state: cannot save nil state")
 	}

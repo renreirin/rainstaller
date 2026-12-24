@@ -310,15 +310,17 @@ func (e *Engine) InstallMod(ctx context.Context, cat *catalog.Catalog, gameID, m
 		installedIDs = append(installedIDs, pm.id)
 	}
 
-	gs.DeployedRoot = gameDir
-	for k, entry := range pendingBackups {
-		gs.Backups[k] = entry
-	}
-	for _, m := range deployedMods {
-		gs.Mods[m.ID] = m
-	}
-
-	if err := e.stateStore.Save(st); err != nil {
+	if err := e.stateStore.Update(func(cur *state.State) error {
+		curGS := cur.EnsureGame(gameID)
+		curGS.DeployedRoot = gameDir
+		for k, entry := range pendingBackups {
+			curGS.Backups[k] = entry
+		}
+		for _, m := range deployedMods {
+			curGS.Mods[m.ID] = m
+		}
+		return nil
+	}); err != nil {
 		tx.rollback()
 		cleanupStaged()
 		return InstallResult{}, err
@@ -443,19 +445,24 @@ func (e *Engine) EnableMod(ctx context.Context, gameID, modID string, enableDeps
 		enabledIDs = append(enabledIDs, pm.id)
 	}
 
-	gs.DeployedRoot = gameDir
-	for k, entry := range pendingBackups {
-		gs.Backups[k] = entry
-	}
-	for _, id := range enabledIDs {
-		m := gs.Mods[id]
-		m.Files = updatedFiles[id]
-		m.Enabled = true
-		m.Status = "ok"
-		m.UpdatedAt = now
-	}
-
-	if err := e.stateStore.Save(st); err != nil {
+	if err := e.stateStore.Update(func(cur *state.State) error {
+		curGS := cur.EnsureGame(gameID)
+		curGS.DeployedRoot = gameDir
+		for k, entry := range pendingBackups {
+			curGS.Backups[k] = entry
+		}
+		for _, id := range enabledIDs {
+			m := curGS.Mods[id]
+			if m == nil {
+				return errs.New(errs.CodeNotFound, fmt.Sprintf("Mod %q is not installed for game %q", id, gameID), map[string]any{"gameId": gameID, "modId": id})
+			}
+			m.Files = updatedFiles[id]
+			m.Enabled = true
+			m.Status = "ok"
+			m.UpdatedAt = now
+		}
+		return nil
+	}); err != nil {
 		tx.rollback()
 		return nil, err
 	}
@@ -527,17 +534,43 @@ func (e *Engine) DisableMod(ctx context.Context, gameID, modID string, cascade b
 		pct := float64(i) * 100 / float64(len(order))
 		e.emitOp(gameID, id, "disabling", pct, fmt.Sprintf("Disabling %s", id))
 
-		if err := undeployModFiles(gameDir, backupsGameDir, m, gs, nil, false); err != nil {
+		outcome, err := undeployModFiles(gameDir, backupsGameDir, m, gs, nil, false)
+		if err != nil {
 			e.emitOp(gameID, id, "error", pct, err.Error())
 			return disabled, err
 		}
+
+		if err := e.stateStore.Update(func(cur *state.State) error {
+			curGS := cur.EnsureGame(gameID)
+			curMod := curGS.Mods[id]
+			if curMod == nil {
+				return errs.New(errs.CodeNotFound, fmt.Sprintf("Mod %q is not installed for game %q", id, gameID), map[string]any{"gameId": gameID, "modId": id})
+			}
+			curMod.Files = outcome.updatedFiles
+			curMod.Enabled = false
+			curMod.Status = "ok"
+			curMod.UpdatedAt = now
+			for _, key := range outcome.deletedBackupKeys {
+				delete(curGS.Backups, key)
+			}
+			return nil
+		}); err != nil {
+			return disabled, err
+		}
+
+		// Delete backup blobs only after state.json has committed so retries never lose originals.
+		for _, bakPath := range outcome.deletedBackupPaths {
+			_ = os.Remove(bakPath)
+		}
+
+		m.Files = outcome.updatedFiles
 		m.Enabled = false
 		m.Status = "ok"
 		m.UpdatedAt = now
-
-		if err := e.stateStore.Save(st); err != nil {
-			return disabled, err
+		for _, key := range outcome.deletedBackupKeys {
+			delete(gs.Backups, key)
 		}
+
 		e.emit("state:changed", map[string]any{"gameId": gameID})
 		disabled = append(disabled, id)
 	}
@@ -710,16 +743,17 @@ func deployModFiles(
 		_, hasPendingBackup := pendingBackups[key]
 		hasBackup := hasExistingBackup || hasPendingBackup
 
-		// Config Preservation Rule 2: on re-enable, leave existing preserved configs alone
-		// (avoiding clobbering user edits or creating redundant backups of identical files).
+		// Config Preservation Rule 2: on re-enable, skip overwriting only when DisableMod
+		// intentionally left a user-modified preserved config file in place.
 		if isReenable && existedBefore && f.Preserve {
-			if prev, ok := prevFiles[key]; ok {
+			if prev, ok := prevFiles[key]; ok && prev.PreservedOnDisable {
 				deployed = append(deployed, state.DeployedFile{
-					RelPath:  f.RelPath,
-					SHA256:   prev.SHA256,
-					Size:     prev.Size,
-					BackedUp: hasBackup,
-					Preserve: true,
+					RelPath:            f.RelPath,
+					SHA256:             prev.SHA256,
+					Size:               prev.Size,
+					BackedUp:           hasBackup,
+					Preserve:           true,
+					PreservedOnDisable: true,
 				})
 				continue
 			}
@@ -816,60 +850,84 @@ func deployModFiles(
 	return deployed, nil
 }
 
+type undeployOutcome struct {
+	updatedFiles       []state.DeployedFile
+	deletedBackupKeys  []string
+	deletedBackupPaths []string
+}
+
 func undeployModFiles(
 	gameDir, backupsGameDir string,
 	mod *state.InstalledMod,
 	gs *state.GameState,
 	skipRestore map[string]bool,
 	removeModifiedConfigs bool,
-) error {
-	for _, f := range mod.Files {
+) (undeployOutcome, error) {
+	outcome := undeployOutcome{
+		updatedFiles: make([]state.DeployedFile, len(mod.Files)),
+	}
+	copy(outcome.updatedFiles, mod.Files)
+
+	for i, f := range mod.Files {
 		key := state.NormalizePathKey(f.RelPath)
 		dstPath := filepath.Join(gameDir, filepath.FromSlash(f.RelPath))
 
 		_, statErr := os.Stat(dstPath)
 		fileExists := statErr == nil
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			return fmt.Errorf("deploy: stat %q: %w", f.RelPath, statErr)
+			return outcome, fmt.Errorf("deploy: stat %q: %w", f.RelPath, statErr)
 		}
 
 		if fileExists && f.Preserve && !removeModifiedConfigs {
 			curSHA, _, err := hashFile(dstPath)
 			if err != nil {
-				return fmt.Errorf("deploy: hash %q: %w", f.RelPath, err)
+				return outcome, fmt.Errorf("deploy: hash %q: %w", f.RelPath, err)
 			}
-			if !strings.EqualFold(curSHA, f.SHA256) {
+			isModified := !strings.EqualFold(curSHA, f.SHA256)
+			if isModified {
+				// If a previous DisableMod already restored the backup before failing on a later file,
+				// treat the restored backup bytes as unmodified on retry rather than a user edit.
+				if bak, hasBak := gs.Backups[key]; hasBak && strings.EqualFold(curSHA, bak.SHA256) {
+					isModified = false
+				}
+			}
+			if isModified {
 				// Preserve user-modified config file and do not restore backup over it.
+				outcome.updatedFiles[i].PreservedOnDisable = true
 				continue
+			}
+		}
+
+		outcome.updatedFiles[i].PreservedOnDisable = false
+
+		if !skipRestore[key] {
+			if bak, ok := gs.Backups[key]; ok && !otherEnabledOwns(gs, mod.ID, key) {
+				bakPath := filepath.Join(backupsGameDir, bak.BackupFile)
+				_, bakErr := os.Stat(bakPath)
+				if bakErr == nil {
+					// Atomically replace dstPath while keeping bakPath on disk until state.json commits.
+					if err := copyFileAtomic(bakPath, dstPath); err != nil {
+						return outcome, fmt.Errorf("deploy: restore backup for %q: %w", f.RelPath, err)
+					}
+					outcome.deletedBackupKeys = append(outcome.deletedBackupKeys, key)
+					outcome.deletedBackupPaths = append(outcome.deletedBackupPaths, bakPath)
+					continue
+				}
+				if !errors.Is(bakErr, os.ErrNotExist) {
+					return outcome, fmt.Errorf("deploy: stat backup %q: %w", bak.BackupFile, bakErr)
+				}
+				outcome.deletedBackupKeys = append(outcome.deletedBackupKeys, key)
 			}
 		}
 
 		if fileExists {
 			if err := os.Remove(dstPath); err != nil {
-				return fmt.Errorf("deploy: remove %q: %w", f.RelPath, err)
+				return outcome, fmt.Errorf("deploy: remove %q: %w", f.RelPath, err)
 			}
 			pruneEmptyDirs(dstPath, gameDir)
 		}
-
-		if skipRestore[key] {
-			continue
-		}
-		if bak, ok := gs.Backups[key]; ok && !otherEnabledOwns(gs, mod.ID, key) {
-			bakPath := filepath.Join(backupsGameDir, bak.BackupFile)
-			if _, err := os.Stat(bakPath); err == nil {
-				if err := copyFileAtomic(bakPath, dstPath); err != nil {
-					return fmt.Errorf("deploy: restore backup for %q: %w", f.RelPath, err)
-				}
-				if err := os.Remove(bakPath); err != nil {
-					return fmt.Errorf("deploy: remove backup blob %q: %w", bak.BackupFile, err)
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("deploy: stat backup %q: %w", bak.BackupFile, err)
-			}
-			delete(gs.Backups, key)
-		}
 	}
-	return nil
+	return outcome, nil
 }
 
 func checkCollisions(gs *state.GameState, plan []plannedMod, ignoreModIDs map[string]bool) error {

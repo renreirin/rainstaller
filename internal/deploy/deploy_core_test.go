@@ -623,3 +623,229 @@ func TestInstallRejectsMissingGameExecutableAndUnsupportedStrategy(t *testing.T)
 		t.Fatalf("expected ERR_GAME_EXE_MISSING, got %v", err)
 	}
 }
+
+func TestDisablePartialFailurePreservesBackupForSafeRetry(t *testing.T) {
+	env := newTestEnv(t)
+
+	origBytes := []byte("original-unowned-winhttp-bytes")
+	env.writeGameFile("a_winhttp.dll", origBytes)
+
+	modZip := makeZip(t, map[string]string{
+		"a_winhttp.dll": "mod-winhttp",
+		"z_locked.dll":  "mod-locked",
+	})
+	urlMod, shaMod := env.addArtifact("/locktest.zip", modZip)
+	cat := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods: []catalog.Mod{
+			archiveMod("lockmod", env.gameID, "1.0.0", "framework", urlMod, shaMod, "locktest.zip", "", nil),
+		},
+	}
+
+	if _, err := env.engine.InstallMod(context.Background(), cat, env.gameID, "lockmod"); err != nil {
+		t.Fatalf("InstallMod error: %v", err)
+	}
+
+	cfg, err := env.cfgStore.Load()
+	if err != nil {
+		t.Fatalf("config Load: %v", err)
+	}
+	bakPath := filepath.Join(env.cfgStore.BackupsDir(cfg), env.gameID, state.BackupFilename("a_winhttp.dll"))
+
+	// Hold z_locked.dll open so os.Remove fails on Windows (sharing violation).
+	lockedPath := filepath.Join(env.gameDir, "z_locked.dll")
+	lockFile, err := os.Open(lockedPath)
+	if err != nil {
+		t.Fatalf("open z_locked.dll to simulate lock: %v", err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = lockFile.Close()
+		}
+	}()
+
+	if _, err := env.engine.DisableMod(context.Background(), env.gameID, "lockmod", false); err == nil {
+		t.Fatal("expected DisableMod to fail while z_locked.dll is held open")
+	}
+
+	// Backup blob and state.json backup entry must remain intact until state commits.
+	if bak, err := os.ReadFile(bakPath); err != nil || !bytes.Equal(bak, origBytes) {
+		t.Fatalf("backup blob lost or altered on failed DisableMod: err=%v got=%q", err, bak)
+	}
+	stMid, err := env.stateStore.Load()
+	if err != nil {
+		t.Fatalf("state Load after failed disable: %v", err)
+	}
+	gsMid := stMid.Games[env.gameID]
+	if !gsMid.Mods["lockmod"].Enabled {
+		t.Fatal("expected lockmod to stay enabled after partial DisableMod failure")
+	}
+	if _, ok := gsMid.Backups[state.NormalizePathKey("a_winhttp.dll")]; !ok {
+		t.Fatal("expected backup entry to stay in state.json after partial DisableMod failure")
+	}
+
+	// Release lock and retry DisableMod.
+	if err := lockFile.Close(); err != nil {
+		t.Fatalf("close lockFile: %v", err)
+	}
+	closed = true
+
+	if _, err := env.engine.DisableMod(context.Background(), env.gameID, "lockmod", false); err != nil {
+		t.Fatalf("retry DisableMod error: %v", err)
+	}
+
+	got, err := env.readGameFile("a_winhttp.dll")
+	if err != nil || !bytes.Equal(got, origBytes) {
+		t.Fatalf("original unowned a_winhttp.dll lost on retry: err=%v got=%q want=%q", err, got, origBytes)
+	}
+	if _, err := env.readGameFile("z_locked.dll"); !os.IsNotExist(err) {
+		t.Fatalf("expected z_locked.dll removed on retry, err=%v", err)
+	}
+	if _, err := os.Stat(bakPath); !os.IsNotExist(err) {
+		t.Fatalf("expected backup blob deleted after successful commit, err=%v", err)
+	}
+	stAfter, err := env.stateStore.Load()
+	if err != nil {
+		t.Fatalf("state Load after retry: %v", err)
+	}
+	if stAfter.Games[env.gameID].Mods["lockmod"].Enabled {
+		t.Fatal("expected lockmod disabled after retry")
+	}
+	if len(stAfter.Games[env.gameID].Backups) != 0 {
+		t.Fatalf("expected empty Backups after retry, got %+v", stAfter.Games[env.gameID].Backups)
+	}
+}
+
+func TestEnableModRedeploysPreservedConfigAfterUnmodifiedDisableRestoredUnownedFile(t *testing.T) {
+	env := newTestEnv(t)
+
+	origCfg := []byte("preexisting-unowned-config=1")
+	env.writeGameFile("BepInEx/config/mod.cfg", origCfg)
+
+	modZip := makeZip(t, map[string]string{
+		"BepInEx/config/mod.cfg": "mod-default-config=2",
+	})
+	urlMod, shaMod := env.addArtifact("/cfgmod.zip", modZip)
+	cat := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods: []catalog.Mod{
+			archiveMod("cfgmod", env.gameID, "1.0.0", "mod", urlMod, shaMod, "cfgmod.zip", "", nil),
+		},
+	}
+
+	if _, err := env.engine.InstallMod(context.Background(), cat, env.gameID, "cfgmod"); err != nil {
+		t.Fatalf("InstallMod error: %v", err)
+	}
+	if got, err := env.readGameFile("BepInEx/config/mod.cfg"); err != nil || string(got) != "mod-default-config=2" {
+		t.Fatalf("mod.cfg after install: err=%v got=%q", err, got)
+	}
+
+	// Disable unmodified -> restores pre-existing unowned file, clears PreservedOnDisable, deletes backup.
+	if _, err := env.engine.DisableMod(context.Background(), env.gameID, "cfgmod", false); err != nil {
+		t.Fatalf("DisableMod error: %v", err)
+	}
+	if got, err := env.readGameFile("BepInEx/config/mod.cfg"); err != nil || !bytes.Equal(got, origCfg) {
+		t.Fatalf("mod.cfg after unmodified disable: err=%v got=%q want=%q", err, got, origCfg)
+	}
+	stAfterDisable, err := env.stateStore.Load()
+	if err != nil {
+		t.Fatalf("state Load: %v", err)
+	}
+	if stAfterDisable.Games[env.gameID].Mods["cfgmod"].Files[0].PreservedOnDisable {
+		t.Fatal("expected PreservedOnDisable=false after unmodified disable")
+	}
+
+	// Enable -> must re-back up restored unowned file and re-deploy mod config from vault.
+	if _, err := env.engine.EnableMod(context.Background(), env.gameID, "cfgmod", false); err != nil {
+		t.Fatalf("EnableMod error: %v", err)
+	}
+	if got, err := env.readGameFile("BepInEx/config/mod.cfg"); err != nil || string(got) != "mod-default-config=2" {
+		t.Fatalf("mod.cfg after re-enable: err=%v got=%q, want mod-default-config=2", err, got)
+	}
+	cfg, err := env.cfgStore.Load()
+	if err != nil {
+		t.Fatalf("config Load: %v", err)
+	}
+	bakPath := filepath.Join(env.cfgStore.BackupsDir(cfg), env.gameID, state.BackupFilename("BepInEx/config/mod.cfg"))
+	if bak, err := os.ReadFile(bakPath); err != nil || !bytes.Equal(bak, origCfg) {
+		t.Fatalf("expected original unowned config re-backed up on enable: err=%v got=%q", err, bak)
+	}
+
+	// Second unmodified disable -> must restore original unowned file cleanly again.
+	if _, err := env.engine.DisableMod(context.Background(), env.gameID, "cfgmod", false); err != nil {
+		t.Fatalf("second DisableMod error: %v", err)
+	}
+	if got, err := env.readGameFile("BepInEx/config/mod.cfg"); err != nil || !bytes.Equal(got, origCfg) {
+		t.Fatalf("mod.cfg after second disable: err=%v got=%q want=%q", err, got, origCfg)
+	}
+	if _, err := os.Stat(bakPath); !os.IsNotExist(err) {
+		t.Fatalf("expected backup blob deleted after second disable, err=%v", err)
+	}
+}
+
+func TestInstallConcurrentDifferentGamesPreserveBothInState(t *testing.T) {
+	env := newTestEnv(t)
+
+	gameDirB := filepath.Join(filepath.Dir(env.gameDir), "gameB")
+	if err := os.MkdirAll(gameDirB, 0o755); err != nil {
+		t.Fatalf("mkdir gameDirB: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gameDirB, env.exeName), []byte("exeB"), 0o644); err != nil {
+		t.Fatalf("write exeB: %v", err)
+	}
+	if _, err := env.cfgStore.Update(config.ConfigPatch{
+		GameFolders: map[string]string{"gameB": gameDirB},
+	}); err != nil {
+		t.Fatalf("update config gameB: %v", err)
+	}
+
+	urlA, shaA := env.addArtifact("/ga.dll", []byte("A"))
+	urlB, shaB := env.addArtifact("/gb.dll", []byte("B"))
+	cat := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games: []catalog.Game{
+			env.game(),
+			{ID: "gameB", Name: "Game B", Detect: catalog.GameDetect{Executable: env.exeName}},
+		},
+		Mods: []catalog.Mod{
+			fileMod("modA", env.gameID, "1.0.0", "mod", urlA, shaA, "BepInEx/plugins", "a.dll"),
+			fileMod("modB", "gameB", "1.0.0", "mod", urlB, shaB, "BepInEx/plugins", "b.dll"),
+		},
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if _, err := env.engine.InstallMod(context.Background(), cat, env.gameID, "modA"); err != nil {
+			errCh <- err
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if _, err := env.engine.InstallMod(context.Background(), cat, "gameB", "modB"); err != nil {
+			errCh <- err
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent InstallMod error: %v", err)
+	}
+
+	st, err := env.stateStore.Load()
+	if err != nil {
+		t.Fatalf("state Load: %v", err)
+	}
+	if st.Games[env.gameID] == nil || st.Games[env.gameID].Mods["modA"] == nil {
+		t.Fatalf("gameA modA missing after concurrent install: %+v", st.Games)
+	}
+	if st.Games["gameB"] == nil || st.Games["gameB"].Mods["modB"] == nil {
+		t.Fatalf("gameB modB missing after concurrent install: %+v", st.Games)
+	}
+}
