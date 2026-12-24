@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { fade, fly } from 'svelte/transition';
-  import { cubicOut } from 'svelte/easing';
+  import { tick } from 'svelte';
+  import { fade, scale } from 'svelte/transition';
+  import { backOut, quintOut } from 'svelte/easing';
   import X from '@lucide/svelte/icons/x';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -46,12 +47,29 @@
 
   let filesOpen = $state(false);
   let lastModId = $state<string | null>(null);
+  let modalEl = $state<HTMLElement | undefined>(undefined);
+  let previouslyFocused: HTMLElement | null = null;
 
   $effect(() => {
     const nextId = item?.id ?? null;
+    const wasOpen = lastModId !== null;
+    const isOpen = nextId !== null;
     if (nextId !== lastModId) {
       filesOpen = false;
       lastModId = nextId;
+    }
+
+    if (!wasOpen && isOpen) {
+      previouslyFocused =
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      void tick().then(() => {
+        modalEl?.focus({ preventScroll: true });
+      });
+    } else if (wasOpen && !isOpen) {
+      previouslyFocused?.focus({ preventScroll: true });
+      previouslyFocused = null;
     }
   });
 
@@ -137,14 +155,16 @@
       tabindex="-1"
       aria-label="Close details"
       onclick={onClose}
-      transition:fade={{ duration: reduced ? 0 : 150 }}
+      transition:fade={{ duration: reduced ? 0 : 200 }}
     ></button>
 
     <aside
+      bind:this={modalEl}
       class="rs-drawer"
+      tabindex="-1"
       aria-labelledby="rs-drawer-title"
-      in:fly={{ x: 28, duration: reduced ? 0 : 200, easing: cubicOut }}
-      out:fly={{ x: 28, duration: reduced ? 0 : 160, easing: cubicOut }}
+      in:scale={{ start: reduced ? 1 : 0.94, duration: reduced ? 0 : 280, easing: backOut }}
+      out:scale={{ start: reduced ? 1 : 0.96, duration: reduced ? 0 : 180, easing: quintOut }}
     >
       <!-- 1. Header -->
       <header class="rs-drawer-section rs-drawer-header">
@@ -487,6 +507,10 @@
     position: fixed;
     inset: 0;
     z-index: 25;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
     pointer-events: none;
   }
 
@@ -497,28 +521,27 @@
     border: 0;
     padding: 0;
     background-color: var(--scrim);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     pointer-events: auto;
     cursor: default;
   }
 
   .rs-drawer {
-    position: fixed;
-    top: 12px;
-    right: 12px;
-    bottom: 12px;
+    position: relative;
     z-index: 30;
     display: flex;
     flex-direction: column;
-    width: min(380px, calc(100vw - 24px));
+    width: min(560px, calc(100vw - 48px));
+    max-height: min(760px, calc(100vh - 56px));
     background-color: var(--bg-glass-elevated);
-    backdrop-filter: blur(var(--glass-blur-heavy));
-    -webkit-backdrop-filter: blur(var(--glass-blur-heavy));
+    backdrop-filter: blur(var(--glass-blur-heavy)) saturate(145%);
+    -webkit-backdrop-filter: blur(var(--glass-blur-heavy)) saturate(145%);
     border: 1px solid var(--glass-rim);
-    border-radius: 20px;
-    box-shadow: var(--shadow-glass);
+    border-radius: 22px;
+    box-shadow: var(--shadow-glass-modal);
     overflow: hidden;
+    outline: none;
     pointer-events: auto;
   }
 
@@ -529,7 +552,7 @@
   }
 
   .rs-drawer-section {
-    padding: 16px 20px;
+    padding: 18px 24px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -596,7 +619,7 @@
   }
 
   .rs-drawer-close:hover {
-    background-color: var(--bg-surface-hover);
+    background-color: var(--bg-glass-control);
     color: var(--text-primary);
   }
 
@@ -651,10 +674,10 @@
 
   .rs-progress-track {
     width: 100%;
-    height: 3px;
+    height: 4px;
     border-radius: 9999px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    background-color: var(--bg-glass-subtle);
+    border: 1px solid var(--border);
     overflow: hidden;
   }
 
@@ -716,21 +739,23 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    padding: 8px 10px;
+    padding: 10px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    border-radius: 12px;
+    background-color: var(--bg-glass-subtle);
     color: var(--text-primary);
     text-align: left;
     cursor: pointer;
-    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    transition:
+      background-color 200ms var(--ease-fluid),
+      border-color 200ms var(--ease-fluid),
+      transform 200ms var(--ease-spring);
   }
 
   .rs-dep-item:hover {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-glass-control);
     border-color: var(--border-strong);
-    box-shadow: var(--neo-raised-sm);
+    transform: translateX(2px);
   }
 
   .rs-dep-dot {
@@ -797,9 +822,9 @@
   }
 
   .rs-file-count {
-    padding: 1px 6px;
+    padding: 1px 7px;
     border-radius: 9999px;
-    background-color: var(--bg-inset);
+    background-color: var(--bg-glass-subtle);
     border: 1px solid var(--border);
     font-size: 11px;
     color: var(--text-muted);
@@ -826,11 +851,10 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 8px 10px;
+    padding: 9px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    border-radius: 10px;
+    background-color: var(--bg-glass-subtle);
   }
 
   .rs-file-path {

@@ -141,9 +141,9 @@
     border: 1px solid var(--glass-rim);
     border-radius: 18px;
     background-color: var(--bg-glass);
-    backdrop-filter: blur(var(--glass-blur));
-    -webkit-backdrop-filter: blur(var(--glass-blur));
-    box-shadow: var(--shadow-glass);
+    backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(135%);
+    box-shadow: var(--shadow-glass-modal);
   }
 
   .rs-header-left {
@@ -171,9 +171,14 @@
     height: 32px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background-color: var(--bg-surface);
-    box-shadow: var(--neo-raised-sm);
+    background-color: var(--bg-glass-control);
+    box-shadow: var(--shadow-glass-sm);
     overflow: hidden;
+    transition: border-color 180ms var(--ease-fluid);
+  }
+
+  .rs-folder-chip:hover {
+    border-color: var(--border-strong);
   }
 
   .rs-folder-chip--warning {

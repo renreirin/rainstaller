@@ -47,23 +47,23 @@
     justify-content: center;
     gap: 6px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 10px;
     font-family: var(--font-sans);
     font-weight: 500;
     letter-spacing: -0.005em;
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color 120ms ease,
-      border-color 120ms ease,
-      box-shadow 120ms ease,
-      color 120ms ease,
-      transform 100ms ease,
-      opacity 120ms ease;
+      background-color 180ms var(--ease-fluid),
+      border-color 180ms var(--ease-fluid),
+      box-shadow 220ms var(--ease-fluid),
+      color 180ms var(--ease-fluid),
+      transform 200ms var(--ease-spring),
+      opacity 180ms var(--ease-fluid);
   }
 
   .rs-btn:active:not(:disabled) {
-    transform: translateY(0.5px);
+    transform: scale(0.97);
   }
 
   .rs-btn:disabled {
@@ -93,37 +93,42 @@
     color: var(--brand-foreground);
     font-weight: 600;
     box-shadow:
-      0 2px 8px rgba(4, 8, 10, 0.45),
+      0 6px 18px -6px rgba(2, 6, 8, 0.5),
       inset 0 1px 0 rgba(255, 255, 255, 0.65);
   }
 
   .rs-btn--primary:hover:not(:disabled) {
     background-color: var(--brand-hover);
+    transform: translateY(-1px);
     box-shadow:
-      0 0 12px var(--brand-glow),
-      0 3px 10px rgba(4, 8, 10, 0.5),
-      inset 0 1px 0 rgba(255, 255, 255, 0.75);
+      0 0 18px var(--brand-glow),
+      0 8px 22px -6px rgba(2, 6, 8, 0.56),
+      inset 0 1px 0 rgba(255, 255, 255, 0.78);
   }
 
   .rs-btn--primary:active:not(:disabled) {
-    box-shadow: 0 1px 3px rgba(4, 8, 10, 0.55);
+    transform: scale(0.97);
+    box-shadow: 0 2px 8px rgba(2, 6, 8, 0.5);
   }
 
   .rs-btn--secondary {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-glass-control);
+    backdrop-filter: blur(var(--glass-blur-sm));
+    -webkit-backdrop-filter: blur(var(--glass-blur-sm));
     border-color: var(--border);
-    box-shadow: var(--neo-raised-sm);
+    box-shadow: var(--shadow-glass-sm);
     color: var(--text-primary);
   }
 
   .rs-btn--secondary:hover:not(:disabled) {
-    background-color: var(--bg-surface-hover);
+    background-color: var(--bg-glass-control-hover);
     border-color: var(--border-strong);
+    transform: translateY(-1px);
   }
 
   .rs-btn--secondary:active:not(:disabled) {
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-pressed);
+    background-color: var(--bg-glass-subtle);
+    transform: scale(0.97);
   }
 
   .rs-btn--ghost {
@@ -132,14 +137,14 @@
   }
 
   .rs-btn--ghost:hover:not(:disabled) {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-glass-control);
     border-color: var(--border);
     color: var(--text-primary);
   }
 
   .rs-btn--ghost:active:not(:disabled) {
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-pressed);
+    background-color: var(--bg-glass-subtle);
+    transform: scale(0.97);
   }
 
   .rs-btn--danger {
@@ -147,16 +152,17 @@
     color: var(--danger-foreground);
     font-weight: 600;
     box-shadow:
-      0 2px 8px rgba(4, 8, 10, 0.45),
+      0 6px 18px -6px rgba(2, 6, 8, 0.5),
       inset 0 1px 0 rgba(255, 255, 255, 0.28);
   }
 
   .rs-btn--danger:hover:not(:disabled) {
     filter: brightness(1.06);
+    transform: translateY(-1px);
   }
 
   .rs-btn--danger:active:not(:disabled) {
     filter: brightness(0.96);
-    box-shadow: 0 1px 3px rgba(4, 8, 10, 0.55);
+    transform: scale(0.97);
   }
 </style>

@@ -50,8 +50,8 @@
     border: 1px solid var(--glass-rim);
     border-radius: 8px;
     background-color: var(--bg-glass-elevated);
-    backdrop-filter: blur(var(--glass-blur));
-    -webkit-backdrop-filter: blur(var(--glass-blur));
+    backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     box-shadow: var(--shadow-tooltip);
     color: var(--text-primary);
     font-family: var(--font-sans);

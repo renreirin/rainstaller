@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fade } from 'svelte/transition';
+  import { fly } from 'svelte/transition';
   import { flip } from 'svelte/animate';
-  import { cubicOut } from 'svelte/easing';
+  import { quintOut } from 'svelte/easing';
   import WifiOff from '@lucide/svelte/icons/wifi-off';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import X from '@lucide/svelte/icons/x';
@@ -407,8 +407,11 @@
       </div>
     {/if}
 
-    {#key workspaceStore.view === 'settings' ? 'settings' : 'game'}
-      <div class="rs-view-frame" in:fade={{ duration: reduced ? 0 : 120 }}>
+    {#key workspaceStore.view === 'settings' ? 'settings' : `game:${workspaceStore.selectedGameId ?? ''}`}
+      <div
+        class="rs-view-frame"
+        in:fly={{ y: reduced ? 0 : 8, duration: reduced ? 0 : 220, easing: quintOut }}
+      >
         {#if workspaceStore.view === 'settings'}
           <SettingsView
             {games}
@@ -530,12 +533,13 @@
               </div>
             {:else}
               <div class="rs-mod-grid">
-                {#each filteredMods as item (item.id)}
+                {#each filteredMods as item, idx (item.id)}
                   <div
                     class="rs-mod-grid-cell"
+                    style="--card-delay: {Math.min(idx * 28, 220)}ms"
                     animate:flip={{
-                      duration: reduced || filteredMods.length > 60 ? 0 : 200,
-                      easing: cubicOut
+                      duration: reduced || filteredMods.length > 60 ? 0 : 280,
+                      easing: quintOut
                     }}
                   >
                     <ModRow
@@ -658,6 +662,8 @@
     padding: 10px 14px;
     border: 1px solid var(--border);
     border-radius: 12px;
+    backdrop-filter: blur(var(--glass-blur-sm));
+    -webkit-backdrop-filter: blur(var(--glass-blur-sm));
     font-size: 12px;
     line-height: 16px;
   }
@@ -718,10 +724,22 @@
   .rs-mod-grid-cell {
     display: flex;
     min-width: 0;
+    animation: rs-card-enter 320ms var(--ease-spring) var(--card-delay, 0ms) both;
   }
 
   .rs-mod-grid-cell > :global(.rs-mod-row) {
     width: 100%;
+  }
+
+  @keyframes rs-card-enter {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   .rs-empty-state {
@@ -739,12 +757,14 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 48px;
-    height: 48px;
-    border-radius: 12px;
-    background-color: var(--bg-surface);
-    border: 1px solid var(--border);
-    box-shadow: var(--neo-raised-sm);
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+    background-color: var(--bg-glass-card);
+    backdrop-filter: blur(var(--glass-blur-sm));
+    -webkit-backdrop-filter: blur(var(--glass-blur-sm));
+    border: 1px solid var(--glass-rim);
+    box-shadow: var(--shadow-glass-sm);
     color: var(--text-muted);
   }
 

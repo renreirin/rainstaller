@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte';
   import { Dialog as BitsDialog } from 'bits-ui';
   import { fade, scale } from 'svelte/transition';
-  import { cubicOut } from 'svelte/easing';
+  import { backOut, quintOut } from 'svelte/easing';
   import X from '@lucide/svelte/icons/x';
 
   interface Props {
@@ -33,7 +33,7 @@
           <div
             {...props}
             class="rs-dialog-overlay"
-            transition:fade={{ duration: prefersReducedMotion() ? 60 : 160 }}
+            transition:fade={{ duration: prefersReducedMotion() ? 60 : 200 }}
           ></div>
         {/if}
       {/snippet}
@@ -46,11 +46,15 @@
             {...props}
             class="rs-dialog-content"
             in:scale={{
+              start: prefersReducedMotion() ? 1 : 0.94,
+              duration: prefersReducedMotion() ? 60 : 260,
+              easing: backOut
+            }}
+            out:scale={{
               start: prefersReducedMotion() ? 1 : 0.96,
               duration: prefersReducedMotion() ? 60 : 160,
-              easing: cubicOut
+              easing: quintOut
             }}
-            out:fade={{ duration: prefersReducedMotion() ? 60 : 120 }}
           >
             <div class="rs-dialog-header">
               <div class="min-w-0 flex-1">
@@ -88,8 +92,8 @@
     inset: 0;
     z-index: 40;
     background-color: var(--scrim);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
 
   .rs-dialog-content {
@@ -105,9 +109,9 @@
     border: 1px solid var(--glass-rim);
     border-radius: 20px;
     background-color: var(--bg-glass-elevated);
-    backdrop-filter: blur(var(--glass-blur-heavy));
-    -webkit-backdrop-filter: blur(var(--glass-blur-heavy));
-    box-shadow: var(--shadow-glass);
+    backdrop-filter: blur(var(--glass-blur-heavy)) saturate(145%);
+    -webkit-backdrop-filter: blur(var(--glass-blur-heavy)) saturate(145%);
+    box-shadow: var(--shadow-glass-modal);
     color: var(--text-primary);
     overflow: hidden;
   }
@@ -154,7 +158,7 @@
   }
 
   :global(.rs-dialog-close:hover) {
-    background-color: var(--bg-surface-hover);
+    background-color: var(--bg-glass-control);
     color: var(--text-primary);
   }
 

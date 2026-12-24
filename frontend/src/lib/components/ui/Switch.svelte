@@ -46,26 +46,27 @@
     padding: 0;
     border: 1px solid var(--border);
     border-radius: 9999px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    background-color: var(--bg-glass-subtle);
+    box-shadow: inset 0 1px 0 rgba(230, 255, 252, 0.06);
     cursor: pointer;
     transition:
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      border-color 150ms ease,
-      box-shadow 150ms ease,
-      opacity 150ms ease;
+      background-color 240ms var(--ease-fluid),
+      border-color 220ms var(--ease-fluid),
+      box-shadow 260ms var(--ease-fluid),
+      opacity 180ms var(--ease-fluid);
   }
 
   :global(.rs-switch[data-state='checked']) {
     background-color: var(--brand);
     border-color: transparent;
     box-shadow:
-      0 0 12px var(--brand-glow),
-      inset 0 1px 0 rgba(255, 255, 255, 0.6);
+      0 0 16px var(--brand-glow),
+      inset 0 1px 0 rgba(255, 255, 255, 0.65);
   }
 
   :global(.rs-switch:hover:not(:disabled)) {
     border-color: var(--border-strong);
+    background-color: var(--bg-glass-control);
   }
 
   :global(.rs-switch[data-state='checked']:hover:not(:disabled)) {
@@ -74,11 +75,11 @@
   }
 
   :global(.rs-switch:active:not(:disabled) .rs-switch-thumb) {
-    transform: translateX(2px) scaleX(1.08);
+    transform: translateX(2px) scaleX(1.14) scaleY(0.94);
   }
 
   :global(.rs-switch[data-state='checked']:active:not(:disabled) .rs-switch-thumb) {
-    transform: translateX(22px) scaleX(1.08);
+    transform: translateX(22px) scaleX(1.14) scaleY(0.94);
   }
 
   :global(.rs-switch:disabled) {
@@ -97,19 +98,19 @@
     border-radius: 9999px;
     background-color: var(--switch-thumb-off);
     box-shadow:
-      1px 2px 4px rgba(3, 6, 8, 0.68),
-      inset 0 1px 0 rgba(255, 255, 255, 0.38);
+      0 2px 6px rgba(2, 6, 8, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.45);
     transform: translateX(2px);
     transform-origin: left center;
     transition:
-      transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      background-color 150ms ease,
-      box-shadow 150ms ease;
+      transform 260ms var(--ease-spring),
+      background-color 220ms var(--ease-fluid),
+      box-shadow 220ms var(--ease-fluid);
   }
 
   :global(.rs-switch[data-state='checked'] .rs-switch-thumb) {
     background-color: var(--switch-thumb-on);
-    box-shadow: 0 1px 3px rgba(4, 10, 12, 0.45);
+    box-shadow: 0 2px 6px rgba(4, 10, 12, 0.4);
     transform: translateX(22px);
     transform-origin: right center;
   }

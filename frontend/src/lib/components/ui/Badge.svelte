@@ -33,7 +33,7 @@
   }
 
   .rs-badge--neutral {
-    background-color: var(--bg-inset);
+    background-color: var(--bg-glass-subtle);
     color: var(--text-secondary);
     border-color: var(--border);
   }

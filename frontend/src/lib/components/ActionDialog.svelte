@@ -329,9 +329,8 @@
     padding: 0;
     list-style: none;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    border-radius: 12px;
+    background-color: var(--bg-glass-subtle);
     overflow: hidden;
   }
 
@@ -350,11 +349,10 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px 12px;
+    padding: 12px 14px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    border-radius: 12px;
+    background-color: var(--bg-glass-subtle);
   }
 
   .rs-detail-row {

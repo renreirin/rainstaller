@@ -33,13 +33,17 @@
     padding: 0 12px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    background-color: var(--bg-glass-subtle);
+    backdrop-filter: blur(var(--glass-blur-sm));
+    -webkit-backdrop-filter: blur(var(--glass-blur-sm));
     color: var(--text-primary);
     font-family: var(--font-sans);
     font-size: 13px;
     line-height: 18px;
-    transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+    transition:
+      border-color 180ms var(--ease-fluid),
+      background-color 180ms var(--ease-fluid),
+      box-shadow 180ms var(--ease-fluid);
   }
 
   .rs-input::placeholder {
@@ -48,12 +52,13 @@
 
   .rs-input:hover:not(:disabled) {
     border-color: var(--border-strong);
+    background-color: var(--bg-glass-control);
   }
 
   .rs-input:focus-visible {
     outline: 2px solid var(--brand);
     outline-offset: 0;
-    background-color: var(--bg-inset);
+    background-color: var(--bg-glass-control);
     border-color: var(--brand);
   }
 

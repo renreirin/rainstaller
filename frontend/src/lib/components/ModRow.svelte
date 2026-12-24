@@ -1,6 +1,6 @@
 <script lang="ts">
   import { slide } from 'svelte/transition';
-  import { cubicOut } from 'svelte/easing';
+  import { quintOut } from 'svelte/easing';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import Badge from './ui/Badge.svelte';
@@ -291,7 +291,7 @@
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={isIndeterminate ? undefined : Math.round(progressPercent)}
-      transition:slide={{ duration: reduced ? 0 : 150, easing: cubicOut }}
+      transition:slide={{ duration: reduced ? 0 : 200, easing: quintOut }}
     >
       <div
         class="rs-progress-fill {isIndeterminate ? 'rs-progress-fill--indeterminate' : ''}"
@@ -309,38 +309,40 @@
     min-height: 158px;
     border: 1px solid var(--border);
     border-radius: 16px;
-    background-color: var(--bg-surface);
-    box-shadow: var(--neo-card);
+    background-color: var(--bg-glass-card);
+    backdrop-filter: blur(var(--glass-blur-sm)) saturate(130%);
+    -webkit-backdrop-filter: blur(var(--glass-blur-sm)) saturate(130%);
+    box-shadow: var(--shadow-glass-card);
     overflow: hidden;
     transition:
-      transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      background-color 160ms ease,
-      border-color 160ms ease,
-      box-shadow 160ms ease;
+      transform 260ms var(--ease-spring),
+      background-color 220ms var(--ease-fluid),
+      border-color 220ms var(--ease-fluid),
+      box-shadow 260ms var(--ease-fluid);
   }
 
   .rs-mod-row--enabled {
     background-image: radial-gradient(
       circle at 100% 0%,
-      rgba(230, 255, 252, 0.07),
-      transparent 58%
+      rgba(230, 255, 252, 0.09),
+      transparent 56%
     );
-    border-color: rgba(230, 255, 252, 0.16);
-    box-shadow: var(--neo-card-active);
+    border-color: rgba(230, 255, 252, 0.2);
+    box-shadow: var(--shadow-glass-card-enabled);
   }
 
   .rs-mod-row:hover {
-    transform: translateY(-2px);
-    background-color: var(--bg-surface-hover);
+    transform: translateY(-3px) scale(1.006);
+    background-color: var(--bg-glass-card-hover);
     border-color: var(--border-strong);
-    box-shadow: var(--neo-card-hover);
+    box-shadow: var(--shadow-glass-card-hover);
   }
 
   .rs-mod-row--selected,
   .rs-mod-row--selected:hover {
-    background-color: color-mix(in srgb, var(--bg-surface) 92%, var(--brand));
-    border-color: rgba(230, 255, 252, 0.28);
-    box-shadow: var(--neo-card-selected);
+    background-color: color-mix(in srgb, var(--bg-glass-card-hover) 90%, var(--brand));
+    border-color: rgba(230, 255, 252, 0.3);
+    box-shadow: var(--shadow-glass-card-selected);
   }
 
   .rs-mod-row-main {
@@ -403,7 +405,7 @@
     gap: 12px;
     padding: 12px 18px;
     border-top: 1px solid var(--border);
-    background-color: rgba(11, 17, 20, 0.45);
+    background-color: var(--bg-glass-subtle);
   }
 
   .rs-mod-meta-cluster {
@@ -422,8 +424,7 @@
     flex-shrink: 0;
     border: 1px solid var(--border);
     border-radius: 9999px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    background-color: var(--bg-glass-subtle);
     color: var(--text-secondary);
     white-space: nowrap;
   }
@@ -472,13 +473,13 @@
     flex-shrink: 0;
     color: var(--text-muted);
     pointer-events: none;
-    transition: transform 140ms ease, color 140ms ease;
+    transition: transform 240ms var(--ease-spring), color 200ms var(--ease-fluid);
   }
 
   .rs-mod-row:hover .rs-mod-chevron,
   .rs-mod-row--selected .rs-mod-chevron {
     color: var(--brand);
-    transform: translateX(2px);
+    transform: translateX(3px);
   }
 
   .rs-progress-track {
@@ -487,7 +488,7 @@
     right: 0;
     bottom: 0;
     height: 3px;
-    background-color: var(--bg-inset);
+    background-color: var(--bg-glass-subtle);
     overflow: hidden;
   }
 

@@ -103,8 +103,9 @@
     padding: 4px;
     border: 1px solid var(--border);
     border-radius: 14px;
-    background-color: var(--bg-inset);
-    box-shadow: var(--neo-inset);
+    background-color: var(--bg-glass-subtle);
+    backdrop-filter: blur(var(--glass-blur-sm));
+    -webkit-backdrop-filter: blur(var(--glass-blur-sm));
     flex-shrink: 0;
   }
 
@@ -125,20 +126,26 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      box-shadow 140ms ease,
-      color 140ms ease;
+      background-color 200ms var(--ease-fluid),
+      border-color 200ms var(--ease-fluid),
+      box-shadow 220ms var(--ease-fluid),
+      color 180ms var(--ease-fluid),
+      transform 200ms var(--ease-spring);
   }
 
   .rs-segment:hover:not(.rs-segment--active) {
+    background-color: var(--bg-glass-subtle);
     color: var(--text-primary);
   }
 
+  .rs-segment:active {
+    transform: scale(0.97);
+  }
+
   .rs-segment--active {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-glass-control-hover);
     border-color: var(--border-strong);
-    box-shadow: var(--neo-raised-sm);
+    box-shadow: var(--shadow-glass-sm);
     color: var(--brand);
   }
 
@@ -186,7 +193,7 @@
     padding: 0 5px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background-color: var(--bg-surface);
+    background-color: var(--bg-glass-control);
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 11px;

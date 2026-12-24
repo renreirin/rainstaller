@@ -137,9 +137,9 @@
     border: 1px solid var(--glass-rim);
     border-radius: 20px;
     background-color: var(--bg-glass-elevated);
-    backdrop-filter: blur(var(--glass-blur-heavy));
-    -webkit-backdrop-filter: blur(var(--glass-blur-heavy));
-    box-shadow: var(--shadow-glass);
+    backdrop-filter: blur(var(--glass-blur-heavy)) saturate(145%);
+    -webkit-backdrop-filter: blur(var(--glass-blur-heavy)) saturate(145%);
+    box-shadow: var(--shadow-glass-modal);
     overflow: hidden;
   }
 
@@ -162,8 +162,8 @@
     flex-shrink: 0;
     border: 1px solid var(--border-strong);
     border-radius: 11px;
-    background-color: var(--bg-surface);
-    box-shadow: var(--neo-raised-sm);
+    background-color: var(--bg-glass-control);
+    box-shadow: var(--shadow-glass-sm);
     color: var(--brand);
   }
 
@@ -215,26 +215,32 @@
     text-align: left;
     cursor: pointer;
     transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      box-shadow 140ms ease,
-      color 140ms ease;
+      background-color 200ms var(--ease-fluid),
+      border-color 200ms var(--ease-fluid),
+      box-shadow 220ms var(--ease-fluid),
+      color 180ms var(--ease-fluid),
+      transform 220ms var(--ease-spring);
   }
 
   .rs-nav-item:hover:not(.rs-nav-item--active) {
-    background-color: rgba(230, 255, 252, 0.045);
+    background-color: var(--bg-glass-control);
     color: var(--text-primary);
+    transform: translateX(2px);
+  }
+
+  .rs-nav-item:active {
+    transform: scale(0.985);
   }
 
   .rs-nav-item--active {
-    background-color: var(--bg-surface);
+    background-color: var(--bg-glass-control-hover);
     border-color: var(--border-strong);
-    box-shadow: var(--neo-raised);
+    box-shadow: var(--shadow-glass-sm);
     color: var(--text-primary);
   }
 
   .rs-nav-item--active:hover {
-    background-color: var(--bg-surface-hover);
+    background-color: var(--brand-soft-hover);
   }
 
   .rs-nav-dot {
@@ -243,12 +249,16 @@
     flex-shrink: 0;
     border-radius: 9999px;
     background-color: transparent;
-    transition: background-color 140ms ease, box-shadow 140ms ease;
+    transition:
+      background-color 220ms var(--ease-fluid),
+      box-shadow 240ms var(--ease-fluid),
+      transform 240ms var(--ease-spring);
   }
 
   .rs-nav-dot--active {
     background-color: var(--brand);
-    box-shadow: 0 0 8px var(--brand-glow);
+    box-shadow: 0 0 10px var(--brand-glow);
+    transform: scale(1.1);
   }
 
   .rs-nav-label {
