@@ -400,6 +400,9 @@ func TestClientFetchRejectsHTTPRedirect(t *testing.T) {
 	if !ok || appErr.Code != errs.CodeValidation {
 		t.Fatalf("expected CodeValidation for HTTPS->HTTP redirect, got %v", err)
 	}
+	if !strings.HasPrefix(err.Error(), errs.Prefix) {
+		t.Fatalf("expected error to start with %q, got %q", errs.Prefix, err.Error())
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

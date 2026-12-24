@@ -102,8 +102,8 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, force bool) (FetchRes
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if _, isAppErr := errs.As(err); isAppErr {
-			return FetchResult{}, err
+		if appErr, isAppErr := errs.As(err); isAppErr {
+			return FetchResult{}, appErr
 		}
 		return c.offlineResult(cached, err.Error()), nil
 	}
