@@ -92,6 +92,19 @@ export class ModsStore {
     }
   }
 
+  private clearGameOps(gameId: string, modId?: string): void {
+    for (const [id, op] of Object.entries(this.activeOps)) {
+      if (op.gameId === gameId) {
+        delete this.activeOps[id];
+        delete this.activeDownloads[id];
+      }
+    }
+    if (modId && (!this.activeOps[modId] || this.activeOps[modId].gameId === gameId)) {
+      delete this.activeOps[modId];
+      delete this.activeDownloads[modId];
+    }
+  }
+
   private routeError(
     gameId: string,
     modId: string,
@@ -264,6 +277,7 @@ export class ModsStore {
       try {
         const res = await api.installMod(gameId, modId);
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         if (res.notices && res.notices.length > 0) {
           this.pendingDialog = {
             kind: 'unmanagedNotice',
@@ -274,7 +288,8 @@ export class ModsStore {
         }
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err);
+        const appErr = this.routeError(gameId, modId, err);
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -299,9 +314,13 @@ export class ModsStore {
           await api.disableMod(gameId, modId, false);
         }
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err, { action: enabled ? undefined : 'disable' });
+        const appErr = this.routeError(gameId, modId, err, {
+          action: enabled ? undefined : 'disable'
+        });
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -314,9 +333,11 @@ export class ModsStore {
       try {
         await api.disableMod(gameId, modId, true);
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err, { action: 'disable' });
+        const appErr = this.routeError(gameId, modId, err, { action: 'disable' });
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -329,9 +350,11 @@ export class ModsStore {
       try {
         await api.enableMod(gameId, modId, true);
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err);
+        const appErr = this.routeError(gameId, modId, err);
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -343,9 +366,11 @@ export class ModsStore {
       try {
         await api.updateMod(gameId, modId);
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err);
+        const appErr = this.routeError(gameId, modId, err);
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -356,9 +381,12 @@ export class ModsStore {
     try {
       const res = await api.updateAll(gameId);
       await this.loadGameState(gameId);
+      this.clearGameOps(gameId);
       return res;
     } catch (err) {
-      this.lastError = parseAppError(err);
+      const appErr = parseAppError(err);
+      this.lastError = appErr;
+      if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId);
       return null;
     }
   }
@@ -399,12 +427,14 @@ export class ModsStore {
       try {
         await api.uninstallMod(gameId, modId, cascade, removeModifiedConfigs);
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err, {
+        const appErr = this.routeError(gameId, modId, err, {
           action: 'uninstall',
           removeModifiedConfigs
         });
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -430,9 +460,11 @@ export class ModsStore {
       try {
         await api.repairMod(gameId, modId);
         await this.loadGameState(gameId);
+        this.clearGameOps(gameId, modId);
         return true;
       } catch (err) {
-        this.routeError(gameId, modId, err);
+        const appErr = this.routeError(gameId, modId, err);
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, modId);
         return false;
       }
     });
@@ -463,8 +495,10 @@ export class ModsStore {
       const nextId = enabledIds[0];
       try {
         await this.withBusy(nextId, () => api.disableMod(gameId, nextId, true));
+        this.clearGameOps(gameId, nextId);
       } catch (err) {
-        this.routeError(gameId, nextId, err, { action: 'disable' });
+        const appErr = this.routeError(gameId, nextId, err, { action: 'disable' });
+        if (appErr.code !== 'ERR_BUSY') this.clearGameOps(gameId, nextId);
         return false;
       }
 

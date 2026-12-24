@@ -529,6 +529,184 @@ describe('modsStore', () => {
     await modsStore.disableAllAndSwitchFolder('ror2', null);
     expect(resetGameFolder).toHaveBeenCalledWith('ror2');
   });
+
+  it('clears activeOps and activeDownloads for dependencies and parent on settle without touching other games', async () => {
+    const emptyState: GameState = { mods: {} };
+    const installMod = vi.fn(async () => {
+      rt.emit('mod:op', {
+        gameId: 'valheim',
+        modId: 'bepinex-vh',
+        stage: 'downloading',
+        percent: 25,
+        message: 'Downloading Valheim dep'
+      });
+      rt.emit('download:progress', {
+        modId: 'bepinex-vh',
+        bytesDownloaded: 25,
+        totalBytes: 100,
+        percent: 25,
+        speedBytesPerSec: 10,
+        etaSeconds: 7
+      });
+      rt.emit('mod:op', {
+        gameId: 'ror2',
+        modId: 'hud',
+        stage: 'resolving',
+        percent: 0,
+        message: 'Resolving'
+      });
+      rt.emit('mod:op', {
+        gameId: 'ror2',
+        modId: 'bepinex',
+        stage: 'downloading',
+        percent: 50,
+        message: 'Downloading dep'
+      });
+      rt.emit('download:progress', {
+        modId: 'bepinex',
+        bytesDownloaded: 50,
+        totalBytes: 100,
+        percent: 50,
+        speedBytesPerSec: 20,
+        etaSeconds: 2
+      });
+      rt.emit('mod:op', {
+        gameId: 'ror2',
+        modId: 'bepinex',
+        stage: 'deploying',
+        percent: 80,
+        message: 'Deploying dep'
+      });
+      rt.emit('mod:op', {
+        gameId: 'ror2',
+        modId: 'hud',
+        stage: 'done',
+        percent: 100,
+        message: 'Install complete'
+      });
+      return { installed: ['bepinex', 'hud'] };
+    });
+
+    setApiAdapter(
+      makeMockApi({
+        fetchCatalog: vi.fn().mockResolvedValue({ catalog: makeCatalog(), source: 'remote' }),
+        getGameState: vi.fn().mockResolvedValue(emptyState),
+        installMod
+      })
+    );
+
+    modsStore.init();
+    await catalogStore.load(false);
+    const ok = await modsStore.install('ror2', 'hud');
+    expect(ok).toBe(true);
+
+    const merged = modsStore.getMergedMods('ror2');
+    const bep = merged.find((m) => m.id === 'bepinex')!;
+    const hud = merged.find((m) => m.id === 'hud')!;
+    expect(bep.busy).toBe(false);
+    expect(hud.busy).toBe(false);
+    expect(modsStore.activeOps.bepinex).toBeUndefined();
+    expect(modsStore.activeDownloads.bepinex).toBeUndefined();
+    expect(modsStore.activeOps.hud).toBeUndefined();
+    expect(modsStore.activeDownloads.hud).toBeUndefined();
+
+    expect(modsStore.activeOps['bepinex-vh']).toBeDefined();
+    expect(modsStore.activeDownloads['bepinex-vh']).toBeDefined();
+  });
+
+  it('clears stuck parent/dep ops on non-ERR_BUSY failure and preserves ops on ERR_BUSY', async () => {
+    const emptyState: GameState = { mods: {} };
+    const installMod = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        rt.emit('mod:op', {
+          gameId: 'ror2',
+          modId: 'hud',
+          stage: 'resolving',
+          percent: 0,
+          message: 'Resolving'
+        });
+        rt.emit('mod:op', {
+          gameId: 'ror2',
+          modId: 'bepinex',
+          stage: 'downloading',
+          percent: 40,
+          message: 'Downloading dep'
+        });
+        rt.emit('download:progress', {
+          modId: 'bepinex',
+          bytesDownloaded: 40,
+          totalBytes: 100,
+          percent: 40,
+          speedBytesPerSec: 10,
+          etaSeconds: 6
+        });
+        rt.emit('mod:op', {
+          gameId: 'ror2',
+          modId: 'bepinex',
+          stage: 'error',
+          percent: 40,
+          message: 'Staging failed'
+        });
+        throw new Error('state commit failed');
+      })
+      .mockImplementationOnce(async () => {
+        throw 'RAINSTALLER_ERR:{"code":"ERR_BUSY","message":"Another operation is running"}';
+      });
+
+    const updateMod = vi.fn().mockImplementationOnce(async () => {
+      rt.emit('mod:op', {
+        gameId: 'ror2',
+        modId: 'qol',
+        stage: 'updating',
+        percent: 50,
+        message: 'Updating qol'
+      });
+      throw new Error('state save error without terminal event');
+    });
+
+    setApiAdapter(
+      makeMockApi({
+        fetchCatalog: vi.fn().mockResolvedValue({ catalog: makeCatalog(), source: 'remote' }),
+        getGameState: vi.fn().mockResolvedValue(emptyState),
+        installMod,
+        updateMod
+      })
+    );
+
+    modsStore.init();
+    await catalogStore.load(false);
+
+    expect(await modsStore.install('ror2', 'hud')).toBe(false);
+    expect(modsStore.activeOps.hud).toBeUndefined();
+    expect(modsStore.activeOps.bepinex).toBeUndefined();
+    expect(modsStore.activeDownloads.bepinex).toBeUndefined();
+    expect(modsStore.getMergedMods('ror2').find((m) => m.id === 'hud')?.busy).toBe(false);
+    expect(modsStore.getMergedMods('ror2').find((m) => m.id === 'bepinex')?.busy).toBe(false);
+
+    expect(await modsStore.update('ror2', 'qol')).toBe(false);
+    expect(modsStore.activeOps.qol).toBeUndefined();
+
+    // Active op must remain visible when a second action fails with ERR_BUSY.
+    rt.emit('mod:op', {
+      gameId: 'ror2',
+      modId: 'bepinex',
+      stage: 'downloading',
+      percent: 10,
+      message: 'Still downloading'
+    });
+    rt.emit('download:progress', {
+      modId: 'bepinex',
+      bytesDownloaded: 10,
+      totalBytes: 100,
+      percent: 10,
+      speedBytesPerSec: 10,
+      etaSeconds: 9
+    });
+    expect(await modsStore.install('ror2', 'hud')).toBe(false);
+    expect(modsStore.activeOps.bepinex).toBeDefined();
+    expect(modsStore.activeDownloads.bepinex).toBeDefined();
+  });
 });
 
 describe('settingsStore', () => {
