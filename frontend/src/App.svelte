@@ -14,7 +14,7 @@
   import ActionDialog from './lib/components/ActionDialog.svelte';
   import SettingsView from './lib/components/SettingsView.svelte';
   import Button from './lib/components/ui/Button.svelte';
-  import { api } from './lib/api/bridge';
+  import { api, parseAppError } from './lib/api/bridge';
   import { catalogStore } from './lib/stores/catalog.svelte';
   import { workspaceStore } from './lib/stores/workspace.svelte';
   import { modsStore } from './lib/stores/mods.svelte';
@@ -116,10 +116,7 @@
     try {
       await api.openFolder(path);
     } catch (err) {
-      modsStore.lastError = {
-        code: 'ERR_UNKNOWN',
-        message: err instanceof Error ? err.message : 'Failed to open folder.'
-      };
+      modsStore.lastError = parseAppError(err);
     }
   }
 
@@ -386,6 +383,20 @@
   />
 
   <main class="rs-main">
+    {#if modsStore.lastError}
+      <div class="rs-banner rs-banner--danger" role="alert">
+        <span class="rs-banner-text selectable">{modsStore.lastError.message}</span>
+        <button
+          type="button"
+          class="rs-banner-dismiss"
+          aria-label="Dismiss error"
+          onclick={() => modsStore.clearError()}
+        >
+          <X size={14} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
+
     {#key workspaceStore.view === 'settings' ? 'settings' : 'game'}
       <div class="rs-view-frame" in:fade={{ duration: reduced ? 0 : 120 }}>
         {#if workspaceStore.view === 'settings'}
@@ -470,20 +481,6 @@
                 class="rs-banner-dismiss"
                 aria-label="Dismiss catalog error"
                 onclick={() => (dismissedCatalogError = catalogStore.error)}
-              >
-                <X size={14} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </div>
-          {/if}
-
-          {#if modsStore.lastError}
-            <div class="rs-banner rs-banner--danger" role="alert">
-              <span class="rs-banner-text selectable">{modsStore.lastError.message}</span>
-              <button
-                type="button"
-                class="rs-banner-dismiss"
-                aria-label="Dismiss error"
-                onclick={() => modsStore.clearError()}
               >
                 <X size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>

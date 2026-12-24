@@ -272,4 +272,30 @@ describe('App', () => {
     expect(refreshEvent.defaultPrevented).toBe(true);
     await waitFor(() => expect(loadSpy).toHaveBeenCalledWith(true));
   });
+
+  it('displays dismissible modsStore.lastError alert visibly while on SettingsView', async () => {
+    const mockApi = makeApi({
+      openFolder: vi.fn().mockRejectedValue(new Error('Folder is missing'))
+    });
+    setApiAdapter(mockApi);
+
+    const { getByRole, queryByRole } = render(App);
+
+    await waitFor(() => expect(getByRole('button', { name: /Settings/i })).toBeInTheDocument());
+    await fireEvent.click(getByRole('button', { name: /Settings/i }));
+    await waitFor(() => expect(getByRole('heading', { name: 'Settings' })).toBeInTheDocument());
+
+    const openBtn = await waitFor(() => {
+      const btn = getByRole('button', { name: /Open GTFO folder/i });
+      expect(btn).not.toBeDisabled();
+      return btn;
+    });
+    await fireEvent.click(openBtn);
+
+    const alert = await waitFor(() => getByRole('alert'));
+    expect(alert).toHaveTextContent('Folder is missing');
+
+    await fireEvent.click(getByRole('button', { name: /Dismiss error/i }));
+    await waitFor(() => expect(queryByRole('alert')).not.toBeInTheDocument());
+  });
 });
