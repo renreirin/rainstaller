@@ -48,6 +48,9 @@ export class ModsStore {
           delete this.activeDownloads[event.modId];
         } else {
           this.activeOps[event.modId] = event;
+          if (event.stage !== 'downloading') {
+            delete this.activeDownloads[event.modId];
+          }
         }
       }),
       subscribeEvent('state:changed', (event) => {

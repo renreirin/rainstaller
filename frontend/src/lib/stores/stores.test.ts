@@ -707,6 +707,28 @@ describe('modsStore', () => {
     expect(modsStore.activeOps.bepinex).toBeDefined();
     expect(modsStore.activeDownloads.bepinex).toBeDefined();
   });
+
+  it('clears activeDownloads when mod:op leaves downloading stage while preserving activeOps', () => {
+    modsStore.init();
+    rt.emit('download:progress', {
+      modId: 'hud',
+      bytesDownloaded: 100,
+      totalBytes: 100,
+      percent: 100,
+      speedBytesPerSec: 250,
+      etaSeconds: 0
+    });
+    rt.emit('mod:op', {
+      gameId: 'ror2',
+      modId: 'hud',
+      stage: 'deploying',
+      percent: 85,
+      message: 'Deploying…'
+    });
+
+    expect(modsStore.activeDownloads.hud).toBeUndefined();
+    expect(modsStore.activeOps.hud).toMatchObject({ stage: 'deploying', message: 'Deploying…' });
+  });
 });
 
 describe('settingsStore', () => {

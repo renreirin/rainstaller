@@ -238,6 +238,11 @@
     background-color: color-mix(in srgb, var(--warning) 24%, transparent);
   }
 
+  .rs-folder-chip :global(.rs-tooltip-trigger) {
+    height: 100%;
+    flex-shrink: 0;
+  }
+
   .rs-folder-pick {
     display: inline-flex;
     align-items: center;

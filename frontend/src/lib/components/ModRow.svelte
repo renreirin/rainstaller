@@ -77,8 +77,11 @@
   });
 
   const isInstalled = $derived(Boolean(item.installed));
-  const showProgress = $derived(Boolean(item.progress) || (item.busy && Boolean(item.opStage)));
-  const showCancel = $derived(item.busy && Boolean(item.progress));
+  const isDownloading = $derived(
+    Boolean(item.progress) && (!item.opStage || item.opStage === 'downloading')
+  );
+  const showProgress = $derived(isDownloading || (item.busy && Boolean(item.opStage)));
+  const showCancel = $derived(item.busy && isDownloading);
   const showUpdate = $derived(
     !item.busy && isInstalled && item.hasUpdate && !item.unsupportedStrategy
   );
@@ -93,7 +96,7 @@
     return 0;
   });
 
-  const isIndeterminate = $derived(showProgress && !item.progress);
+  const isIndeterminate = $derived(showProgress && !isDownloading);
 
   const progressSpeed = $derived(
     item.progress ? formatSpeed(item.progress.speedBytesPerSec) : ''
@@ -173,7 +176,7 @@
     </button>
 
     <div class="rs-mod-controls">
-      {#if item.progress}
+      {#if isDownloading}
         <div class="rs-progress-meta text-meta-mono">
           <span class="rs-progress-pct tabular-nums">{Math.round(progressPercent)}%</span>
           {#if progressSpeed}

@@ -215,4 +215,35 @@ describe('ModRow', () => {
     expect(handlers.onCancel).toHaveBeenCalledWith('gtfo-better-hud');
     expect(handlers.onSelect).not.toHaveBeenCalled();
   });
+
+  it('shows stage label and hides Cancel and stale download metrics during post-download stages', () => {
+    const handlers = makeHandlers();
+    const item = makeItem({
+      busy: true,
+      opStage: 'deploying',
+      progress: {
+        modId: 'gtfo-better-hud',
+        bytesDownloaded: 1468006,
+        totalBytes: 1468006,
+        percent: 100,
+        speedBytesPerSec: 2516582,
+        etaSeconds: 4
+      }
+    });
+
+    const { getByRole, getByText, queryByRole, queryByText } = render(ModRow, {
+      item,
+      selected: false,
+      ...handlers
+    });
+
+    expect(getByText('Deploying…')).toBeInTheDocument();
+    expect(queryByRole('button', { name: /Cancel BetterHUD/i })).not.toBeInTheDocument();
+    expect(queryByText('100%')).not.toBeInTheDocument();
+    expect(queryByText('2.4 MB/s')).not.toBeInTheDocument();
+    expect(queryByText('4s')).not.toBeInTheDocument();
+
+    const progressbar = getByRole('progressbar', { name: /BetterHUD progress/i });
+    expect(progressbar).not.toHaveAttribute('aria-valuenow');
+  });
 });
