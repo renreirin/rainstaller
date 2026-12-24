@@ -139,8 +139,11 @@
     height: 64px;
     flex-shrink: 0;
     padding: 0 16px;
-    background-color: var(--bg-canvas);
-    border-bottom: 1px solid var(--border);
+    background-color: var(--bg-glass);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    border-bottom: 1px solid var(--glass-rim);
+    box-shadow: inset 0 -1px 0 rgba(230, 255, 252, 0.04);
   }
 
   .rs-header-left {
@@ -167,14 +170,16 @@
     max-width: 340px;
     height: 28px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background-color: var(--bg-subtle);
+    border-radius: 8px;
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-raised-sm);
     overflow: hidden;
   }
 
   .rs-folder-chip--warning {
     border-color: color-mix(in srgb, var(--warning) 32%, transparent);
     background-color: var(--warning-soft);
+    box-shadow: none;
   }
 
   .rs-folder-main {

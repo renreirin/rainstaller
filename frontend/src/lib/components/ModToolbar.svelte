@@ -93,18 +93,19 @@
     gap: 12px;
     flex-shrink: 0;
     padding: 10px 16px;
-    background-color: var(--bg-canvas);
+    background-color: transparent;
     border-bottom: 1px solid var(--border);
   }
 
   .rs-segmented {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
-    padding: 2px;
+    gap: 3px;
+    padding: 3px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-subtle);
+    border-radius: 10px;
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     flex-shrink: 0;
   }
 
@@ -114,8 +115,8 @@
     gap: 6px;
     height: 26px;
     padding: 0 10px;
-    border: 0;
-    border-radius: 6px;
+    border: 1px solid transparent;
+    border-radius: 7px;
     background-color: transparent;
     color: var(--text-secondary);
     font-family: var(--font-sans);
@@ -124,7 +125,11 @@
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease,
+      color 120ms ease;
   }
 
   .rs-segment:hover:not(.rs-segment--active) {
@@ -132,7 +137,9 @@
   }
 
   .rs-segment--active {
-    background-color: var(--brand-soft);
+    background-color: var(--bg-surface);
+    border-color: var(--border-strong);
+    box-shadow: var(--neo-raised-sm);
     color: var(--brand);
   }
 
@@ -178,7 +185,7 @@
     padding: 0 4px;
     border: 1px solid var(--border);
     border-radius: 4px;
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-surface);
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 11px;

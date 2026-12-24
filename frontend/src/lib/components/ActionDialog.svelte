@@ -330,7 +330,8 @@
     list-style: none;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     overflow: hidden;
   }
 
@@ -352,7 +353,8 @@
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
   }
 
   .rs-detail-row {

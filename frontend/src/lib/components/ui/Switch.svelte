@@ -40,28 +40,37 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    width: 36px;
-    height: 20px;
+    width: 38px;
+    height: 21px;
     flex-shrink: 0;
     padding: 0;
-    border: 0;
+    border: 1px solid var(--border);
     border-radius: 9999px;
-    background-color: var(--border-strong);
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     cursor: pointer;
-    transition: background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 150ms ease;
+    transition:
+      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      border-color 150ms ease,
+      box-shadow 150ms ease,
+      opacity 150ms ease;
   }
 
   :global(.rs-switch[data-state='checked']) {
     background-color: var(--brand);
+    border-color: transparent;
+    box-shadow:
+      0 0 10px var(--brand-glow),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
   }
 
   :global(.rs-switch:hover:not(:disabled)) {
-    filter: brightness(0.96);
+    border-color: var(--border-strong);
   }
 
   :global(.rs-switch[data-state='checked']:hover:not(:disabled)) {
     background-color: var(--brand-hover);
-    filter: none;
+    border-color: transparent;
   }
 
   :global(.rs-switch:active:not(:disabled) .rs-switch-thumb) {
@@ -69,12 +78,12 @@
   }
 
   :global(.rs-switch[data-state='checked']:active:not(:disabled) .rs-switch-thumb) {
-    transform: translateX(18px) scaleX(1.08);
+    transform: translateX(19px) scaleX(1.08);
   }
 
   :global(.rs-switch:disabled) {
     cursor: not-allowed;
-    opacity: 0.55;
+    opacity: 0.52;
   }
 
   :global(.rs-switch--busy) {
@@ -83,18 +92,25 @@
 
   :global(.rs-switch-thumb) {
     display: block;
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     border-radius: 9999px;
-    background-color: var(--switch-thumb);
-    box-shadow: 0 1px 2px rgba(13, 31, 34, 0.16);
+    background-color: var(--switch-thumb-off);
+    box-shadow:
+      1px 1px 3px rgba(3, 6, 8, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35);
     transform: translateX(2px);
     transform-origin: left center;
-    transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition:
+      transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      background-color 150ms ease,
+      box-shadow 150ms ease;
   }
 
   :global(.rs-switch[data-state='checked'] .rs-switch-thumb) {
-    transform: translateX(18px);
+    background-color: var(--switch-thumb-on);
+    box-shadow: 0 1px 2px rgba(4, 10, 12, 0.45);
+    transform: translateX(19px);
     transform-origin: right center;
   }
 

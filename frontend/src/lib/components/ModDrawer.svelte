@@ -497,6 +497,8 @@
     border: 0;
     padding: 0;
     background-color: var(--scrim);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
     pointer-events: auto;
     cursor: default;
   }
@@ -510,9 +512,11 @@
     display: flex;
     flex-direction: column;
     width: min(380px, 100vw);
-    background-color: var(--bg-elevated);
-    border-left: 1px solid var(--border);
-    box-shadow: var(--shadow-elevated);
+    background-color: var(--bg-glass-elevated);
+    backdrop-filter: blur(var(--glass-blur-heavy));
+    -webkit-backdrop-filter: blur(var(--glass-blur-heavy));
+    border-left: 1px solid var(--glass-rim);
+    box-shadow: var(--shadow-glass);
     pointer-events: auto;
   }
 
@@ -590,7 +594,7 @@
   }
 
   .rs-drawer-close:hover {
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
@@ -647,7 +651,8 @@
     width: 100%;
     height: 3px;
     border-radius: 9999px;
-    background-color: var(--brand-soft);
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     overflow: hidden;
   }
 
@@ -712,16 +717,18 @@
     padding: 8px 10px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     color: var(--text-primary);
     text-align: left;
     cursor: pointer;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
   }
 
   .rs-dep-item:hover {
-    background-color: var(--brand-soft);
+    background-color: var(--bg-surface);
     border-color: var(--border-strong);
+    box-shadow: var(--neo-raised-sm);
   }
 
   .rs-dep-dot {
@@ -790,7 +797,7 @@
   .rs-file-count {
     padding: 1px 6px;
     border-radius: 9999px;
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-inset);
     border: 1px solid var(--border);
     font-size: 11px;
     color: var(--text-muted);
@@ -819,8 +826,9 @@
     gap: 4px;
     padding: 8px 10px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background-color: var(--bg-subtle);
+    border-radius: 8px;
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
   }
 
   .rs-file-path {

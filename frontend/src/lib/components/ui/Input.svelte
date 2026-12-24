@@ -31,14 +31,15 @@
     width: 100%;
     height: 32px;
     padding: 0 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    background-color: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     color: var(--text-primary);
     font-family: var(--font-sans);
     font-size: 13px;
     line-height: 18px;
-    transition: border-color 120ms ease, background-color 120ms ease;
+    transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
   }
 
   .rs-input::placeholder {
@@ -46,13 +47,13 @@
   }
 
   .rs-input:hover:not(:disabled) {
-    border-color: var(--text-muted);
+    border-color: var(--border-strong);
   }
 
   .rs-input:focus-visible {
     outline: 2px solid var(--brand);
     outline-offset: 0;
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-inset);
     border-color: var(--brand);
   }
 

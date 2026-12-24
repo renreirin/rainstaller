@@ -88,6 +88,8 @@
     inset: 0;
     z-index: 40;
     background-color: var(--scrim);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
   }
 
   .rs-dialog-content {
@@ -100,10 +102,12 @@
     width: min(440px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
     transform: translate(-50%, -50%);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background-color: var(--bg-elevated);
-    box-shadow: var(--shadow-elevated);
+    border: 1px solid var(--glass-rim);
+    border-radius: 12px;
+    background-color: var(--bg-glass-elevated);
+    backdrop-filter: blur(var(--glass-blur-heavy));
+    -webkit-backdrop-filter: blur(var(--glass-blur-heavy));
+    box-shadow: var(--shadow-glass);
     color: var(--text-primary);
     overflow: hidden;
   }
@@ -150,7 +154,7 @@
   }
 
   :global(.rs-dialog-close:hover) {
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 

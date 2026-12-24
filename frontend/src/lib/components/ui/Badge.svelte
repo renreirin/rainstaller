@@ -22,8 +22,9 @@
     align-items: center;
     gap: 4px;
     height: 20px;
-    padding: 0 7px;
-    border-radius: 6px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 9999px;
     font-family: var(--font-sans);
     font-size: 11px;
     line-height: 16px;
@@ -32,28 +33,32 @@
   }
 
   .rs-badge--neutral {
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-inset);
     color: var(--text-secondary);
-    border: 1px solid var(--border);
+    border-color: var(--border);
   }
 
   .rs-badge--brand {
     background-color: var(--brand-soft);
     color: var(--brand);
+    border-color: color-mix(in srgb, var(--brand) 22%, transparent);
   }
 
   .rs-badge--success {
     background-color: var(--success-soft);
     color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 24%, transparent);
   }
 
   .rs-badge--warning {
     background-color: var(--warning-soft);
     color: var(--warning);
+    border-color: color-mix(in srgb, var(--warning) 24%, transparent);
   }
 
   .rs-badge--danger {
     background-color: var(--danger-soft);
     color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 24%, transparent);
   }
 </style>

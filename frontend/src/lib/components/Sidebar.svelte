@@ -155,8 +155,10 @@
     width: 28px;
     height: 28px;
     flex-shrink: 0;
+    border: 1px solid var(--border-strong);
     border-radius: 8px;
-    background-color: var(--brand-soft);
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-raised-sm);
     color: var(--brand);
   }
 
@@ -201,27 +203,33 @@
     width: 100%;
     min-height: 34px;
     padding: 6px 10px;
-    border: 0;
-    border-radius: 8px;
+    border: 1px solid transparent;
+    border-radius: 10px;
     background-color: transparent;
     color: var(--text-secondary);
     text-align: left;
     cursor: pointer;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease,
+      color 120ms ease;
   }
 
   .rs-nav-item:hover:not(.rs-nav-item--active) {
-    background-color: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    background-color: rgba(230, 255, 252, 0.04);
     color: var(--text-primary);
   }
 
   .rs-nav-item--active {
-    background-color: var(--brand-soft);
+    background-color: var(--bg-surface);
+    border-color: var(--border-strong);
+    box-shadow: var(--neo-raised);
     color: var(--text-primary);
   }
 
   .rs-nav-item--active:hover {
-    background-color: var(--brand-soft-hover);
+    background-color: var(--bg-surface-hover);
   }
 
   .rs-nav-dot {
@@ -230,11 +238,12 @@
     flex-shrink: 0;
     border-radius: 9999px;
     background-color: transparent;
-    transition: background-color 120ms ease;
+    transition: background-color 120ms ease, box-shadow 120ms ease;
   }
 
   .rs-nav-dot--active {
     background-color: var(--brand);
+    box-shadow: 0 0 6px var(--brand-glow);
   }
 
   .rs-nav-label {
@@ -283,10 +292,13 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background-color: var(--brand-soft);
+    padding: 7px 10px;
+    border: 1px solid var(--glass-rim);
+    border-radius: 8px;
+    background-color: var(--bg-glass);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    box-shadow: inset 0 1px 0 rgba(230, 255, 252, 0.1);
     color: var(--brand);
     font-size: 12px;
     line-height: 16px;

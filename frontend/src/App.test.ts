@@ -197,7 +197,7 @@ describe('App', () => {
     setApiAdapter(mockApi);
     const loadSpy = vi.spyOn(catalogStore, 'load');
 
-    const { getByRole, getByPlaceholderText, getByText, queryByRole } = render(App);
+    const { getByRole, getByPlaceholderText, getByText, queryByRole, queryByText } = render(App);
 
     await waitFor(() => expect(getByText('BepInExPack')).toBeInTheDocument());
 
@@ -246,7 +246,7 @@ describe('App', () => {
     // Ctrl+, switches to Settings
     await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     await waitFor(() => expect(getByRole('heading', { name: 'Settings' })).toBeInTheDocument());
-    expect(getByText('Appearance')).toBeInTheDocument();
+    expect(queryByText('Appearance')).not.toBeInTheDocument();
     expect(getByText('Game Folders')).toBeInTheDocument();
     expect(getByText('Storage')).toBeInTheDocument();
     expect(getByText('Catalog Source')).toBeInTheDocument();

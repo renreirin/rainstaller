@@ -285,18 +285,21 @@
   .rs-mod-row {
     position: relative;
     min-height: 60px;
-    background-color: var(--bg-canvas);
+    background-color: transparent;
     border-bottom: 1px solid var(--border);
-    transition: background-color 120ms ease;
+    transition: background-color 120ms ease, box-shadow 120ms ease;
   }
 
   .rs-mod-row:hover {
-    background-color: var(--bg-subtle);
+    background-color: rgba(230, 255, 252, 0.035);
   }
 
   .rs-mod-row--selected,
   .rs-mod-row--selected:hover {
     background-color: var(--brand-soft);
+    box-shadow:
+      inset 0 1px 0 var(--border-strong),
+      inset 0 -1px 0 var(--border-strong);
   }
 
   .rs-mod-row-inner {
@@ -397,7 +400,7 @@
     right: 0;
     bottom: 0;
     height: 3px;
-    background-color: var(--brand-soft);
+    background-color: var(--bg-inset);
     overflow: hidden;
   }
 

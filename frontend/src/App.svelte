@@ -20,7 +20,7 @@
   import { modsStore } from './lib/stores/mods.svelte';
   import { settingsStore } from './lib/stores/settings.svelte';
   import { updaterStore } from './lib/stores/updater.svelte';
-  import type { DetectResult, ThemeMode } from './lib/types/models';
+  import type { DetectResult } from './lib/types/models';
 
   let detectResults = $state<Record<string, DetectResult>>({});
   let overrideVerified = $state<Record<string, boolean>>({});
@@ -171,10 +171,6 @@
 
   async function handleClearOrphanCache(): Promise<void> {
     await settingsStore.clearOrphanCache();
-  }
-
-  async function handleSetTheme(theme: ThemeMode): Promise<void> {
-    await settingsStore.setTheme(theme);
   }
 
   async function handleUpdateAll(): Promise<void> {
@@ -424,7 +420,6 @@
             onRefreshCatalog={handleRefreshCatalog}
             onPickVaultRoot={handlePickVaultRoot}
             onClearOrphanCache={handleClearOrphanCache}
-            onSetTheme={handleSetTheme}
             onCheckUpdate={() => void updaterStore.check()}
             onApplyUpdate={() => void updaterStore.apply()}
           />
@@ -637,6 +632,7 @@
     min-width: 0;
     min-height: 0;
     background-color: var(--bg-canvas);
+    background-image: var(--bg-canvas-mist);
   }
 
   .rs-view-frame {
@@ -718,8 +714,9 @@
     width: 48px;
     height: 48px;
     border-radius: 12px;
-    background-color: var(--bg-subtle);
+    background-color: var(--bg-surface);
     border: 1px solid var(--border);
+    box-shadow: var(--neo-raised-sm);
     color: var(--text-muted);
   }
 

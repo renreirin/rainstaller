@@ -5,16 +5,13 @@
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Download from '@lucide/svelte/icons/download';
-  import Sun from '@lucide/svelte/icons/sun';
-  import Moon from '@lucide/svelte/icons/moon';
-  import Monitor from '@lucide/svelte/icons/monitor';
   import Badge from './ui/Badge.svelte';
   import Button from './ui/Button.svelte';
   import Input from './ui/Input.svelte';
   import { settingsStore } from '../stores/settings.svelte';
   import { catalogStore } from '../stores/catalog.svelte';
   import { updaterStore } from '../stores/updater.svelte';
-  import type { DetectResult, Game, ThemeMode } from '../types/models';
+  import type { DetectResult, Game } from '../types/models';
 
   interface Props {
     games: Game[];
@@ -26,7 +23,6 @@
     onRefreshCatalog: () => void;
     onPickVaultRoot: () => void;
     onClearOrphanCache: () => void;
-    onSetTheme: (theme: ThemeMode) => void;
     onCheckUpdate: () => void;
     onApplyUpdate: () => void;
   }
@@ -41,16 +37,9 @@
     onRefreshCatalog,
     onPickVaultRoot,
     onClearOrphanCache,
-    onSetTheme,
     onCheckUpdate,
     onApplyUpdate
   }: Props = $props();
-
-  const themeOptions: Array<{ id: ThemeMode; label: string }> = [
-    { id: 'system', label: 'System' },
-    { id: 'light', label: 'Light' },
-    { id: 'dark', label: 'Dark' }
-  ];
 
   function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -139,39 +128,7 @@
         </div>
       {/if}
 
-      <!-- 1. Appearance -->
-      <section class="rs-settings-section">
-        <div class="rs-section-header">
-          <h2 class="rs-section-heading">Appearance</h2>
-          <p class="rs-section-desc text-body-secondary">
-            Choose Snowberry White light mode, dark mode, or follow Windows.
-          </p>
-        </div>
-
-        <div class="rs-theme-group" role="group" aria-label="Theme mode">
-          {#each themeOptions as option (option.id)}
-            <button
-              type="button"
-              class="rs-theme-btn {settingsStore.settings.theme === option.id
-                ? 'rs-theme-btn--active'
-                : ''}"
-              aria-pressed={settingsStore.settings.theme === option.id}
-              onclick={() => onSetTheme(option.id)}
-            >
-              {#if option.id === 'system'}
-                <Monitor size={14} strokeWidth={1.75} aria-hidden="true" />
-              {:else if option.id === 'light'}
-                <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
-              {:else}
-                <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
-              {/if}
-              <span>{option.label}</span>
-            </button>
-          {/each}
-        </div>
-      </section>
-
-      <!-- 2. Game Folders -->
+      <!-- 1. Game Folders -->
       <section class="rs-settings-section">
         <div class="rs-section-header">
           <h2 class="rs-section-heading">Game Folders</h2>
@@ -477,13 +434,19 @@
   }
 
   .rs-settings-header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
     display: flex;
     align-items: center;
     height: 64px;
     flex-shrink: 0;
     padding: 0 24px;
-    background-color: var(--bg-canvas);
-    border-bottom: 1px solid var(--border);
+    background-color: var(--bg-glass);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    border-bottom: 1px solid var(--glass-rim);
+    box-shadow: inset 0 -1px 0 rgba(230, 255, 252, 0.04);
   }
 
   .rs-settings-title {
@@ -544,42 +507,6 @@
     color: var(--text-secondary);
   }
 
-  .rs-theme-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    width: fit-content;
-    padding: 3px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-subtle);
-  }
-
-  .rs-theme-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color 120ms ease, color 120ms ease;
-  }
-
-  .rs-theme-btn:hover:not(.rs-theme-btn--active) {
-    color: var(--text-primary);
-  }
-
-  .rs-theme-btn--active {
-    background-color: var(--brand-soft);
-    color: var(--brand);
-  }
-
   .rs-empty-note {
     margin: 0;
     color: var(--text-muted);
@@ -600,8 +527,9 @@
     gap: 8px;
     padding: 12px 14px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-subtle);
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-raised-sm);
   }
 
   .rs-folder-top {
@@ -660,8 +588,9 @@
     min-width: 0;
     padding: 7px 10px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background-color: var(--bg-subtle);
+    border-radius: 8px;
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     color: var(--text-primary);
     overflow-wrap: anywhere;
   }
@@ -669,17 +598,18 @@
   .rs-stats-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 10px;
   }
 
   .rs-stat-card {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 10px 12px;
+    padding: 12px 14px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-subtle);
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-raised-sm);
   }
 
   .rs-stat-label {
@@ -697,8 +627,9 @@
     gap: 6px;
     padding: 10px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-subtle);
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-raised-sm);
   }
 
   .rs-progress-meta {
@@ -713,7 +644,8 @@
     width: 100%;
     height: 4px;
     border-radius: 9999px;
-    background-color: var(--brand-soft);
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
     overflow: hidden;
   }
 
@@ -757,8 +689,9 @@
     gap: 10px;
     padding: 12px 14px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background-color: var(--bg-subtle);
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-raised-sm);
   }
 
   .rs-update-top {

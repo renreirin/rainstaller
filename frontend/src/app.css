@@ -2,61 +2,75 @@
 @import '@fontsource-variable/geist-mono';
 @import 'tailwindcss';
 
-:root,
-[data-theme='light'] {
-  --bg-canvas: #ffffff;
-  --bg-sidebar: #f4fbfa;
-  --bg-subtle: #f7fbfb;
-  --bg-elevated: #ffffff;
-  --brand-soft: #e6fffc;
-  --brand-soft-hover: #d4faf5;
-  --brand: #0f766e;
-  --brand-hover: #0d625b;
-  --brand-foreground: #ffffff;
-  --text-primary: #0d1f22;
-  --text-secondary: #425d61;
-  --text-muted: #556f73;
-  --border: #d9ecea;
-  --border-strong: #b8dad6;
-  --success: #0e7a56;
-  --success-soft: #e8f8f1;
-  --warning: #9a5708;
-  --warning-soft: #fef6e4;
-  --danger: #be2b3c;
-  --danger-soft: #fdecef;
-  --scrim: rgba(13, 31, 34, 0.14);
-  --shadow-elevated: 0 12px 32px -8px rgba(13, 31, 34, 0.12), 0 2px 6px rgba(13, 31, 34, 0.05);
-  --switch-thumb: #ffffff;
-  --scrollbar-thumb: rgba(13, 31, 34, 0.18);
-  --scrollbar-thumb-hover: rgba(13, 31, 34, 0.30);
-}
+:root {
+  color-scheme: dark !important;
 
-[data-theme='dark'] {
-  --bg-canvas: #0d1618;
-  --bg-sidebar: #091113;
-  --bg-subtle: #132023;
-  --bg-elevated: #162529;
-  --brand-soft: rgba(230, 255, 252, 0.11);
-  --brand-soft-hover: rgba(230, 255, 252, 0.16);
-  --brand: #5eead4;
-  --brand-hover: #80f2e0;
-  --brand-foreground: #062421;
-  --text-primary: #eef9f8;
-  --text-secondary: #9bb8bb;
-  --text-muted: #7c9b9f;
-  --border: rgba(230, 255, 252, 0.10);
-  --border-strong: rgba(230, 255, 252, 0.18);
+  /* Ground & Tactile Neumorphic Surfaces */
+  --bg-canvas: #10171a;
+  --bg-canvas-mist:
+    radial-gradient(ellipse 68% 52% at 18% -10%, rgba(230, 255, 252, 0.055), transparent 65%),
+    radial-gradient(ellipse 52% 48% at 96% 108%, rgba(230, 255, 252, 0.04), transparent 60%);
+  --bg-sidebar: #0d1417;
+  --bg-surface: #151f23;
+  --bg-surface-hover: #1a262b;
+  --bg-inset: #0b1114;
+
+  /* Frosted Glassmorphic Surfaces */
+  --bg-glass: rgba(18, 28, 32, 0.72);
+  --bg-glass-elevated: rgba(19, 30, 35, 0.82);
+  --glass-blur: 16px;
+  --glass-blur-heavy: 22px;
+  --glass-rim: rgba(230, 255, 252, 0.14);
+
+  /* Snowberry White Signature Ink & Primary Accent */
+  --brand: #e6fffc;
+  --brand-hover: #f4fffe;
+  --brand-foreground: #071918;
+  --brand-soft: rgba(230, 255, 252, 0.09);
+  --brand-soft-hover: rgba(230, 255, 252, 0.15);
+  --brand-glow: rgba(230, 255, 252, 0.18);
+  --text-primary: #e6fffc;
+  --text-secondary: #9ab5b8;
+  --text-muted: #7b989c;
+
+  /* Hairline Borders, Neumorphic Depth & Glass Elevation */
+  --border: rgba(230, 255, 252, 0.07);
+  --border-strong: rgba(230, 255, 252, 0.14);
+  --neo-raised:
+    3px 3px 7px rgba(4, 8, 10, 0.62),
+    -2px -2px 5px rgba(230, 255, 252, 0.045),
+    inset 0 1px 0 rgba(230, 255, 252, 0.07);
+  --neo-raised-sm:
+    2px 2px 5px rgba(4, 8, 10, 0.56),
+    -1px -1px 4px rgba(230, 255, 252, 0.04),
+    inset 0 1px 0 rgba(230, 255, 252, 0.06);
+  --neo-inset:
+    inset 2px 2px 5px rgba(3, 6, 8, 0.72),
+    inset -1px -1px 4px rgba(230, 255, 252, 0.035);
+  --neo-pressed:
+    inset 2px 2px 4px rgba(3, 6, 8, 0.78),
+    inset -1px -1px 3px rgba(230, 255, 252, 0.03);
+  --shadow-glass:
+    0 18px 44px -10px rgba(2, 5, 7, 0.72),
+    0 4px 12px rgba(2, 5, 7, 0.42),
+    inset 0 1px 0 rgba(230, 255, 252, 0.12);
+  --shadow-tooltip:
+    0 10px 24px -6px rgba(2, 5, 7, 0.68),
+    inset 0 1px 0 rgba(230, 255, 252, 0.14);
+  --scrim: rgba(5, 10, 12, 0.54);
+
+  /* Semantic Status & Controls */
   --success: #4ade80;
   --success-soft: rgba(74, 222, 128, 0.12);
   --warning: #fbbf24;
   --warning-soft: rgba(251, 191, 36, 0.12);
   --danger: #fb7185;
   --danger-soft: rgba(251, 113, 133, 0.12);
-  --scrim: rgba(0, 0, 0, 0.42);
-  --shadow-elevated: 0 16px 40px -8px rgba(0, 0, 0, 0.55);
-  --switch-thumb: var(--bg-canvas);
-  --scrollbar-thumb: rgba(230, 255, 252, 0.18);
-  --scrollbar-thumb-hover: rgba(230, 255, 252, 0.30);
+  --danger-foreground: #28060c;
+  --switch-thumb-off: #b8d4d3;
+  --switch-thumb-on: #071918;
+  --scrollbar-thumb: rgba(230, 255, 252, 0.14);
+  --scrollbar-thumb-hover: rgba(230, 255, 252, 0.28);
 }
 
 @theme inline {
@@ -65,8 +79,11 @@
 
   --color-canvas: var(--bg-canvas);
   --color-sidebar: var(--bg-sidebar);
-  --color-subtle: var(--bg-subtle);
-  --color-elevated: var(--bg-elevated);
+  --color-surface: var(--bg-surface);
+  --color-surface-hover: var(--bg-surface-hover);
+  --color-inset: var(--bg-inset);
+  --color-glass: var(--bg-glass);
+  --color-glass-elevated: var(--bg-glass-elevated);
   --color-brand: var(--brand);
   --color-brand-hover: var(--brand-hover);
   --color-brand-soft: var(--brand-soft);
@@ -83,6 +100,7 @@
   --color-warning-soft: var(--warning-soft);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
+  --color-danger-foreground: var(--danger-foreground);
 }
 
 @layer base {

@@ -46,11 +46,13 @@
 
   :global(.rs-tooltip-content) {
     z-index: 60;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background-color: var(--bg-elevated);
-    box-shadow: var(--shadow-elevated);
+    padding: 5px 9px;
+    border: 1px solid var(--glass-rim);
+    border-radius: 8px;
+    background-color: var(--bg-glass-elevated);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    box-shadow: var(--shadow-tooltip);
     color: var(--text-primary);
     font-family: var(--font-sans);
     font-size: 12px;
