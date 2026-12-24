@@ -24,8 +24,11 @@ type VerifyResult struct {
 // ReconcileGame performs a fast os.Stat check (existence and size) across all non-preserved
 // deployed files and confirms each mod's vault directory exists, persisting Status only if changed.
 func (e *Engine) ReconcileGame(gameID string) (*state.GameState, error) {
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -99,6 +102,11 @@ func (e *Engine) ReconcileGame(gameID string) (*state.GameState, error) {
 // VerifyModIntegrity computes full SHA-256 hashes for both vault and deployed files,
 // reporting user-modified preserved configs separately without failing OK.
 func (e *Engine) VerifyModIntegrity(gameID, modID string) (VerifyResult, error) {
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -188,8 +196,11 @@ func (e *Engine) RepairMod(ctx context.Context, cat *catalog.Catalog, gameID, mo
 		return errs.New(errs.CodeCancelled, fmt.Sprintf("Repair cancelled for %q", modID), map[string]any{"modId": modID})
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 

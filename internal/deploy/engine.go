@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/renreirin/Rainstaller/internal/catalog"
@@ -89,7 +88,7 @@ type Engine struct {
 
 	mu        sync.Mutex
 	gameLocks map[string]*sync.Mutex
-	activeOps atomic.Int32
+	opMu      sync.RWMutex
 }
 
 // NewEngine constructs a Managed Toggle Engine.
@@ -126,8 +125,11 @@ func (e *Engine) InstallMod(ctx context.Context, cat *catalog.Catalog, gameID, m
 		return InstallResult{}, errs.New(errs.CodeValidation, "Catalog is empty")
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return InstallResult{}, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -339,8 +341,11 @@ func (e *Engine) EnableMod(ctx context.Context, gameID, modID string, enableDeps
 		return nil, errs.New(errs.CodeCancelled, fmt.Sprintf("Enable cancelled for %q", modID), map[string]any{"modId": modID})
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -481,8 +486,11 @@ func (e *Engine) DisableMod(ctx context.Context, gameID, modID string, cascade b
 		return nil, errs.New(errs.CodeCancelled, fmt.Sprintf("Disable cancelled for %q", modID), map[string]any{"modId": modID})
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -577,6 +585,24 @@ func (e *Engine) DisableMod(ctx context.Context, gameID, modID string, cascade b
 
 	e.emitOp(gameID, modID, "done", 100, "Disable complete")
 	return disabled, nil
+}
+
+func (e *Engine) tryAcquireOp() (func(), error) {
+	if !e.opMu.TryRLock() {
+		return nil, errs.New(errs.CodeBusy, "Cannot run mod operation while storage maintenance is running")
+	}
+	return e.opMu.RUnlock, nil
+}
+
+func (e *Engine) tryAcquireExclusive(action string) (func(), error) {
+	if !e.opMu.TryLock() {
+		return nil, errs.New(errs.CodeBusy, fmt.Sprintf("Cannot %s while another operation is running", action))
+	}
+	if e.dl != nil && e.dl.HasActive() {
+		e.opMu.Unlock()
+		return nil, errs.New(errs.CodeBusy, fmt.Sprintf("Cannot %s while a download is active", action))
+	}
+	return e.opMu.Unlock, nil
 }
 
 func (e *Engine) lockGame(gameID string) func() {
@@ -750,8 +776,8 @@ func deployModFiles(
 			if prev, ok := prevFiles[key]; ok && prev.PreservedOnDisable {
 				deployed = append(deployed, state.DeployedFile{
 					RelPath:            f.RelPath,
-					SHA256:             prev.SHA256,
-					Size:               prev.Size,
+					SHA256:             f.SHA256,
+					Size:               f.Size,
 					BackedUp:           hasBackup,
 					Preserve:           true,
 					PreservedOnDisable: true,

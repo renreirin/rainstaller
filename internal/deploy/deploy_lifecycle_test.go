@@ -668,13 +668,13 @@ func TestSetVaultRootMigratesAndClearsOrphans(t *testing.T) {
 	oldVaultDir := env.cfgStore.VaultDir(cfg)
 	oldBackupsDir := env.cfgStore.BackupsDir(cfg)
 
-	// Block with ERR_BUSY when activeOps > 0.
+	// Block with ERR_BUSY while an op holds opMu.RLock().
 	newRoot := filepath.Join(t.TempDir(), "custom-storage")
-	env.engine.activeOps.Add(1)
+	env.engine.opMu.RLock()
 	err := env.engine.SetVaultRoot(context.Background(), newRoot)
-	env.engine.activeOps.Add(-1)
+	env.engine.opMu.RUnlock()
 	if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeBusy {
-		t.Fatalf("expected ERR_BUSY when activeOps > 0, got %v", err)
+		t.Fatalf("expected ERR_BUSY when op is active, got %v", err)
 	}
 
 	// Migrate vault & backups.
@@ -764,5 +764,275 @@ func TestSetVaultRootMigratesAndClearsOrphans(t *testing.T) {
 	bakName := st.Games[env.gameID].Backups[state.NormalizePathKey("BepInEx/plugins/m.dll")].BackupFile
 	if _, err := os.Stat(filepath.Join(newBackupsDir, env.gameID, bakName)); err != nil {
 		t.Fatalf("active backup file was deleted by ClearOrphanCache: %v", err)
+	}
+}
+
+func TestUpdateModPreservedConfigVerifyAndRepair(t *testing.T) {
+	env := newTestEnv(t)
+
+	v1Zip := makeZip(t, map[string]string{
+		"BepInEx/plugins/main.dll": "main-v1",
+		"BepInEx/config/mod.cfg":   "cfg-v1",
+	})
+	urlV1, shaV1 := env.addArtifact("/pc-v1.zip", v1Zip)
+	catV1 := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{archiveMod("pc-mod", env.gameID, "1.0.0", "mod", urlV1, shaV1, "pc-v1.zip", "", nil)},
+	}
+	if _, err := env.engine.InstallMod(context.Background(), catV1, env.gameID, "pc-mod"); err != nil {
+		t.Fatalf("InstallMod v1: %v", err)
+	}
+	env.writeGameFile("BepInEx/config/mod.cfg", []byte("cfg-user-edited"))
+
+	// Enabled update to v1.1.0: state.json must record H(cfg-v1.1) while keeping user's file.
+	v11Zip := makeZip(t, map[string]string{
+		"BepInEx/plugins/main.dll": "main-v1.1",
+		"BepInEx/config/mod.cfg":   "cfg-v1.1-default",
+	})
+	urlV11, shaV11 := env.addArtifact("/pc-v1.1.zip", v11Zip)
+	catV11 := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{archiveMod("pc-mod", env.gameID, "1.1.0", "mod", urlV11, shaV11, "pc-v1.1.zip", "", nil)},
+	}
+	if err := env.engine.UpdateMod(context.Background(), catV11, env.gameID, "pc-mod"); err != nil {
+		t.Fatalf("UpdateMod enabled v1.1: %v", err)
+	}
+	vres, err := env.engine.VerifyModIntegrity(env.gameID, "pc-mod")
+	if err != nil {
+		t.Fatalf("VerifyModIntegrity after enabled update: %v", err)
+	}
+	if !vres.OK || vres.VaultMissing || len(vres.Corrupted) != 0 || !reflect.DeepEqual(vres.ModifiedConfigs, []string{"BepInEx/config/mod.cfg"}) {
+		t.Fatalf("unexpected verify result after enabled update: %+v", vres)
+	}
+	beforeDL := env.downloadCount("/pc-v1.1.zip")
+	if err := env.engine.RepairMod(context.Background(), catV11, env.gameID, "pc-mod"); err != nil {
+		t.Fatalf("RepairMod after enabled update: %v", err)
+	}
+	if got := env.downloadCount("/pc-v1.1.zip"); got != beforeDL {
+		t.Fatalf("RepairMod unexpectedly re-downloaded v1.1 (got %d want %d)", got, beforeDL)
+	}
+	if got, _ := env.readGameFile("BepInEx/config/mod.cfg"); string(got) != "cfg-user-edited" {
+		t.Fatalf("user config overwritten after RepairMod: %q", got)
+	}
+
+	// Disabled update to v2.0.0: state.json must record H(cfg-v2) while keeping PreservedOnDisable.
+	if _, err := env.engine.DisableMod(context.Background(), env.gameID, "pc-mod", false); err != nil {
+		t.Fatalf("DisableMod: %v", err)
+	}
+	v2Zip := makeZip(t, map[string]string{
+		"BepInEx/plugins/main.dll": "main-v2",
+		"BepInEx/config/mod.cfg":   "cfg-v2-default-longer",
+	})
+	urlV2, shaV2 := env.addArtifact("/pc-v2.zip", v2Zip)
+	catV2 := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{archiveMod("pc-mod", env.gameID, "2.0.0", "mod", urlV2, shaV2, "pc-v2.zip", "", nil)},
+	}
+	if err := env.engine.UpdateMod(context.Background(), catV2, env.gameID, "pc-mod"); err != nil {
+		t.Fatalf("UpdateMod disabled v2: %v", err)
+	}
+	vres, err = env.engine.VerifyModIntegrity(env.gameID, "pc-mod")
+	if err != nil {
+		t.Fatalf("VerifyModIntegrity after disabled update: %v", err)
+	}
+	if !vres.OK || vres.VaultMissing || len(vres.Corrupted) != 0 {
+		t.Fatalf("unexpected verify result after disabled update: %+v", vres)
+	}
+	if _, err := env.engine.EnableMod(context.Background(), env.gameID, "pc-mod", false); err != nil {
+		t.Fatalf("EnableMod v2: %v", err)
+	}
+	if got, _ := env.readGameFile("BepInEx/config/mod.cfg"); string(got) != "cfg-user-edited" {
+		t.Fatalf("user config overwritten on EnableMod after disabled update: %q", got)
+	}
+	vres, err = env.engine.VerifyModIntegrity(env.gameID, "pc-mod")
+	if err != nil {
+		t.Fatalf("VerifyModIntegrity after re-enable v2: %v", err)
+	}
+	if !vres.OK || vres.VaultMissing || len(vres.Corrupted) != 0 || !reflect.DeepEqual(vres.ModifiedConfigs, []string{"BepInEx/config/mod.cfg"}) {
+		t.Fatalf("unexpected verify result after re-enable v2: %+v", vres)
+	}
+	beforeDL = env.downloadCount("/pc-v2.zip")
+	if err := env.engine.RepairMod(context.Background(), catV2, env.gameID, "pc-mod"); err != nil {
+		t.Fatalf("RepairMod after disabled update + enable: %v", err)
+	}
+	if got := env.downloadCount("/pc-v2.zip"); got != beforeDL {
+		t.Fatalf("RepairMod unexpectedly re-downloaded v2 (got %d want %d)", got, beforeDL)
+	}
+}
+
+func TestOpMuExclusiveBlockingBothDirections(t *testing.T) {
+	env := newTestEnv(t)
+
+	urlM, shaM := env.addArtifact("/m.dll", []byte("mod"))
+	cat := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{fileMod("m", env.gameID, "1.0.0", "mod", urlM, shaM, "BepInEx/plugins", "m.dll")},
+	}
+	if _, err := env.engine.InstallMod(context.Background(), cat, env.gameID, "m"); err != nil {
+		t.Fatalf("InstallMod: %v", err)
+	}
+
+	assertBusy := func(name string, err error) {
+		t.Helper()
+		if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeBusy {
+			t.Fatalf("%s: expected ERR_BUSY, got %v", name, err)
+		}
+	}
+
+	// Direction 1: normal op holds RLock -> exclusive ops return ERR_BUSY.
+	env.engine.opMu.RLock()
+	assertBusy("SetVaultRoot", env.engine.SetVaultRoot(context.Background(), filepath.Join(t.TempDir(), "r")))
+	_, err := env.engine.ClearOrphanCache()
+	assertBusy("ClearOrphanCache", err)
+	env.engine.opMu.RUnlock()
+
+	// Direction 2: exclusive op holds Lock -> ALL normal ops return ERR_BUSY.
+	otherDir := filepath.Join(t.TempDir(), "other")
+	_ = os.MkdirAll(otherDir, 0o755)
+	env.engine.opMu.Lock()
+	_, err = env.engine.InstallMod(context.Background(), cat, env.gameID, "m")
+	assertBusy("InstallMod", err)
+	_, err = env.engine.EnableMod(context.Background(), env.gameID, "m", false)
+	assertBusy("EnableMod", err)
+	_, err = env.engine.DisableMod(context.Background(), env.gameID, "m", false)
+	assertBusy("DisableMod", err)
+	assertBusy("UpdateMod", env.engine.UpdateMod(context.Background(), cat, env.gameID, "m"))
+	_, err = env.engine.UpdateAll(context.Background(), cat, env.gameID)
+	assertBusy("UpdateAll", err)
+	_, err = env.engine.UninstallMod(context.Background(), env.gameID, "m", false, false)
+	assertBusy("UninstallMod", err)
+	_, err = env.engine.ReconcileGame(env.gameID)
+	assertBusy("ReconcileGame", err)
+	_, err = env.engine.VerifyModIntegrity(env.gameID, "m")
+	assertBusy("VerifyModIntegrity", err)
+	assertBusy("RepairMod", env.engine.RepairMod(context.Background(), cat, env.gameID, "m"))
+	assertBusy("SetGameFolder", env.engine.SetGameFolder(env.gameID, otherDir))
+	assertBusy("ResetGameFolder", env.engine.ResetGameFolder(env.gameID))
+	_, err = env.engine.GetStorageStats()
+	assertBusy("GetStorageStats", err)
+	env.engine.opMu.Unlock()
+
+	// Unlocked again -> succeeds.
+	if vres, err := env.engine.VerifyModIntegrity(env.gameID, "m"); err != nil || !vres.OK {
+		t.Fatalf("VerifyModIntegrity after unlock failed: vres=%+v err=%v", vres, err)
+	}
+}
+
+func TestUpdateModSameVersionFailurePreservesExistingVault(t *testing.T) {
+	env := newTestEnv(t)
+
+	urlA1, shaA1 := env.addArtifact("/sv-a1.dll", []byte("a-orig"))
+	urlB1, shaB1 := env.addArtifact("/sv-b1.dll", []byte("b-orig"))
+	cat1 := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods: []catalog.Mod{
+			fileMod("a", env.gameID, "1.0.0", "mod", urlA1, shaA1, "BepInEx/plugins", "a.dll"),
+			fileMod("b", env.gameID, "1.0.0", "mod", urlB1, shaB1, "BepInEx/plugins", "b.dll"),
+		},
+	}
+	if _, err := env.engine.InstallMod(context.Background(), cat1, env.gameID, "a"); err != nil {
+		t.Fatalf("install a: %v", err)
+	}
+	if _, err := env.engine.InstallMod(context.Background(), cat1, env.gameID, "b"); err != nil {
+		t.Fatalf("install b: %v", err)
+	}
+
+	cfg, _ := env.cfgStore.Load()
+	vaultAFile := filepath.Join(env.engine.vaultFor(cfg).ModVersionDir(env.gameID, "a", "1.0.0"), "BepInEx/plugins/a.dll")
+
+	// 1) Same-version update failing collision must leave existing vault intact.
+	urlAConflict, shaAConflict := env.addArtifact("/sv-a-conflict.zip", makeZip(t, map[string]string{
+		"BepInEx/plugins/a.dll": "a-new-uncommitted",
+		"BepInEx/plugins/b.dll": "conflict",
+	}))
+	catConflict := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{archiveMod("a", env.gameID, "1.0.0", "mod", urlAConflict, shaAConflict, "sv-a-conflict.zip", "", nil)},
+	}
+	err := env.engine.UpdateMod(context.Background(), catConflict, env.gameID, "a")
+	if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeConflict {
+		t.Fatalf("expected ERR_CONFLICT, got %v", err)
+	}
+	if got, _ := os.ReadFile(vaultAFile); string(got) != "a-orig" {
+		t.Fatalf("vault file clobbered after same-version collision failure: %q", got)
+	}
+	if vres, err := env.engine.VerifyModIntegrity(env.gameID, "a"); err != nil || !vres.OK {
+		t.Fatalf("VerifyModIntegrity after same-version collision failed: vres=%+v err=%v", vres, err)
+	}
+
+	// 2) Same-version update failing mid-deploy (blocking directory) must keep vault & game dir intact.
+	blockerDir := filepath.Join(env.gameDir, "BepInEx/plugins/blocked.dll")
+	if err := os.MkdirAll(filepath.Join(blockerDir, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir blocker: %v", err)
+	}
+	defer os.RemoveAll(blockerDir)
+
+	urlABlocked, shaABlocked := env.addArtifact("/sv-a-blocked.zip", makeZip(t, map[string]string{
+		"BepInEx/plugins/a.dll":       "a-new-uncommitted",
+		"BepInEx/plugins/blocked.dll": "blocked",
+	}))
+	catBlocked := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{archiveMod("a", env.gameID, "1.0.0", "mod", urlABlocked, shaABlocked, "sv-a-blocked.zip", "", nil)},
+	}
+	if err := env.engine.UpdateMod(context.Background(), catBlocked, env.gameID, "a"); err == nil {
+		t.Fatal("expected same-version update to fail on blocking directory")
+	}
+	if got, _ := os.ReadFile(vaultAFile); string(got) != "a-orig" {
+		t.Fatalf("vault file clobbered after same-version mid-deploy failure: %q", got)
+	}
+	if got, _ := env.readGameFile("BepInEx/plugins/a.dll"); string(got) != "a-orig" {
+		t.Fatalf("game file not rolled back after same-version mid-deploy failure: %q", got)
+	}
+	if vres, err := env.engine.VerifyModIntegrity(env.gameID, "a"); err != nil || !vres.OK {
+		t.Fatalf("VerifyModIntegrity after same-version mid-deploy failed: vres=%+v err=%v", vres, err)
+	}
+}
+
+func TestUpdateAllTopoOrderThroughUnchangedIntermediate(t *testing.T) {
+	env := newTestEnv(t)
+
+	urlFw1, shaFw1 := env.addArtifact("/tu-fw1.dll", []byte("fw1"))
+	urlMid1, shaMid1 := env.addArtifact("/tu-mid1.dll", []byte("mid1"))
+	urlPl1, shaPl1 := env.addArtifact("/tu-pl1.dll", []byte("pl1"))
+	catV1 := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods: []catalog.Mod{
+			fileMod("zzz-fw", env.gameID, "1.0.0", "framework", urlFw1, shaFw1, "BepInEx/core", "fw.dll"),
+			fileMod("mid", env.gameID, "1.0.0", "library", urlMid1, shaMid1, "BepInEx/plugins", "mid.dll", "zzz-fw"),
+			fileMod("aaa-plugin", env.gameID, "1.0.0", "mod", urlPl1, shaPl1, "BepInEx/plugins", "pl.dll", "mid"),
+		},
+	}
+	if _, err := env.engine.InstallMod(context.Background(), catV1, env.gameID, "aaa-plugin"); err != nil {
+		t.Fatalf("install graph: %v", err)
+	}
+
+	urlFw2, shaFw2 := env.addArtifact("/tu-fw2.dll", []byte("fw2"))
+	urlPl2, shaPl2 := env.addArtifact("/tu-pl2.dll", []byte("pl2"))
+	catV2 := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods: []catalog.Mod{
+			fileMod("aaa-plugin", env.gameID, "2.0.0", "mod", urlPl2, shaPl2, "BepInEx/plugins", "pl.dll", "mid"),
+			fileMod("mid", env.gameID, "1.0.0", "library", urlMid1, shaMid1, "BepInEx/plugins", "mid.dll", "zzz-fw"),
+			fileMod("zzz-fw", env.gameID, "2.0.0", "framework", urlFw2, shaFw2, "BepInEx/core", "fw.dll"),
+		},
+	}
+
+	res, err := env.engine.UpdateAll(context.Background(), catV2, env.gameID)
+	if err != nil {
+		t.Fatalf("UpdateAll: %v", err)
+	}
+	want := []string{"zzz-fw", "aaa-plugin"}
+	if !reflect.DeepEqual(res.Updated, want) {
+		t.Fatalf("UpdateAll order = %v, want %v", res.Updated, want)
 	}
 }

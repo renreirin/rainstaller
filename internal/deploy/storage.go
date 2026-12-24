@@ -36,8 +36,11 @@ type StorageMigrateProgress struct {
 // SetGameFolder updates the configured game folder, blocking with ERR_ENABLED_MODS_EXIST
 // when mods are currently enabled under a different DeployedRoot.
 func (e *Engine) SetGameFolder(gameID, path string) error {
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -87,8 +90,11 @@ func (e *Engine) SetGameFolder(gameID, path string) error {
 
 // ResetGameFolder clears the custom game folder override and DeployedRoot when no mods are enabled.
 func (e *Engine) ResetGameFolder(gameID string) error {
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -127,14 +133,11 @@ func (e *Engine) SetVaultRoot(ctx context.Context, newRoot string) error {
 	if err := ctx.Err(); err != nil {
 		return errs.New(errs.CodeCancelled, "Storage migration cancelled")
 	}
-	if !e.activeOps.CompareAndSwap(0, 1) {
-		return errs.New(errs.CodeBusy, "Cannot change storage root while another operation is running")
+	releaseExcl, err := e.tryAcquireExclusive("change storage root")
+	if err != nil {
+		return err
 	}
-	defer e.activeOps.Add(-1)
-
-	if e.dl != nil && e.dl.HasActive() {
-		return errs.New(errs.CodeBusy, "Cannot change storage root while a download is active")
-	}
+	defer releaseExcl()
 
 	cfg, err := e.cfgStore.Load()
 	if err != nil {
@@ -304,6 +307,11 @@ func (e *Engine) SetVaultRoot(ctx context.Context, newRoot string) error {
 
 // GetStorageStats computes byte totals for vault/, backups/, and reclaimable orphan entries.
 func (e *Engine) GetStorageStats() (StorageStats, error) {
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return StorageStats{}, err
+	}
+	defer releaseOp()
 	cfg, err := e.cfgStore.Load()
 	if err != nil {
 		return StorageStats{}, err
@@ -329,14 +337,11 @@ func (e *Engine) GetStorageStats() (StorageStats, error) {
 // ClearOrphanCache removes unreferenced vault version dirs, stray staging temp dirs, and
 // unreferenced backup files, returning the number of bytes freed.
 func (e *Engine) ClearOrphanCache() (int64, error) {
-	if !e.activeOps.CompareAndSwap(0, 1) {
-		return 0, errs.New(errs.CodeBusy, "Cannot clear cache while another operation is running")
+	releaseExcl, err := e.tryAcquireExclusive("clear cache")
+	if err != nil {
+		return 0, err
 	}
-	defer e.activeOps.Add(-1)
-
-	if e.dl != nil && e.dl.HasActive() {
-		return 0, errs.New(errs.CodeBusy, "Cannot clear cache while a download is active")
-	}
+	defer releaseExcl()
 
 	cfg, err := e.cfgStore.Load()
 	if err != nil {

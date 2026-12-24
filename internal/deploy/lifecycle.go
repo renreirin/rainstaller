@@ -2,6 +2,9 @@ package deploy
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +14,7 @@ import (
 	"github.com/renreirin/Rainstaller/internal/catalog"
 	"github.com/renreirin/Rainstaller/internal/errs"
 	"github.com/renreirin/Rainstaller/internal/state"
+	"github.com/renreirin/Rainstaller/internal/vault"
 )
 
 // UpdateAllResult reports which mods updated successfully and per-mod failures.
@@ -30,8 +34,11 @@ func (e *Engine) UpdateMod(ctx context.Context, cat *catalog.Catalog, gameID, mo
 		return errs.New(errs.CodeCancelled, fmt.Sprintf("Update cancelled for %q", modID), map[string]any{"modId": modID})
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -93,14 +100,22 @@ func (e *Engine) updateModLocked(ctx context.Context, cat *catalog.Catalog, game
 	}
 	defer os.RemoveAll(tmpDir)
 
+	// When the target version dir already exists (e.g. same-version update or leftover dir),
+	// stage into a temp sibling vault inside v.Root() so aborts never clobber the existing vault.
+	stageVault := v
+	if hadVersion {
+		stageVault = vault.New(filepath.Join(tmpDir, "stage-vault"), vault.ExtractLimits{})
+	}
+	stagedVersionDir := stageVault.ModVersionDir(gameID, modID, cm.Version)
+
 	// Stage the new version completely before touching the installed files or state.
-	staged, err := e.stageModVersion(ctx, gameID, v, cm, tmpDir)
+	staged, err := e.stageModVersion(ctx, gameID, stageVault, cm, tmpDir)
 	if err != nil {
 		e.emitOp(gameID, modID, "error", 0, err.Error())
 		return err
 	}
 	cleanupStaged := func() {
-		if !hadVersion && oldVersion != cm.Version {
+		if !hadVersion {
 			_ = os.RemoveAll(newVersionDir)
 		}
 	}
@@ -123,12 +138,20 @@ func (e *Engine) updateModLocked(ctx context.Context, cat *catalog.Catalog, game
 				BackedUp: hasBackup,
 				Preserve: sf.Preserve,
 			}
+			// Keep PreservedOnDisable while recording the new staged vault hash/size.
 			if prev, ok := prevByKey[key]; ok && sf.Preserve && prev.PreservedOnDisable {
-				df.SHA256 = prev.SHA256
-				df.Size = prev.Size
 				df.PreservedOnDisable = true
 			}
 			newFiles[i] = df
+		}
+
+		commitVault, rollbackVault := func() {}, func() {}
+		if hadVersion {
+			commitVault, rollbackVault, err = swapVaultDir(stagedVersionDir, newVersionDir)
+			if err != nil {
+				e.emitOp(gameID, modID, "error", 75, err.Error())
+				return err
+			}
 		}
 
 		if err := e.stateStore.Update(func(cur *state.State) error {
@@ -146,10 +169,12 @@ func (e *Engine) updateModLocked(ctx context.Context, cat *catalog.Catalog, game
 			curMod.UpdatedAt = now
 			return nil
 		}); err != nil {
+			rollbackVault()
 			cleanupStaged()
 			return err
 		}
 
+		commitVault()
 		if oldVersion != cm.Version {
 			_ = v.RemoveVersion(gameID, modID, oldVersion)
 		}
@@ -210,7 +235,7 @@ func (e *Engine) updateModLocked(ctx context.Context, cat *catalog.Catalog, game
 
 	// Deploy new/shared files in place first so any failure (e.g. locked file or blocking dir)
 	// rolls back cleanly without deleting old-only files or backups.
-	deployedFiles, err := deployModFiles(tx, gameDir, backupsGameDir, newVersionDir, newSpecs, prevFiles, gs.Backups, pendingBackups, true, true)
+	deployedFiles, err := deployModFiles(tx, gameDir, backupsGameDir, stagedVersionDir, newSpecs, prevFiles, gs.Backups, pendingBackups, true, true)
 	if err != nil {
 		tx.rollback()
 		cleanupStaged()
@@ -240,6 +265,17 @@ func (e *Engine) updateModLocked(ctx context.Context, cat *catalog.Catalog, game
 		}
 	}
 
+	commitVault, rollbackVault := func() {}, func() {}
+	if hadVersion {
+		commitVault, rollbackVault, err = swapVaultDir(stagedVersionDir, newVersionDir)
+		if err != nil {
+			restoreOldOnlySnapshots(oldOnlyRollbacks, gameDir)
+			tx.rollback()
+			e.emitOp(gameID, modID, "error", 90, err.Error())
+			return err
+		}
+	}
+
 	if err := e.stateStore.Update(func(cur *state.State) error {
 		curGS := cur.EnsureGame(gameID)
 		curMod := curGS.Mods[modID]
@@ -261,12 +297,14 @@ func (e *Engine) updateModLocked(ctx context.Context, cat *catalog.Catalog, game
 		curMod.UpdatedAt = now
 		return nil
 	}); err != nil {
+		rollbackVault()
 		restoreOldOnlySnapshots(oldOnlyRollbacks, gameDir)
 		tx.rollback()
 		cleanupStaged()
 		return err
 	}
 	tx.cleanupTemps()
+	commitVault()
 
 	// Remove superseded backup blobs and old vault version only after state.json commits.
 	for _, bakPath := range outcome.deletedBackupPaths {
@@ -291,8 +329,11 @@ func (e *Engine) UpdateAll(ctx context.Context, cat *catalog.Catalog, gameID str
 		return UpdateAllResult{}, errs.New(errs.CodeCancelled, "Update cancelled")
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return UpdateAllResult{}, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -323,7 +364,7 @@ func (e *Engine) UpdateAll(ctx context.Context, cat *catalog.Catalog, gameID str
 		}
 	}
 
-	order, err := sortModsTopo(candidates)
+	order, err := sortModsTopo(catByID, candidates)
 	if err != nil {
 		return UpdateAllResult{}, err
 	}
@@ -364,8 +405,11 @@ func (e *Engine) UninstallMod(ctx context.Context, gameID, modID string, cascade
 		return nil, errs.New(errs.CodeCancelled, fmt.Sprintf("Uninstall cancelled for %q", modID), map[string]any{"modId": modID})
 	}
 
-	e.activeOps.Add(1)
-	defer e.activeOps.Add(-1)
+	releaseOp, err := e.tryAcquireOp()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseOp()
 	unlock := e.lockGame(gameID)
 	defer unlock()
 
@@ -545,15 +589,43 @@ func findCatalogMod(cat *catalog.Catalog, gameID, modID string) (catalog.Mod, er
 	return catalog.Mod{}, errs.New(errs.CodeNotFound, fmt.Sprintf("Mod %q not found in catalog", modID), map[string]any{"modId": modID})
 }
 
-func sortModsTopo(mods map[string]catalog.Mod) ([]string, error) {
-	ids := make([]string, 0, len(mods))
-	for id := range mods {
+func swapVaultDir(stagedDir, targetDir string) (commit, rollback func(), err error) {
+	if _, err := os.Stat(targetDir); errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(stagedDir, targetDir); err != nil {
+			return nil, nil, err
+		}
+		return func() {}, func() { _ = os.RemoveAll(targetDir) }, nil
+	} else if err != nil {
+		return nil, nil, fmt.Errorf("deploy: stat vault target dir: %w", err)
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, nil, fmt.Errorf("deploy: random suffix: %w", err)
+	}
+	backupDir := filepath.Join(filepath.Dir(targetDir), ".update-bak-"+hex.EncodeToString(rnd[:]))
+	if err := os.Rename(targetDir, backupDir); err != nil {
+		return nil, nil, fmt.Errorf("deploy: move existing vault dir aside: %w", err)
+	}
+	if err := os.Rename(stagedDir, targetDir); err != nil {
+		_ = os.Rename(backupDir, targetDir)
+		return nil, nil, fmt.Errorf("deploy: promote staged vault dir: %w", err)
+	}
+	return func() { _ = os.RemoveAll(backupDir) }, func() {
+		_ = os.RemoveAll(targetDir)
+		_ = os.Rename(backupDir, targetDir)
+	}, nil
+}
+
+func sortModsTopo(allMods, candidates map[string]catalog.Mod) ([]string, error) {
+	ids := make([]string, 0, len(candidates))
+	for id := range candidates {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 
-	color := make(map[string]uint8, len(ids))
-	order := make([]string, 0, len(ids))
+	color := make(map[string]uint8, len(allMods))
+	order := make([]string, 0, len(candidates))
 	var visit func(id string) error
 	visit = func(id string) error {
 		switch color[id] {
@@ -562,7 +634,7 @@ func sortModsTopo(mods map[string]catalog.Mod) ([]string, error) {
 		case 1:
 			return errs.New(errs.CodeValidation, fmt.Sprintf("Cyclic dependency detected involving %q", id), map[string]any{"modId": id})
 		}
-		m, ok := mods[id]
+		m, ok := allMods[id]
 		if !ok {
 			return nil
 		}
@@ -575,7 +647,9 @@ func sortModsTopo(mods map[string]catalog.Mod) ([]string, error) {
 			}
 		}
 		color[id] = 2
-		order = append(order, id)
+		if _, inCandidates := candidates[id]; inCandidates {
+			order = append(order, id)
+		}
 		return nil
 	}
 	for _, id := range ids {
