@@ -141,7 +141,7 @@ func (a *App) findGame(gameID string) (*catalog.Game, error) {
 	)
 }
 
-// FetchCatalog fetches the configured HTTPS catalog, stores it when non-nil, and emits catalog:source.
+// FetchCatalog fetches the configured HTTPS catalog, updates currentCatalog, and emits catalog:source.
 func (a *App) FetchCatalog(force bool) (catalog.FetchResult, error) {
 	cfg, err := a.cfgStore.Load()
 	if err != nil {
@@ -151,11 +151,9 @@ func (a *App) FetchCatalog(force bool) (catalog.FetchResult, error) {
 	if err != nil {
 		return catalog.FetchResult{}, err
 	}
-	if res.Catalog != nil {
-		a.mu.Lock()
-		a.currentCatalog = res.Catalog
-		a.mu.Unlock()
-	}
+	a.mu.Lock()
+	a.currentCatalog = res.Catalog
+	a.mu.Unlock()
 	a.emit("catalog:source", res.Source)
 	return res, nil
 }
@@ -297,7 +295,20 @@ func (a *App) GetSettings() (config.Config, error) {
 }
 
 // UpdateSettings applies a partial configuration patch and saves atomically.
+// VaultRoot and GameFolders must be changed through SetVaultRoot, SetGameFolder, or ResetGameFolder.
 func (a *App) UpdateSettings(patch config.ConfigPatch) (config.Config, error) {
+	if patch.VaultRoot != nil {
+		return config.Config{}, errs.New(
+			errs.CodeValidation,
+			"Use SetVaultRoot to change the vault root",
+		)
+	}
+	if len(patch.GameFolders) > 0 {
+		return config.Config{}, errs.New(
+			errs.CodeValidation,
+			"Use SetGameFolder or ResetGameFolder to change game folders",
+		)
+	}
 	return a.cfgStore.Update(patch)
 }
 

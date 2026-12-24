@@ -422,3 +422,103 @@ func TestAppStorageStatsClearOrphansAndRepairWithoutCatalog(t *testing.T) {
 		t.Fatalf("repaired file = %q (err %v), want %q", got, err, pluginContent)
 	}
 }
+
+func TestAppUpdateSettingsRejectsVaultRootAndGameFolders(t *testing.T) {
+	a := newAppWithStore(t.TempDir())
+
+	initial, err := a.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings() error: %v", err)
+	}
+
+	vaultRoot := filepath.Join(t.TempDir(), "custom-vault")
+	if _, err := a.UpdateSettings(config.ConfigPatch{VaultRoot: &vaultRoot}); err == nil {
+		t.Fatalf("expected ERR_VALIDATION when patching VaultRoot")
+	} else if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeValidation {
+		t.Fatalf("expected code %q, got %v", errs.CodeValidation, err)
+	}
+
+	emptyRoot := ""
+	if _, err := a.UpdateSettings(config.ConfigPatch{VaultRoot: &emptyRoot}); err == nil {
+		t.Fatalf("expected ERR_VALIDATION when patching non-nil empty VaultRoot")
+	} else if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeValidation {
+		t.Fatalf("expected code %q, got %v", errs.CodeValidation, err)
+	}
+
+	if _, err := a.UpdateSettings(config.ConfigPatch{GameFolders: map[string]string{"gtfo": filepath.Join(t.TempDir(), "GTFO")}}); err == nil {
+		t.Fatalf("expected ERR_VALIDATION when patching GameFolders")
+	} else if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeValidation {
+		t.Fatalf("expected code %q, got %v", errs.CodeValidation, err)
+	}
+
+	after, err := a.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings() after rejected patches error: %v", err)
+	}
+	if after.VaultRoot != initial.VaultRoot || len(after.GameFolders) != len(initial.GameFolders) {
+		t.Fatalf("config mutated by rejected patches: before=%+v after=%+v", initial, after)
+	}
+}
+
+func TestAppFetchCatalogClearsCurrentCatalogWhenSourceNone(t *testing.T) {
+	dir := t.TempDir()
+	cat := testCatalog()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/catalog.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(cat)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	a := newAppWithStore(dir)
+	a.catClient = catalog.NewClient(srv.Client(), a.cfgStore.CatalogCachePath(), config.UserAgent)
+	events := captureEvents(a)
+
+	goodURL := srv.URL + "/catalog.json"
+	if _, err := a.UpdateSettings(config.ConfigPatch{CatalogURL: &goodURL}); err != nil {
+		t.Fatalf("UpdateSettings(goodURL) error: %v", err)
+	}
+	res1, err := a.FetchCatalog(false)
+	if err != nil || res1.Source != "remote" || res1.Catalog == nil {
+		t.Fatalf("first FetchCatalog = (%+v, %v), want remote catalog", res1, err)
+	}
+	a.mu.RLock()
+	loadedBefore := a.currentCatalog
+	a.mu.RUnlock()
+	if loadedBefore == nil {
+		t.Fatalf("expected currentCatalog populated after remote fetch")
+	}
+
+	missingURL := srv.URL + "/missing.json"
+	if _, err := a.UpdateSettings(config.ConfigPatch{CatalogURL: &missingURL}); err != nil {
+		t.Fatalf("UpdateSettings(missingURL) error: %v", err)
+	}
+	res2, err := a.FetchCatalog(true)
+	if err != nil {
+		t.Fatalf("second FetchCatalog error: %v", err)
+	}
+	if res2.Source != "none" || res2.Catalog != nil {
+		t.Fatalf("second FetchCatalog = %+v, want source=none and nil catalog", res2)
+	}
+
+	a.mu.RLock()
+	loadedAfter := a.currentCatalog
+	a.mu.RUnlock()
+	if loadedAfter != nil {
+		t.Fatalf("expected currentCatalog to be cleared on source=none, got %+v", loadedAfter)
+	}
+
+	sawNone := false
+	for _, ev := range *events {
+		if ev.name == "catalog:source" && ev.payload == "none" {
+			sawNone = true
+			break
+		}
+	}
+	if !sawNone {
+		t.Fatalf("expected catalog:source event with payload \"none\", got %+v", *events)
+	}
+}
