@@ -282,7 +282,7 @@ func (e *Engine) InstallMod(ctx context.Context, cat *catalog.Catalog, gameID, m
 		e.emitOp(gameID, pm.id, "deploying", pct, fmt.Sprintf("Deploying %s", pm.id))
 
 		versionDir := v.ModVersionDir(gameID, pm.id, pm.version)
-		deployedFiles, err := deployModFiles(tx, gameDir, backupsGameDir, versionDir, pm.files, pm.prevFiles, gs.Backups, pendingBackups, pm.isReenable)
+		deployedFiles, err := deployModFiles(tx, gameDir, backupsGameDir, versionDir, pm.files, pm.prevFiles, gs.Backups, pendingBackups, pm.isReenable, false)
 		if err != nil {
 			tx.rollback()
 			cleanupStaged()
@@ -435,7 +435,7 @@ func (e *Engine) EnableMod(ctx context.Context, gameID, modID string, enableDeps
 		e.emitOp(gameID, pm.id, "enabling", pct, fmt.Sprintf("Enabling %s", pm.id))
 
 		versionDir := v.ModVersionDir(gameID, pm.id, pm.version)
-		deployedFiles, err := deployModFiles(tx, gameDir, backupsGameDir, versionDir, pm.files, pm.prevFiles, gs.Backups, pendingBackups, true)
+		deployedFiles, err := deployModFiles(tx, gameDir, backupsGameDir, versionDir, pm.files, pm.prevFiles, gs.Backups, pendingBackups, true, false)
 		if err != nil {
 			tx.rollback()
 			e.emitOp(gameID, pm.id, "error", pct, err.Error())
@@ -713,6 +713,7 @@ func deployModFiles(
 	existingBackups map[string]state.BackupEntry,
 	pendingBackups map[string]state.BackupEntry,
 	isReenable bool,
+	updateInPlace bool,
 ) ([]state.DeployedFile, error) {
 	deployed := make([]state.DeployedFile, 0, len(files))
 
@@ -765,7 +766,8 @@ func deployModFiles(
 			prevSnapshotPath string
 		)
 		if existedBefore {
-			if !hasBackup {
+			_, ownedBySelf := prevFiles[key]
+			if !hasBackup && !(updateInPlace && ownedBySelf) {
 				if err := os.MkdirAll(backupsGameDir, 0o755); err != nil {
 					return nil, fmt.Errorf("deploy: create backups dir: %w", err)
 				}
@@ -1014,9 +1016,14 @@ func buildInstallPlan(cat *catalog.Catalog, gameID, targetModID string) ([]catal
 
 // findEnabledDependents returns all transitive enabled dependents of targetModID in reverse topological order.
 func findEnabledDependents(gs *state.GameState, targetModID string) []string {
+	return findDependents(gs, targetModID, true)
+}
+
+// findDependents returns all transitive dependents of targetModID in reverse topological order.
+func findDependents(gs *state.GameState, targetModID string, enabledOnly bool) []string {
 	revDeps := make(map[string][]string)
 	for id, m := range gs.Mods {
-		if m == nil || !m.Enabled {
+		if m == nil || (enabledOnly && !m.Enabled) {
 			continue
 		}
 		for _, depID := range m.Requires {
