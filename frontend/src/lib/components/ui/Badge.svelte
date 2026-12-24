@@ -1,0 +1,59 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import type { HTMLAttributes } from 'svelte/elements';
+
+  type Tone = 'neutral' | 'brand' | 'success' | 'warning' | 'danger';
+
+  interface Props extends HTMLAttributes<HTMLSpanElement> {
+    tone?: Tone;
+    children: Snippet;
+  }
+
+  let { tone = 'neutral', class: className = '', children, ...rest }: Props = $props();
+</script>
+
+<span data-tone={tone} class="rs-badge rs-badge--{tone} {className}" {...rest}>
+  {@render children()}
+</span>
+
+<style>
+  .rs-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-family: var(--font-sans);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .rs-badge--neutral {
+    background-color: var(--bg-subtle);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+
+  .rs-badge--brand {
+    background-color: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  .rs-badge--success {
+    background-color: var(--success-soft);
+    color: var(--success);
+  }
+
+  .rs-badge--warning {
+    background-color: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .rs-badge--danger {
+    background-color: var(--danger-soft);
+    color: var(--danger);
+  }
+</style>
