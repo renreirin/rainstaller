@@ -133,17 +133,27 @@ func TestCheckEnforcesHTTPSOnURLRedirectsAndAssets(t *testing.T) {
 
 	mode := "redirect"
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if mode == "redirect" {
+		switch mode {
+		case "redirect":
 			http.Redirect(w, r, httpSrv.URL+"/latest", http.StatusFound)
-			return
+		case "insecure-asset":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.2.0",
+				"assets": []map[string]any{
+					{"name": "Rainstaller.exe", "browser_download_url": httpSrv.URL + "/Rainstaller.exe"},
+					{"name": "Rainstaller.exe.sha256", "browser_download_url": "https://example.com/Rainstaller.exe.sha256"},
+				},
+			})
+		case "insecure-html-url":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.2.0",
+				"html_url": "javascript:alert(1)",
+				"assets": []map[string]any{
+					{"name": "Rainstaller.exe", "browser_download_url": "https://example.com/Rainstaller.exe"},
+					{"name": "Rainstaller.exe.sha256", "browser_download_url": "https://example.com/Rainstaller.exe.sha256"},
+				},
+			})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tag_name": "v0.2.0",
-			"assets": []map[string]any{
-				{"name": "Rainstaller.exe", "browser_download_url": httpSrv.URL + "/Rainstaller.exe"},
-				{"name": "Rainstaller.exe.sha256", "browser_download_url": "https://example.com/Rainstaller.exe.sha256"},
-			},
-		})
 	}))
 	defer tlsSrv.Close()
 
@@ -163,6 +173,12 @@ func TestCheckEnforcesHTTPSOnURLRedirectsAndAssets(t *testing.T) {
 	_, err = u.Check(context.Background())
 	if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeValidation {
 		t.Fatalf("insecure asset URL err = %v, want %s", err, errs.CodeValidation)
+	}
+
+	mode = "insecure-html-url"
+	_, err = u.Check(context.Background())
+	if appErr, ok := errs.As(err); !ok || appErr.Code != errs.CodeValidation {
+		t.Fatalf("insecure html_url err = %v, want %s", err, errs.CodeValidation)
 	}
 }
 
@@ -327,6 +343,7 @@ func TestApplyEnforcesHTTPSAndValidTargetPath(t *testing.T) {
 		{"http sha256URL", tlsSrv.URL + "/exe", httpSrv.URL + "/Rainstaller.exe.sha256", targetExe},
 		{"redirect downgrade sha256URL", tlsSrv.URL + "/exe", tlsSrv.URL + "/redirect-sha", targetExe},
 		{"empty targetExe", tlsSrv.URL + "/exe", tlsSrv.URL + "/sha", "   "},
+		{"relative targetExe", tlsSrv.URL + "/exe", tlsSrv.URL + "/sha", "Rainstaller.exe"},
 		{"newline in targetExe", tlsSrv.URL + "/exe", tlsSrv.URL + "/sha", "C:\\bad\npath\\Rainstaller.exe"},
 	}
 
@@ -339,5 +356,12 @@ func TestApplyEnforcesHTTPSAndValidTargetPath(t *testing.T) {
 	}
 	if called {
 		t.Fatal("launchFn must not be called on validation failures")
+	}
+}
+
+func TestDefaultClientHasNoWholeBodyTimeout(t *testing.T) {
+	u := New(nil, "", "", "", nil)
+	if u.httpClient.Timeout != 0 {
+		t.Fatalf("default httpClient.Timeout = %v, want 0 so large .exe downloads are not aborted", u.httpClient.Timeout)
 	}
 }

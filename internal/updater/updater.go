@@ -79,8 +79,6 @@ func New(
 	var hc http.Client
 	if httpClient != nil {
 		hc = *httpClient
-	} else {
-		hc = http.Client{Timeout: defaultTimeout}
 	}
 	prevRedirect := hc.CheckRedirect
 	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -128,7 +126,10 @@ func (u *Updater) Check(ctx context.Context) (UpdateInfo, error) {
 		return UpdateInfo{}, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanAPIURL, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cleanAPIURL, nil)
 	if err != nil {
 		return UpdateInfo{}, errs.New(errs.CodeValidation, fmt.Sprintf("Build release check request: %v", err))
 	}
@@ -166,6 +167,14 @@ func (u *Updater) Check(ctx context.Context) (UpdateInfo, error) {
 		return info, nil
 	}
 
+	var releaseURL string
+	if rawHTML := strings.TrimSpace(rel.HTMLURL); rawHTML != "" {
+		releaseURL, err = validateHTTPSURL(rawHTML, "Release page URL")
+		if err != nil {
+			return UpdateInfo{}, err
+		}
+	}
+
 	var exeURL, sha256URL string
 	for _, asset := range rel.Assets {
 		switch asset.Name {
@@ -183,7 +192,7 @@ func (u *Updater) Check(ctx context.Context) (UpdateInfo, error) {
 	}
 
 	info.LatestVersion = strings.TrimSpace(rel.TagName)
-	info.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
+	info.ReleaseURL = releaseURL
 	info.Notes = rel.Body
 	info.ExeURL = exeURL
 	info.SHA256URL = sha256URL
@@ -249,7 +258,10 @@ func (u *Updater) Apply(
 }
 
 func (u *Updater) fetchSHA256(ctx context.Context, rawURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", errs.New(errs.CodeValidation, fmt.Sprintf("Build SHA-256 request: %v", err))
 	}
@@ -458,7 +470,7 @@ func validateHTTPSURL(rawURL, label string) (string, error) {
 
 func validateTargetExePath(p string) (string, error) {
 	trimmed := strings.TrimSpace(p)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00\"") {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00\"") || !filepath.IsAbs(trimmed) {
 		return "", errs.New(errs.CodeValidation, "Invalid current executable path")
 	}
 	return filepath.Clean(trimmed), nil
