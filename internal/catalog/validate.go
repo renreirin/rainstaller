@@ -37,6 +37,9 @@ func Validate(c *Catalog) error {
 		if strings.TrimSpace(g.ID) == "" {
 			return errs.New(errs.CodeValidation, "Game entry has an empty id")
 		}
+		if err := validateSafeIDSegment(g.ID, fmt.Sprintf("Game id %q", g.ID), map[string]any{"gameId": g.ID}); err != nil {
+			return err
+		}
 		if _, dup := gameIDs[g.ID]; dup {
 			return errs.New(errs.CodeValidation, fmt.Sprintf("Duplicate game id %q", g.ID), map[string]any{"gameId": g.ID})
 		}
@@ -48,6 +51,9 @@ func Validate(c *Catalog) error {
 		m := &c.Mods[i]
 		if strings.TrimSpace(m.ID) == "" {
 			return errs.New(errs.CodeValidation, "Mod entry has an empty id")
+		}
+		if err := validateSafeIDSegment(m.ID, fmt.Sprintf("Mod id %q", m.ID), map[string]any{"modId": m.ID}); err != nil {
+			return err
 		}
 		if _, dup := modIndex[m.ID]; dup {
 			return errs.New(errs.CodeValidation, fmt.Sprintf("Duplicate mod id %q", m.ID), map[string]any{"modId": m.ID})
@@ -61,6 +67,9 @@ func Validate(c *Catalog) error {
 		}
 		if strings.TrimSpace(m.Version) == "" {
 			return errs.New(errs.CodeValidation, fmt.Sprintf("Mod %q has an empty version", m.ID), map[string]any{"modId": m.ID})
+		}
+		if err := validateSafeIDSegment(m.Version, fmt.Sprintf("Mod %q version %q", m.ID, m.Version), map[string]any{"modId": m.ID, "version": m.Version}); err != nil {
+			return err
 		}
 		if _, err := validateHTTPSURL(m.Download.URL, fmt.Sprintf("Mod %q download.url", m.ID)); err != nil {
 			return err
@@ -164,4 +173,25 @@ func isValidSHA256Hex(s string) bool {
 	}
 	_, err := hex.DecodeString(s)
 	return err == nil
+}
+
+func validateSafeIDSegment(val, label string, details map[string]any) error {
+	if val == "." || val == ".." || strings.ContainsAny(val, "/\\:\x00") || strings.HasSuffix(val, ".") || strings.HasSuffix(val, " ") || isWindowsReservedName(val) {
+		return errs.New(errs.CodeValidation, fmt.Sprintf("%s must be a safe single path segment", label), details)
+	}
+	return nil
+}
+
+func isWindowsReservedName(name string) bool {
+	stem := name
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }

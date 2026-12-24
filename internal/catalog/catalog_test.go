@@ -466,8 +466,62 @@ func TestClientFetchInvalidRemotePreservesValidCache(t *testing.T) {
 		t.Fatalf("expected CodeSchemaUnsupported, got %v", err)
 	}
 
-	loaded, etag, err := client.LoadCache()
-	if err != nil || loaded == nil || etag != `"good"` {
+	if loaded, etag, err := client.LoadCache(); err != nil || loaded == nil || etag != `"good"` {
 		t.Fatalf("expected valid cache to be preserved, got loaded=%v etag=%q err=%v", loaded, etag, err)
+	}
+}
+
+func TestValidateRejectsUnsafePathSegmentIDs(t *testing.T) {
+	badValues := []string{
+		"../evil",
+		"a/b",
+		`a\b`,
+		"a:stream",
+		"trailing.",
+		"trailing ",
+		".",
+		"..",
+		"a\x00b",
+		"CON",
+		"nul.txt",
+		"COM1.dll",
+	}
+
+	for _, bad := range badValues {
+		t.Run("game.id="+bad, func(t *testing.T) {
+			cat := minimalValidCatalog()
+			old := cat.Games[0].ID
+			cat.Games[0].ID = bad
+			for i := range cat.Mods {
+				if cat.Mods[i].GameID == old {
+					cat.Mods[i].GameID = bad
+				}
+			}
+			err := Validate(cat)
+			appErr, ok := errs.As(err)
+			if !ok || appErr.Code != errs.CodeValidation {
+				t.Fatalf("Validate(game.id=%q) = %v, want %s", bad, err, errs.CodeValidation)
+			}
+		})
+
+		t.Run("mod.id="+bad, func(t *testing.T) {
+			cat := minimalValidCatalog()
+			cat.Mods[0].ID = bad
+			err := Validate(cat)
+			appErr, ok := errs.As(err)
+			if !ok || appErr.Code != errs.CodeValidation {
+				t.Fatalf("Validate(mod.id=%q) = %v, want %s", bad, err, errs.CodeValidation)
+			}
+		})
+
+		t.Run("mod.version="+bad, func(t *testing.T) {
+			cat := minimalValidCatalog()
+			cat.Mods[0].Version = bad
+			err := Validate(cat)
+			appErr, ok := errs.As(err)
+			if !ok || appErr.Code != errs.CodeValidation {
+				t.Fatalf("Validate(mod.version=%q) = %v, want %s", bad, err, errs.CodeValidation)
+			}
+		})
 	}
 }

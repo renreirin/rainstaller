@@ -24,6 +24,9 @@ func NormalizeRelPath(p string) (string, error) {
 	if len(norm) >= 2 && isASCIIAlpha(norm[0]) && norm[1] == ':' {
 		return "", errs.New(errs.CodeValidation, fmt.Sprintf("Drive-letter path %q is not allowed", p))
 	}
+	if strings.ContainsRune(norm, ':') {
+		return "", errs.New(errs.CodeValidation, fmt.Sprintf("Path %q contains forbidden ':' character", p))
+	}
 
 	for _, seg := range strings.Split(norm, "/") {
 		if seg == "" {
@@ -31,6 +34,12 @@ func NormalizeRelPath(p string) (string, error) {
 		}
 		if seg == "." || seg == ".." {
 			return "", errs.New(errs.CodeValidation, fmt.Sprintf("Path %q contains forbidden segment %q", p, seg))
+		}
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return "", errs.New(errs.CodeValidation, fmt.Sprintf("Path %q contains segment %q with trailing dot or space", p, seg))
+		}
+		if isWindowsReservedName(seg) {
+			return "", errs.New(errs.CodeValidation, fmt.Sprintf("Path %q contains reserved Windows device name %q", p, seg))
 		}
 	}
 	return norm, nil
@@ -101,4 +110,18 @@ func matchSegment(pat, s string) bool {
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isWindowsReservedName(name string) bool {
+	stem := name
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }

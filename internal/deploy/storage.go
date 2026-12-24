@@ -48,6 +48,9 @@ func (e *Engine) SetGameFolder(gameID, path string) error {
 	if cleaned == "" {
 		return errs.New(errs.CodeValidation, "Game folder path cannot be empty", map[string]any{"gameId": gameID})
 	}
+	if !filepath.IsAbs(cleaned) {
+		return errs.New(errs.CodeValidation, "Game folder path must be absolute", map[string]any{"gameId": gameID, "path": cleaned})
+	}
 	info, err := os.Stat(cleaned)
 	if err != nil || !info.IsDir() {
 		return errs.New(
@@ -144,6 +147,9 @@ func (e *Engine) SetVaultRoot(ctx context.Context, newRoot string) error {
 		return err
 	}
 	cleanedNew := cleanOSPath(newRoot)
+	if cleanedNew != "" && !filepath.IsAbs(cleanedNew) {
+		return errs.New(errs.CodeValidation, "Storage root path must be absolute", map[string]any{"path": cleanedNew})
+	}
 	newCfg := cfg
 	newCfg.VaultRoot = cleanedNew
 

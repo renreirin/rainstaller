@@ -298,4 +298,26 @@ describe('App', () => {
     await fireEvent.click(getByRole('button', { name: /Dismiss error/i }));
     await waitFor(() => expect(queryByRole('alert')).not.toBeInTheDocument());
   });
+
+  it('displays dismissible role=alert banner on Game view when GameHeader folder picker fails', async () => {
+    const mockApi = makeApi({
+      chooseFolder: vi.fn().mockResolvedValue('C:\\WrongFolder'),
+      setGameFolder: vi.fn().mockRejectedValue(
+        'RAINSTALLER_ERR:{"code":"ERR_GAME_EXE_MISSING","message":"GTFO.exe not found in selected folder"}'
+      )
+    });
+    setApiAdapter(mockApi);
+
+    const { getByRole, queryByRole } = render(App);
+
+    const pickBtn = await waitFor(() => getByRole('button', { name: /Change game folder/i }));
+    await fireEvent.click(pickBtn);
+
+    const alert = await waitFor(() => getByRole('alert'));
+    expect(alert).toHaveTextContent('GTFO.exe not found in selected folder');
+
+    await fireEvent.click(getByRole('button', { name: /Dismiss error/i }));
+    await waitFor(() => expect(queryByRole('alert')).not.toBeInTheDocument());
+    expect(settingsStore.error).toBeNull();
+  });
 });

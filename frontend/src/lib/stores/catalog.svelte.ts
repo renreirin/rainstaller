@@ -29,6 +29,9 @@ export class CatalogStore {
       if (res.catalog) {
         this.catalog = res.catalog;
         this.source = res.source;
+      } else if (res.source === 'none') {
+        this.catalog = null;
+        this.source = 'none';
       } else if (!this.catalog) {
         this.source = res.source;
       }

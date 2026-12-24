@@ -300,6 +300,7 @@ func GenerateSwapScript(pid int, targetExe, stagedExe string) string {
 
 	lines := []string{
 		"@echo off",
+		"chcp 65001 >nul",
 		"setlocal",
 		"set /a WAIT_TRIES=0",
 		":wait_loop",
@@ -316,12 +317,13 @@ func GenerateSwapScript(pid int, targetExe, stagedExe string) string {
 		fmt.Sprintf(`move /Y "%s" "%s" >nul 2>&1`, safeStaged, safeTarget),
 		"if errorlevel 1 (",
 		"    set /a MOVE_TRIES+=1",
-		"    if %MOVE_TRIES% GEQ 15 goto cleanup",
-		"    ping -n 2 127.0.0.1 >nul",
-		"    goto move_loop",
+		"    if %MOVE_TRIES% LSS 15 (",
+		"        ping -n 2 127.0.0.1 >nul",
+		"        goto move_loop",
+		"    )",
+		") else (",
+		fmt.Sprintf(`    start "" "%s"`, safeTarget),
 		")",
-		fmt.Sprintf(`start "" "%s"`, safeTarget),
-		":cleanup",
 		`(goto) 2>nul & del /f /q "%~f0" >nul 2>&1`,
 	}
 	return strings.Join(lines, "\r\n") + "\r\n"

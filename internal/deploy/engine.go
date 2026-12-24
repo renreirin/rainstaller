@@ -657,13 +657,21 @@ func (e *Engine) stageModVersion(
 	ext := ".bin"
 	if mod.Install.Type == "archive" {
 		ext = ".zip"
-	} else if modExt := filepath.Ext(mod.Download.Filename); modExt != "" {
+	} else if modExt := filepath.Ext(mod.Download.Filename); isSafeDownloadExt(modExt) {
 		ext = modExt
 	}
-	dlPath := filepath.Join(tmpDir, mod.ID+"-"+mod.Version+ext)
+	tmpFile, err := os.CreateTemp(tmpDir, "dl-*"+ext)
+	if err != nil {
+		return nil, err
+	}
+	dlPath := tmpFile.Name()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(dlPath)
+		return nil, err
+	}
 	defer os.Remove(dlPath)
 
-	_, _, err := e.dl.Download(ctx, mod.ID, mod.Download.URL, dlPath, mod.Download.SHA256, func(p download.Progress) {
+	_, _, err = e.dl.Download(ctx, mod.ID, mod.Download.URL, dlPath, mod.Download.SHA256, func(p download.Progress) {
 		e.emit("download:progress", p)
 	})
 	if err != nil {
@@ -1306,6 +1314,19 @@ func samePath(a, b string) bool {
 		return strings.EqualFold(ca, cb)
 	}
 	return ca == cb
+}
+
+func isSafeDownloadExt(ext string) bool {
+	if len(ext) < 2 || len(ext) > 16 || ext[0] != '.' {
+		return false
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func nowRFC3339() string {

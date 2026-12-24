@@ -159,6 +159,16 @@ func (e *Engine) VerifyModIntegrity(gameID, modID string) (VerifyResult, error) 
 		}
 
 		if !m.Enabled {
+			if f.Preserve && f.PreservedOnDisable && gameDir != "" {
+				dstPath := filepath.Join(gameDir, filepath.FromSlash(f.RelPath))
+				info, statErr := os.Stat(dstPath)
+				if statErr == nil && info.Mode().IsRegular() {
+					curSHA, _, hErr := hashFile(dstPath)
+					if hErr == nil && !strings.EqualFold(curSHA, f.SHA256) {
+						res.ModifiedConfigs = append(res.ModifiedConfigs, f.RelPath)
+					}
+				}
+			}
 			continue
 		}
 		if gameDir == "" {

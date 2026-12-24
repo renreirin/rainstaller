@@ -5,6 +5,7 @@ package platform
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -12,8 +13,9 @@ import (
 )
 
 func openFolderOS(path string) error {
-	if err := exec.Command("explorer.exe", path).Start(); err != nil {
-		return fmt.Errorf("platform: open folder %q: %w", path, err)
+	clean := filepath.Clean(filepath.FromSlash(path))
+	if err := exec.Command("explorer.exe", clean).Start(); err != nil {
+		return fmt.Errorf("platform: open folder %q: %w", clean, err)
 	}
 	return nil
 }
@@ -36,7 +38,7 @@ func launchSwapScriptOS(scriptPath string) error {
 	cmd := exec.Command("cmd.exe", "/C", scriptPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NO_WINDOW,
+		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("platform: launch swap script: %w", err)

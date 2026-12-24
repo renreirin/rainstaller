@@ -1036,3 +1036,55 @@ func TestUpdateAllTopoOrderThroughUnchangedIntermediate(t *testing.T) {
 		t.Fatalf("UpdateAll order = %v, want %v", res.Updated, want)
 	}
 }
+
+func TestVerifyModIntegrityDisabledModReportsPreservedModifiedConfig(t *testing.T) {
+	env := newTestEnv(t)
+
+	z := makeZip(t, map[string]string{
+		"BepInEx/plugins/main.dll": "main-v1",
+		"BepInEx/config/mod.cfg":   "cfg-default",
+	})
+	urlZ, shaZ := env.addArtifact("/disabled-cfg.zip", z)
+	cat := &catalog.Catalog{
+		SchemaVersion: 1,
+		Games:         []catalog.Game{env.game()},
+		Mods:          []catalog.Mod{archiveMod("cfg-mod", env.gameID, "1.0.0", "mod", urlZ, shaZ, "disabled-cfg.zip", "", nil)},
+	}
+	if _, err := env.engine.InstallMod(context.Background(), cat, env.gameID, "cfg-mod"); err != nil {
+		t.Fatalf("InstallMod: %v", err)
+	}
+	env.writeGameFile("BepInEx/config/mod.cfg", []byte("cfg-user-edited"))
+	if _, err := env.engine.DisableMod(context.Background(), env.gameID, "cfg-mod", false); err != nil {
+		t.Fatalf("DisableMod: %v", err)
+	}
+
+	vres, err := env.engine.VerifyModIntegrity(env.gameID, "cfg-mod")
+	if err != nil {
+		t.Fatalf("VerifyModIntegrity: %v", err)
+	}
+	if !vres.OK || vres.VaultMissing || len(vres.Missing) != 0 || len(vres.Corrupted) != 0 {
+		t.Fatalf("expected OK disabled verify result, got %+v", vres)
+	}
+	if !reflect.DeepEqual(vres.ModifiedConfigs, []string{"BepInEx/config/mod.cfg"}) {
+		t.Fatalf("ModifiedConfigs = %v, want [BepInEx/config/mod.cfg]", vres.ModifiedConfigs)
+	}
+}
+
+func TestSetGameFolderAndSetVaultRootRejectRelativePaths(t *testing.T) {
+	env := newTestEnv(t)
+
+	for _, rel := range []string{"relative/game", "./game", `..\game`} {
+		err := env.engine.SetGameFolder(env.gameID, rel)
+		appErr, ok := errs.As(err)
+		if !ok || appErr.Code != errs.CodeValidation {
+			t.Fatalf("SetGameFolder(%q) = %v, want %s", rel, err, errs.CodeValidation)
+		}
+	}
+	for _, rel := range []string{"relative/vault", "./vault", `..\vault`} {
+		err := env.engine.SetVaultRoot(context.Background(), rel)
+		appErr, ok := errs.As(err)
+		if !ok || appErr.Code != errs.CodeValidation {
+			t.Fatalf("SetVaultRoot(%q) = %v, want %s", rel, err, errs.CodeValidation)
+		}
+	}
+}

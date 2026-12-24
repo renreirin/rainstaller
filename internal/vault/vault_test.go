@@ -140,7 +140,12 @@ func TestMatchGlobCaseInsensitiveAndMixedSlashes(t *testing.T) {
 	if got, err := NormalizeRelPath(`BepInEx\Config\Mod.cfg`); err != nil || got != "BepInEx/Config/Mod.cfg" {
 		t.Fatalf("NormalizeRelPath valid = (%q, %v)", got, err)
 	}
-	for _, bad := range []string{"", "   ", "/abs.dll", `\abs.dll`, "C:/evil.dll", `C:\evil.dll`, "../evil.dll", `..\evil.dll`, "a/../b", `a\..\b`, "a//b", "a/"} {
+	for _, bad := range []string{
+		"", "   ", "/abs.dll", `\abs.dll`, "C:/evil.dll", `C:\evil.dll`,
+		"../evil.dll", `..\evil.dll`, "a/../b", `a\..\b`, "a//b", "a/",
+		"BepInEx/plugins/mod.dll:stream", "BepInEx/plugins/foo.dll.", "BepInEx/plugins/foo.dll ",
+		"BepInEx/CON", "BepInEx/nul.txt", "COM1.dll",
+	} {
 		if got, err := NormalizeRelPath(bad); err == nil {
 			t.Errorf("NormalizeRelPath(%q) = %q, want error", bad, got)
 		}

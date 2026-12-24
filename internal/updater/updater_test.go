@@ -187,6 +187,9 @@ func TestGenerateSwapScript(t *testing.T) {
 	staged := `C:\Users\alice\AppData\Local\Temp\rainstaller-update\Rainstaller.exe`
 	script := GenerateSwapScript(4321, target, staged)
 
+	if !strings.HasPrefix(script, "@echo off\r\nchcp 65001 >nul\r\n") {
+		t.Errorf("swap script must emit chcp 65001 >nul right after @echo off:\n%s", script)
+	}
 	for _, want := range []string{
 		`tasklist /FI "PID eq 4321"`,
 		fmt.Sprintf(`move /Y "%s" "%s"`, staged, target),
@@ -197,6 +200,19 @@ func TestGenerateSwapScript(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("swap script missing %q:\n%s", want, script)
 		}
+	}
+
+	nonASCIITarget := `C:\Users\日本語\Games\Café\Rainstaller.exe`
+	nonASCIIStaged := `C:\Users\日本語\AppData\Local\Temp\rainstaller\Rainstaller.exe`
+	nonASCIIScript := GenerateSwapScript(99, nonASCIITarget, nonASCIIStaged)
+	if !strings.HasPrefix(nonASCIIScript, "@echo off\r\nchcp 65001 >nul\r\n") {
+		t.Errorf("non-ASCII swap script missing chcp 65001 >nul:\n%s", nonASCIIScript)
+	}
+	if !strings.Contains(nonASCIIScript, fmt.Sprintf(`move /Y "%s" "%s"`, nonASCIIStaged, nonASCIITarget)) {
+		t.Errorf("non-ASCII paths did not round-trip intact:\n%s", nonASCIIScript)
+	}
+	if !strings.Contains(nonASCIIScript, fmt.Sprintf(`start "" "%s"`, nonASCIITarget)) {
+		t.Errorf("non-ASCII target did not round-trip in start command:\n%s", nonASCIIScript)
 	}
 }
 

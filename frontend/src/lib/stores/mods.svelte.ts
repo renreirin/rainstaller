@@ -385,6 +385,34 @@ export class ModsStore {
       const res = await api.updateAll(gameId);
       await this.loadGameState(gameId);
       this.clearGameOps(gameId);
+      const failedEntries = res.failed ? Object.entries(res.failed) : [];
+      if (failedEntries.length === 1) {
+        const [modId, err] = failedEntries[0];
+        if (err.code === 'ERR_CONFLICT') {
+          const details = err.details ?? {};
+          this.pendingDialog = {
+            kind: 'conflict',
+            gameId,
+            modId,
+            conflictModId: asString(details.conflictModId),
+            path: asString(details.path),
+            message: err.message
+          };
+        } else {
+          this.lastError = {
+            ...err,
+            message: `Failed to update ${this.getModName(gameId, modId)}: ${err.message}`
+          };
+        }
+      } else if (failedEntries.length > 1) {
+        const summary = failedEntries
+          .map(([modId, err]) => `${this.getModName(gameId, modId)}: ${err.message}`)
+          .join('; ');
+        this.lastError = {
+          code: 'ERR_UNKNOWN',
+          message: `${failedEntries.length} updates failed — ${summary}`
+        };
+      }
       return res;
     } catch (err) {
       const appErr = parseAppError(err);

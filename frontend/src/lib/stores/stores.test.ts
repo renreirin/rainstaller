@@ -253,6 +253,29 @@ describe('catalogStore', () => {
     expect(catalogStore.source).toBe('cache');
     expect(catalogStore.schemaError).toBe('Schema v2 unsupported');
   });
+
+  it('clears cached catalog when fetchCatalog returns source none with null catalog', async () => {
+    const cat = makeCatalog();
+    const fetchCatalog = vi
+      .fn()
+      .mockResolvedValueOnce({ catalog: cat, source: 'remote' })
+      .mockResolvedValueOnce({
+        catalog: null,
+        source: 'none',
+        offlineError: 'Catalog unavailable'
+      });
+
+    setApiAdapter(makeMockApi({ fetchCatalog }));
+
+    await catalogStore.load(false);
+    expect(catalogStore.catalog).toEqual(cat);
+    expect(catalogStore.source).toBe('remote');
+
+    await catalogStore.load(true);
+    expect(catalogStore.catalog).toBeNull();
+    expect(catalogStore.source).toBe('none');
+    expect(catalogStore.offlineError).toBe('Catalog unavailable');
+  });
 });
 
 describe('workspaceStore', () => {
@@ -728,6 +751,53 @@ describe('modsStore', () => {
 
     expect(modsStore.activeDownloads.hud).toBeUndefined();
     expect(modsStore.activeOps.hud).toMatchObject({ stage: 'deploying', message: 'Deploying…' });
+  });
+
+  it('updateAll surfaces per-mod failures in lastError and routes a single ERR_CONFLICT to pendingDialog', async () => {
+    const updateAll = vi
+      .fn()
+      .mockResolvedValueOnce({
+        updated: ['bepinex'],
+        failed: {
+          hud: { code: 'ERR_SHA256_MISMATCH', message: 'Checksum mismatch' },
+          qol: { code: 'ERR_VALIDATION', message: 'Bad archive' }
+        }
+      })
+      .mockResolvedValueOnce({
+        updated: [],
+        failed: {
+          hud: {
+            code: 'ERR_CONFLICT',
+            message: 'File conflict',
+            details: { conflictModId: 'other', path: 'BepInEx/plugins/hud.dll' }
+          }
+        }
+      });
+
+    setApiAdapter(
+      makeMockApi({
+        getGameState: vi.fn().mockResolvedValue({ mods: {} }),
+        updateAll
+      })
+    );
+    catalogStore.catalog = makeCatalog();
+
+    await modsStore.updateAll('ror2');
+    expect(modsStore.lastError?.message).toContain('2 updates failed');
+    expect(modsStore.lastError?.message).toContain('BetterHUD');
+    expect(modsStore.lastError?.message).toContain('Checksum mismatch');
+    expect(modsStore.lastError?.message).toContain('QoL Pack');
+    expect(modsStore.lastError?.message).toContain('Bad archive');
+
+    await modsStore.updateAll('ror2');
+    expect(modsStore.pendingDialog).toEqual({
+      kind: 'conflict',
+      gameId: 'ror2',
+      modId: 'hud',
+      conflictModId: 'other',
+      path: 'BepInEx/plugins/hud.dll',
+      message: 'File conflict'
+    });
   });
 });
 

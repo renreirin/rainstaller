@@ -397,6 +397,20 @@
       </div>
     {/if}
 
+    {#if workspaceStore.view !== 'settings' && settingsStore.error}
+      <div class="rs-banner rs-banner--danger" role="alert">
+        <span class="rs-banner-text selectable">{settingsStore.error.message}</span>
+        <button
+          type="button"
+          class="rs-banner-dismiss"
+          aria-label="Dismiss error"
+          onclick={() => (settingsStore.error = null)}
+        >
+          <X size={14} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
+
     {#key workspaceStore.view === 'settings' ? 'settings' : 'game'}
       <div class="rs-view-frame" in:fade={{ duration: reduced ? 0 : 120 }}>
         {#if workspaceStore.view === 'settings'}

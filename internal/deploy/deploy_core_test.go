@@ -849,3 +849,62 @@ func TestInstallConcurrentDifferentGamesPreserveBothInState(t *testing.T) {
 		t.Fatalf("gameB modB missing after concurrent install: %+v", st.Games)
 	}
 }
+
+func TestStageModVersionUsesSafeTempFile(t *testing.T) {
+	env := newTestEnv(t)
+	urlBin, shaBin := env.addArtifact("/escape.bin", []byte("payload"))
+	cfg, err := env.cfgStore.Load()
+	if err != nil {
+		t.Fatalf("load cfg: %v", err)
+	}
+	v := env.engine.vaultFor(cfg)
+
+	parentDir := t.TempDir()
+	tmpDir := filepath.Join(parentDir, "dl-tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		t.Fatalf("mkdir tmpDir: %v", err)
+	}
+
+	mod := catalog.Mod{
+		ID:      "../evil",
+		GameID:  env.gameID,
+		Version: "1.0:stream",
+		Download: catalog.ModDownload{
+			URL:      urlBin,
+			Filename: "evil.dll:bad",
+			SHA256:   shaBin,
+		},
+		Install: catalog.ModInstall{Type: "custom"},
+	}
+	_, err = env.engine.stageModVersion(context.Background(), env.gameID, v, mod, tmpDir)
+	appErr, ok := errs.As(err)
+	if !ok || appErr.Code != errs.CodeValidation {
+		t.Fatalf("expected CodeValidation for unsupported type, got %v", err)
+	}
+	if got := env.downloadCount("/escape.bin"); got != 1 {
+		t.Fatalf("expected 1 download, got %d", got)
+	}
+	if entries, err := os.ReadDir(tmpDir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected tmpDir empty after cleanup, err=%v entries=%v", err, entries)
+	}
+	if entries, err := os.ReadDir(parentDir); err != nil || len(entries) != 1 || entries[0].Name() != "dl-tmp" {
+		t.Fatalf("unexpected files in parentDir (possible traversal): err=%v entries=%v", err, entries)
+	}
+	for _, tc := range []struct {
+		ext  string
+		want bool
+	}{
+		{".dll", true},
+		{".zip", true},
+		{".tar_1", true},
+		{"", false},
+		{".", false},
+		{".dll:stream", false},
+		{".d/x", false},
+		{".thisextensionistoolong", false},
+	} {
+		if got := isSafeDownloadExt(tc.ext); got != tc.want {
+			t.Errorf("isSafeDownloadExt(%q) = %v, want %v", tc.ext, got, tc.want)
+		}
+	}
+}
