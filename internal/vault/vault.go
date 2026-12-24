@@ -25,6 +25,16 @@ const (
 	builtInPreserveGlob = "BepInEx/config/**"
 )
 
+var defaultRootMetadata = map[string]struct{}{
+	"manifest.json": {},
+	"icon.png":      {},
+	"readme.md":     {},
+	"changelog.md":  {},
+	"license":       {},
+	"license.md":    {},
+	"license.txt":   {},
+}
+
 // ExtractLimits bounds archive and file staging against zip bombs and excessive file counts.
 type ExtractLimits struct {
 	MaxFiles     int
@@ -239,6 +249,10 @@ func (v *Vault) StageArchive(
 				continue
 			}
 			entryPath = entryPath[len(prefixWithSlash):]
+		}
+
+		if _, ignored := defaultRootMetadata[strings.ToLower(entryPath)]; ignored {
+			continue
 		}
 
 		relPath := entryPath

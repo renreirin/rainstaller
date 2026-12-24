@@ -322,3 +322,97 @@ func TestStageFileTargetDirAndTargetName(t *testing.T) {
 		t.Fatalf("expected mod dir removed, stat err = %v", err)
 	}
 }
+
+func TestStageArchiveIgnoresThunderstoreRootMetadataAndAppliesExclude(t *testing.T) {
+	t.Run("ignores root metadata case-insensitively and preserves nested files", func(t *testing.T) {
+		zipPath := writeZip(t, []zipEntrySpec{
+			{name: "MANIFEST.JSON", body: []byte(`{"name":"PacksHelper"}`)},
+			{name: "Icon.PNG", body: []byte("png")},
+			{name: "README.md", body: []byte("# PacksHelper")},
+			{name: "ChangeLog.MD", body: []byte("## 3.1.4")},
+			{name: "LICENSE", body: []byte("MIT")},
+			{name: "License.md", body: []byte("MIT")},
+			{name: "LICENSE.txt", body: []byte("MIT")},
+			{name: "Localia.PacksHelper.dll", body: []byte("dll-bytes")},
+			{name: "assets/icon.png", body: []byte("nested-icon")},
+			{name: "assets/manifest.json", body: []byte(`{"nested":true}`)},
+		})
+
+		v := New(t.TempDir(), ExtractLimits{})
+		staged, err := v.StageArchive("gtfo", "gtfo-packs-helper", "3.1.4", zipPath, catalog.ModInstall{
+			Type:      "archive",
+			TargetDir: "BepInEx/plugins",
+		})
+		if err != nil {
+			t.Fatalf("StageArchive() error = %v", err)
+		}
+
+		want := []string{
+			"BepInEx/plugins/Localia.PacksHelper.dll",
+			"BepInEx/plugins/assets/icon.png",
+			"BepInEx/plugins/assets/manifest.json",
+		}
+		if len(staged) != len(want) {
+			t.Fatalf("len(staged) = %d, want %d: %+v", len(staged), len(want), staged)
+		}
+		for i, w := range want {
+			if staged[i].RelPath != w {
+				t.Errorf("staged[%d].RelPath = %q, want %q", i, staged[i].RelPath, w)
+			}
+		}
+
+		vdir := v.ModVersionDir("gtfo", "gtfo-packs-helper", "3.1.4")
+		for _, ignored := range []string{"MANIFEST.JSON", "Icon.PNG", "README.md", "ChangeLog.MD", "LICENSE", "License.md", "LICENSE.txt"} {
+			if _, err := os.Stat(filepath.Join(vdir, "BepInEx", "plugins", ignored)); !os.IsNotExist(err) {
+				t.Errorf("expected %s to be excluded from disk, stat err = %v", ignored, err)
+			}
+		}
+	})
+
+	t.Run("ignores root metadata after stripPrefix", func(t *testing.T) {
+		zipPath := writeZip(t, []zipEntrySpec{
+			{name: "manifest.json", body: []byte(`{"root":true}`)},
+			{name: "PackRoot/README.md", body: []byte("# Pack")},
+			{name: "PackRoot/manifest.json", body: []byte(`{"inner":true}`)},
+			{name: "PackRoot/Mod.dll", body: []byte("dll")},
+		})
+
+		v := New(t.TempDir(), ExtractLimits{})
+		staged, err := v.StageArchive("gtfo", "wrapped", "1.0.0", zipPath, catalog.ModInstall{
+			Type:        "archive",
+			TargetDir:   "BepInEx/plugins",
+			StripPrefix: "PackRoot",
+		})
+		if err != nil {
+			t.Fatalf("StageArchive() error = %v", err)
+		}
+		if len(staged) != 1 || staged[0].RelPath != "BepInEx/plugins/Mod.dll" {
+			t.Fatalf("staged = %+v, want only BepInEx/plugins/Mod.dll", staged)
+		}
+	})
+
+	t.Run("applies custom install.exclude globs", func(t *testing.T) {
+		zipPath := writeZip(t, []zipEntrySpec{
+			{name: "icon.png", body: []byte("png")},
+			{name: "manifest.json", body: []byte(`{}`)},
+			{name: "README.md", body: []byte("# Doc")},
+			{name: "Localia.PacksHelper.dll", body: []byte("dll")},
+			{name: "Localia.PacksHelper.pdb", body: []byte("pdb")},
+			{name: "docs/guide.txt", body: []byte("guide")},
+			{name: "extra.txt", body: []byte("extra")},
+		})
+
+		v := New(t.TempDir(), ExtractLimits{})
+		staged, err := v.StageArchive("gtfo", "gtfo-packs-helper", "3.1.4", zipPath, catalog.ModInstall{
+			Type:      "archive",
+			TargetDir: "BepInEx/plugins",
+			Exclude:   []string{"*.pdb", "docs/**", "BepInEx/plugins/extra.txt"},
+		})
+		if err != nil {
+			t.Fatalf("StageArchive() error = %v", err)
+		}
+		if len(staged) != 1 || staged[0].RelPath != "BepInEx/plugins/Localia.PacksHelper.dll" {
+			t.Fatalf("staged = %+v, want only BepInEx/plugins/Localia.PacksHelper.dll", staged)
+		}
+	})
+}
