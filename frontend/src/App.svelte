@@ -529,26 +529,29 @@
                 {/if}
               </div>
             {:else}
-              {#each filteredMods as item (item.id)}
-                <div
-                  animate:flip={{
-                    duration: reduced || filteredMods.length > 60 ? 0 : 180,
-                    easing: cubicOut
-                  }}
-                >
-                  <ModRow
-                    {item}
-                    selected={workspaceStore.drawerModId === item.id}
-                    onSelect={(modId) => workspaceStore.openDrawer(modId)}
-                    onInstall={(modId) => void modsStore.install(selectedGame.id, modId)}
-                    onToggle={(modId, enabled) =>
-                      void modsStore.toggle(selectedGame.id, modId, enabled)}
-                    onUpdate={(modId) => void modsStore.update(selectedGame.id, modId)}
-                    onRepair={(modId) => void modsStore.repair(selectedGame.id, modId)}
-                    onCancel={(modId) => void modsStore.cancel(modId)}
-                  />
-                </div>
-              {/each}
+              <div class="rs-mod-grid">
+                {#each filteredMods as item (item.id)}
+                  <div
+                    class="rs-mod-grid-cell"
+                    animate:flip={{
+                      duration: reduced || filteredMods.length > 60 ? 0 : 200,
+                      easing: cubicOut
+                    }}
+                  >
+                    <ModRow
+                      {item}
+                      selected={workspaceStore.drawerModId === item.id}
+                      onSelect={(modId) => workspaceStore.openDrawer(modId)}
+                      onInstall={(modId) => void modsStore.install(selectedGame.id, modId)}
+                      onToggle={(modId, enabled) =>
+                        void modsStore.toggle(selectedGame.id, modId, enabled)}
+                      onUpdate={(modId) => void modsStore.update(selectedGame.id, modId)}
+                      onRepair={(modId) => void modsStore.repair(selectedGame.id, modId)}
+                      onCancel={(modId) => void modsStore.cancel(modId)}
+                    />
+                  </div>
+                {/each}
+              </div>
             {/if}
           </div>
         {:else}
@@ -620,8 +623,11 @@
     display: flex;
     width: 100%;
     height: 100%;
+    padding: 16px;
+    gap: 20px;
     overflow: hidden;
     background-color: var(--bg-canvas);
+    background-image: var(--bg-canvas-mist);
     color: var(--text-primary);
   }
 
@@ -629,16 +635,17 @@
     display: flex;
     flex-direction: column;
     flex: 1;
+    gap: 14px;
     min-width: 0;
     min-height: 0;
-    background-color: var(--bg-canvas);
-    background-image: var(--bg-canvas-mist);
+    background: transparent;
   }
 
   .rs-view-frame {
     display: flex;
     flex-direction: column;
     flex: 1;
+    gap: 14px;
     min-width: 0;
     min-height: 0;
   }
@@ -648,19 +655,22 @@
     align-items: center;
     gap: 10px;
     flex-shrink: 0;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--border);
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
     font-size: 12px;
     line-height: 16px;
   }
 
   .rs-banner--warning {
     background-color: var(--warning-soft);
+    border-color: color-mix(in srgb, var(--warning) 28%, transparent);
     color: var(--warning);
   }
 
   .rs-banner--danger {
     background-color: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 28%, transparent);
     color: var(--danger);
   }
 
@@ -694,6 +704,24 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    padding: 6px 8px 24px 4px;
+    margin: -6px -4px 0 -4px;
+  }
+
+  .rs-mod-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 16px;
+    align-content: start;
+  }
+
+  .rs-mod-grid-cell {
+    display: flex;
+    min-width: 0;
+  }
+
+  .rs-mod-grid-cell > :global(.rs-mod-row) {
+    width: 100%;
   }
 
   .rs-empty-state {

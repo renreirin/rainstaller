@@ -129,27 +129,27 @@
 
 <style>
   .rs-game-header {
-    position: sticky;
-    top: 0;
+    position: relative;
     z-index: 10;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    height: 64px;
+    gap: 16px;
+    min-height: 68px;
     flex-shrink: 0;
-    padding: 0 16px;
+    padding: 12px 20px;
+    border: 1px solid var(--glass-rim);
+    border-radius: 18px;
     background-color: var(--bg-glass);
     backdrop-filter: blur(var(--glass-blur));
     -webkit-backdrop-filter: blur(var(--glass-blur));
-    border-bottom: 1px solid var(--glass-rim);
-    box-shadow: inset 0 -1px 0 rgba(230, 255, 252, 0.04);
+    box-shadow: var(--shadow-glass);
   }
 
   .rs-header-left {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     min-width: 0;
     flex: 1;
   }
@@ -168,9 +168,9 @@
     align-items: center;
     min-width: 0;
     max-width: 340px;
-    height: 28px;
+    height: 32px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background-color: var(--bg-surface);
     box-shadow: var(--neo-raised-sm);
     overflow: hidden;
@@ -270,12 +270,13 @@
   .rs-header-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     flex-shrink: 0;
   }
 
   .rs-header-right :global(.rs-header-icon-btn) {
-    width: 28px;
+    width: 32px;
+    height: 32px;
     padding: 0;
   }
 

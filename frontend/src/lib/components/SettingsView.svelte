@@ -429,24 +429,25 @@
   .rs-settings {
     display: flex;
     flex-direction: column;
+    gap: 14px;
     height: 100%;
     min-height: 0;
   }
 
   .rs-settings-header {
-    position: sticky;
-    top: 0;
+    position: relative;
     z-index: 10;
     display: flex;
     align-items: center;
-    height: 64px;
+    min-height: 68px;
     flex-shrink: 0;
-    padding: 0 24px;
+    padding: 12px 22px;
+    border: 1px solid var(--glass-rim);
+    border-radius: 18px;
     background-color: var(--bg-glass);
     backdrop-filter: blur(var(--glass-blur));
     -webkit-backdrop-filter: blur(var(--glass-blur));
-    border-bottom: 1px solid var(--glass-rim);
-    box-shadow: inset 0 -1px 0 rgba(230, 255, 252, 0.04);
+    box-shadow: var(--shadow-glass);
   }
 
   .rs-settings-title {
@@ -458,18 +459,20 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    padding: 2px 8px 24px 4px;
+    margin: 0 -4px;
   }
 
   .rs-settings-inner {
-    max-width: 720px;
-    padding: 0 24px 32px;
+    max-width: 780px;
+    padding: 0 2px 20px;
   }
 
   .rs-settings-alert {
-    margin-top: 16px;
-    padding: 10px 12px;
+    margin-bottom: 16px;
+    padding: 12px 14px;
     border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
-    border-radius: 8px;
+    border-radius: 12px;
     background-color: var(--danger-soft);
     color: var(--danger);
     font-size: 13px;
@@ -478,9 +481,13 @@
   .rs-settings-section {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 20px 0;
+    gap: 14px;
+    padding: 22px 0;
     border-bottom: 1px solid var(--border);
+  }
+
+  .rs-settings-section:first-child {
+    padding-top: 6px;
   }
 
   .rs-settings-section:last-child {
@@ -515,7 +522,7 @@
   .rs-folder-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -524,12 +531,12 @@
   .rs-folder-item {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 12px 14px;
+    gap: 10px;
+    padding: 16px 18px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 16px;
     background-color: var(--bg-surface);
-    box-shadow: var(--neo-raised-sm);
+    box-shadow: var(--neo-card);
   }
 
   .rs-folder-top {
@@ -586,9 +593,9 @@
   .rs-path-box {
     flex: 1;
     min-width: 0;
-    padding: 7px 10px;
+    padding: 9px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background-color: var(--bg-inset);
     box-shadow: var(--neo-inset);
     color: var(--text-primary);
@@ -598,18 +605,18 @@
   .rs-stats-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: 14px;
   }
 
   .rs-stat-card {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 12px 14px;
+    gap: 6px;
+    padding: 16px 18px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 16px;
     background-color: var(--bg-surface);
-    box-shadow: var(--neo-raised-sm);
+    box-shadow: var(--neo-card);
   }
 
   .rs-stat-label {
@@ -624,12 +631,12 @@
   .rs-progress-card {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px 12px;
+    gap: 8px;
+    padding: 14px 16px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 14px;
     background-color: var(--bg-surface);
-    box-shadow: var(--neo-raised-sm);
+    box-shadow: var(--neo-card);
   }
 
   .rs-progress-meta {
@@ -686,12 +693,12 @@
   .rs-update-card {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 12px 14px;
+    gap: 12px;
+    padding: 16px 18px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 16px;
     background-color: var(--bg-surface);
-    box-shadow: var(--neo-raised-sm);
+    box-shadow: var(--neo-card);
   }
 
   .rs-update-top {

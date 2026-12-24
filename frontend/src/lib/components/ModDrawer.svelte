@@ -505,18 +505,20 @@
 
   .rs-drawer {
     position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
     z-index: 30;
     display: flex;
     flex-direction: column;
-    width: min(380px, 100vw);
+    width: min(380px, calc(100vw - 24px));
     background-color: var(--bg-glass-elevated);
     backdrop-filter: blur(var(--glass-blur-heavy));
     -webkit-backdrop-filter: blur(var(--glass-blur-heavy));
-    border-left: 1px solid var(--glass-rim);
+    border: 1px solid var(--glass-rim);
+    border-radius: 20px;
     box-shadow: var(--shadow-glass);
+    overflow: hidden;
     pointer-events: auto;
   }
 

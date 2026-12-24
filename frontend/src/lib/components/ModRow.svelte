@@ -118,25 +118,42 @@
     item.summary || (item.unlisted ? 'Removed from catalog · still managed locally' : '')
   );
 
+  const hasBadges = $derived(
+    Boolean(roleLabel) ||
+      (isInstalled && item.hasUpdate) ||
+      item.status === 'drifted' ||
+      item.status === 'missing-vault' ||
+      item.unlisted ||
+      item.unsupportedStrategy
+  );
+
   const reduced = $derived(prefersReducedMotion());
 </script>
 
-<div
-  class="rs-mod-row {selected ? 'rs-mod-row--selected' : ''}"
+<article
+  class="rs-mod-row {isInstalled && item.enabled ? 'rs-mod-row--enabled' : ''} {selected
+    ? 'rs-mod-row--selected'
+    : ''}"
   data-selected={selected ? 'true' : undefined}
+  data-enabled={isInstalled && item.enabled ? 'true' : undefined}
   data-mod-id={item.id}
 >
-  <div class="rs-mod-row-inner">
-    <button
-      type="button"
-      class="rs-mod-row-main"
-      aria-label="Inspect {item.name}"
-      aria-pressed={selected}
-      onclick={() => onSelect(item.id)}
-    >
-      <div class="rs-mod-title-line">
-        <span class="rs-mod-title text-row-title">{item.name}</span>
+  <button
+    type="button"
+    class="rs-mod-row-main"
+    aria-label="Inspect {item.name}"
+    aria-pressed={selected}
+    onclick={() => onSelect(item.id)}
+  >
+    <div class="rs-mod-card-head">
+      <span class="rs-mod-title text-card-title">{item.name}</span>
+      <span class="rs-mod-chevron" aria-hidden="true">
+        <ChevronRight size={16} strokeWidth={1.75} />
+      </span>
+    </div>
 
+    {#if hasBadges}
+      <div class="rs-mod-badges">
         {#if roleLabel}
           <Badge tone="neutral">{roleLabel}</Badge>
         {/if}
@@ -169,13 +186,15 @@
           <Badge tone="warning">Requires a newer version of Rainstaller</Badge>
         {/if}
       </div>
+    {/if}
 
-      {#if summaryText}
-        <p class="rs-mod-summary text-body-secondary">{summaryText}</p>
-      {/if}
-    </button>
+    {#if summaryText}
+      <p class="rs-mod-summary text-body-secondary">{summaryText}</p>
+    {/if}
+  </button>
 
-    <div class="rs-mod-controls">
+  <div class="rs-mod-footer">
+    <div class="rs-mod-meta-cluster">
       {#if isDownloading}
         <div class="rs-progress-meta text-meta-mono">
           <span class="rs-progress-pct tabular-nums">{Math.round(progressPercent)}%</span>
@@ -187,11 +206,16 @@
           {/if}
         </div>
       {:else if item.busy && item.opStage}
-        <span class="rs-mod-meta text-meta-mono">{item.opMessage || formatStage(item.opStage)}</span>
+        <span class="rs-mod-stage text-meta-mono">{item.opMessage || formatStage(item.opStage)}</span>
       {:else}
-        <span class="rs-mod-meta text-meta-mono tabular-nums">{idleMeta}</span>
+        <span class="rs-meta-pill text-meta-mono tabular-nums">{idleMeta}</span>
+        {#if item.author}
+          <span class="rs-mod-author" title={item.author}>{item.author}</span>
+        {/if}
       {/if}
+    </div>
 
+    <div class="rs-mod-controls">
       {#if showCancel}
         <Button
           variant="ghost"
@@ -256,10 +280,6 @@
           Install
         </Button>
       {/if}
-
-      <span class="rs-mod-chevron" aria-hidden="true">
-        <ChevronRight size={15} strokeWidth={1.75} />
-      </span>
     </div>
   </div>
 
@@ -279,46 +299,58 @@
       ></div>
     </div>
   {/if}
-</div>
+</article>
 
 <style>
   .rs-mod-row {
     position: relative;
-    min-height: 60px;
-    background-color: transparent;
-    border-bottom: 1px solid var(--border);
-    transition: background-color 120ms ease, box-shadow 120ms ease;
+    display: flex;
+    flex-direction: column;
+    min-height: 158px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background-color: var(--bg-surface);
+    box-shadow: var(--neo-card);
+    overflow: hidden;
+    transition:
+      transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      box-shadow 160ms ease;
+  }
+
+  .rs-mod-row--enabled {
+    background-image: radial-gradient(
+      circle at 100% 0%,
+      rgba(230, 255, 252, 0.07),
+      transparent 58%
+    );
+    border-color: rgba(230, 255, 252, 0.16);
+    box-shadow: var(--neo-card-active);
   }
 
   .rs-mod-row:hover {
-    background-color: rgba(230, 255, 252, 0.035);
+    transform: translateY(-2px);
+    background-color: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+    box-shadow: var(--neo-card-hover);
   }
 
   .rs-mod-row--selected,
   .rs-mod-row--selected:hover {
-    background-color: var(--brand-soft);
-    box-shadow:
-      inset 0 1px 0 var(--border-strong),
-      inset 0 -1px 0 var(--border-strong);
-  }
-
-  .rs-mod-row-inner {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 60px;
-    padding-right: 14px;
+    background-color: color-mix(in srgb, var(--bg-surface) 92%, var(--brand));
+    border-color: rgba(230, 255, 252, 0.28);
+    box-shadow: var(--neo-card-selected);
   }
 
   .rs-mod-row-main {
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: 2px;
+    gap: 8px;
     flex: 1;
+    width: 100%;
     min-width: 0;
-    min-height: 60px;
-    padding: 12px 4px 12px 16px;
+    padding: 18px 20px 14px;
     border: 0;
     background: transparent;
     text-align: left;
@@ -327,15 +359,15 @@
 
   .rs-mod-row-main:focus-visible {
     outline: 2px solid var(--brand);
-    outline-offset: -2px;
+    outline-offset: -3px;
+    border-radius: 14px 14px 0 0;
   }
 
-  .rs-mod-title-line {
+  .rs-mod-card-head {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    column-gap: 6px;
-    row-gap: 4px;
+    justify-content: space-between;
+    gap: 10px;
     min-width: 0;
   }
 
@@ -347,24 +379,78 @@
     white-space: nowrap;
   }
 
+  .rs-mod-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .rs-mod-summary {
     margin: 0;
     color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .rs-mod-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--border);
+    background-color: rgba(11, 17, 20, 0.45);
+  }
+
+  .rs-mod-meta-cluster {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .rs-meta-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 9px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 9999px;
+    background-color: var(--bg-inset);
+    box-shadow: var(--neo-inset);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .rs-mod-author {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--text-muted);
+  }
+
+  .rs-mod-stage {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
   }
 
   .rs-mod-controls {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-shrink: 0;
-  }
-
-  .rs-mod-meta {
-    color: var(--text-muted);
-    white-space: nowrap;
   }
 
   .rs-progress-meta {
@@ -383,15 +469,16 @@
   .rs-mod-chevron {
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
     color: var(--text-muted);
     pointer-events: none;
-    transition: transform 120ms ease, color 120ms ease;
+    transition: transform 140ms ease, color 140ms ease;
   }
 
   .rs-mod-row:hover .rs-mod-chevron,
   .rs-mod-row--selected .rs-mod-chevron {
-    color: var(--text-secondary);
-    transform: translateX(1px);
+    color: var(--brand);
+    transform: translateX(2px);
   }
 
   .rs-progress-track {
@@ -421,6 +508,12 @@
     }
     100% {
       transform: translateX(320%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rs-mod-row:hover {
+      transform: none;
     }
   }
 </style>

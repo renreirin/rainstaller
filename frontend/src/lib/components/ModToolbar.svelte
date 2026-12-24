@@ -90,20 +90,19 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
     flex-shrink: 0;
-    padding: 10px 16px;
+    padding: 2px 2px;
     background-color: transparent;
-    border-bottom: 1px solid var(--border);
   }
 
   .rs-segmented {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    padding: 3px;
+    gap: 4px;
+    padding: 4px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 14px;
     background-color: var(--bg-inset);
     box-shadow: var(--neo-inset);
     flex-shrink: 0;
@@ -112,11 +111,11 @@
   .rs-segment {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 10px;
+    gap: 7px;
+    height: 32px;
+    padding: 0 14px;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 10px;
     background-color: transparent;
     color: var(--text-secondary);
     font-family: var(--font-sans);
@@ -126,10 +125,10 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color 120ms ease,
-      border-color 120ms ease,
-      box-shadow 120ms ease,
-      color 120ms ease;
+      background-color 140ms ease,
+      border-color 140ms ease,
+      box-shadow 140ms ease,
+      color 140ms ease;
   }
 
   .rs-segment:hover:not(.rs-segment--active) {
@@ -157,34 +156,36 @@
     position: relative;
     display: flex;
     align-items: center;
-    width: 240px;
-    min-width: 150px;
+    width: 280px;
+    min-width: 170px;
     flex-shrink: 1;
   }
 
   .rs-search-wrap :global(.rs-search-icon) {
     position: absolute;
-    left: 10px;
+    left: 12px;
     color: var(--text-muted);
     pointer-events: none;
   }
 
   .rs-search-wrap :global(.rs-toolbar-search-input) {
-    padding-left: 30px;
-    padding-right: 30px;
+    height: 38px;
+    border-radius: 12px;
+    padding-left: 34px;
+    padding-right: 34px;
   }
 
   .rs-search-kbd {
     position: absolute;
-    right: 8px;
+    right: 10px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 4px;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: 6px;
     background-color: var(--bg-surface);
     color: var(--text-muted);
     font-family: var(--font-mono);

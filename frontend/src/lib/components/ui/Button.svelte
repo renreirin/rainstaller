@@ -73,18 +73,19 @@
   }
 
   .rs-btn--sm {
-    height: 28px;
-    padding: 0 10px;
+    height: 30px;
+    padding: 0 12px;
     font-size: 12px;
     line-height: 16px;
-    border-radius: 8px;
+    border-radius: 9px;
   }
 
   .rs-btn--md {
-    height: 34px;
-    padding: 0 14px;
+    height: 36px;
+    padding: 0 16px;
     font-size: 13px;
     line-height: 18px;
+    border-radius: 10px;
   }
 
   .rs-btn--primary {

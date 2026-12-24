@@ -40,8 +40,8 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    width: 38px;
-    height: 21px;
+    width: 44px;
+    height: 24px;
     flex-shrink: 0;
     padding: 0;
     border: 1px solid var(--border);
@@ -60,8 +60,8 @@
     background-color: var(--brand);
     border-color: transparent;
     box-shadow:
-      0 0 10px var(--brand-glow),
-      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+      0 0 12px var(--brand-glow),
+      inset 0 1px 0 rgba(255, 255, 255, 0.6);
   }
 
   :global(.rs-switch:hover:not(:disabled)) {
@@ -78,7 +78,7 @@
   }
 
   :global(.rs-switch[data-state='checked']:active:not(:disabled) .rs-switch-thumb) {
-    transform: translateX(19px) scaleX(1.08);
+    transform: translateX(22px) scaleX(1.08);
   }
 
   :global(.rs-switch:disabled) {
@@ -92,13 +92,13 @@
 
   :global(.rs-switch-thumb) {
     display: block;
-    width: 15px;
-    height: 15px;
+    width: 18px;
+    height: 18px;
     border-radius: 9999px;
     background-color: var(--switch-thumb-off);
     box-shadow:
-      1px 1px 3px rgba(3, 6, 8, 0.65),
-      inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      1px 2px 4px rgba(3, 6, 8, 0.68),
+      inset 0 1px 0 rgba(255, 255, 255, 0.38);
     transform: translateX(2px);
     transform-origin: left center;
     transition:
@@ -109,8 +109,8 @@
 
   :global(.rs-switch[data-state='checked'] .rs-switch-thumb) {
     background-color: var(--switch-thumb-on);
-    box-shadow: 0 1px 2px rgba(4, 10, 12, 0.45);
-    transform: translateX(19px);
+    box-shadow: 0 1px 3px rgba(4, 10, 12, 0.45);
+    transform: translateX(22px);
     transform-origin: right center;
   }
 

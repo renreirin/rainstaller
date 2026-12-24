@@ -103,7 +103,7 @@
     max-height: calc(100vh - 48px);
     transform: translate(-50%, -50%);
     border: 1px solid var(--glass-rim);
-    border-radius: 12px;
+    border-radius: 20px;
     background-color: var(--bg-glass-elevated);
     backdrop-filter: blur(var(--glass-blur-heavy));
     -webkit-backdrop-filter: blur(var(--glass-blur-heavy));

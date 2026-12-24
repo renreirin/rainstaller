@@ -29,10 +29,10 @@
 <style>
   .rs-input {
     width: 100%;
-    height: 32px;
-    padding: 0 10px;
+    height: 36px;
+    padding: 0 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background-color: var(--bg-inset);
     box-shadow: var(--neo-inset);
     color: var(--text-primary);

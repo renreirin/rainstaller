@@ -8,16 +8,17 @@
   /* Ground & Tactile Neumorphic Surfaces */
   --bg-canvas: #10171a;
   --bg-canvas-mist:
-    radial-gradient(ellipse 68% 52% at 18% -10%, rgba(230, 255, 252, 0.055), transparent 65%),
-    radial-gradient(ellipse 52% 48% at 96% 108%, rgba(230, 255, 252, 0.04), transparent 60%);
+    radial-gradient(ellipse 62% 50% at 12% 8%, rgba(230, 255, 252, 0.075), transparent 62%),
+    radial-gradient(ellipse 56% 48% at 88% 12%, rgba(230, 255, 252, 0.05), transparent 60%),
+    radial-gradient(ellipse 58% 52% at 78% 104%, rgba(230, 255, 252, 0.055), transparent 62%);
   --bg-sidebar: #0d1417;
   --bg-surface: #151f23;
   --bg-surface-hover: #1a262b;
   --bg-inset: #0b1114;
 
   /* Frosted Glassmorphic Surfaces */
-  --bg-glass: rgba(18, 28, 32, 0.72);
-  --bg-glass-elevated: rgba(19, 30, 35, 0.82);
+  --bg-glass: rgba(18, 28, 32, 0.68);
+  --bg-glass-elevated: rgba(19, 30, 35, 0.78);
   --glass-blur: 16px;
   --glass-blur-heavy: 22px;
   --glass-rim: rgba(230, 255, 252, 0.14);
@@ -28,32 +29,48 @@
   --brand-foreground: #071918;
   --brand-soft: rgba(230, 255, 252, 0.09);
   --brand-soft-hover: rgba(230, 255, 252, 0.15);
-  --brand-glow: rgba(230, 255, 252, 0.18);
+  --brand-glow: rgba(230, 255, 252, 0.2);
   --text-primary: #e6fffc;
   --text-secondary: #9ab5b8;
   --text-muted: #7b989c;
 
-  /* Hairline Borders, Neumorphic Depth & Glass Elevation */
+  /* Hairline Borders, Bento Card Depth & Glass Elevation */
   --border: rgba(230, 255, 252, 0.07);
-  --border-strong: rgba(230, 255, 252, 0.14);
+  --border-strong: rgba(230, 255, 252, 0.15);
+  --neo-card:
+    6px 6px 14px rgba(3, 7, 9, 0.72),
+    -3px -3px 10px rgba(230, 255, 252, 0.045),
+    inset 0 1px 0 rgba(230, 255, 252, 0.08);
+  --neo-card-hover:
+    9px 10px 20px rgba(2, 5, 7, 0.8),
+    -4px -4px 12px rgba(230, 255, 252, 0.065),
+    inset 0 1px 0 rgba(230, 255, 252, 0.14);
+  --neo-card-active:
+    6px 6px 16px rgba(3, 7, 9, 0.74),
+    -3px -3px 10px rgba(230, 255, 252, 0.06),
+    inset 0 1px 0 rgba(230, 255, 252, 0.22);
+  --neo-card-selected:
+    0 0 0 1px rgba(230, 255, 252, 0.28),
+    8px 10px 22px rgba(2, 5, 7, 0.8),
+    inset 0 1px 0 rgba(230, 255, 252, 0.22);
   --neo-raised:
-    3px 3px 7px rgba(4, 8, 10, 0.62),
-    -2px -2px 5px rgba(230, 255, 252, 0.045),
-    inset 0 1px 0 rgba(230, 255, 252, 0.07);
+    4px 4px 9px rgba(4, 8, 10, 0.65),
+    -2px -2px 6px rgba(230, 255, 252, 0.045),
+    inset 0 1px 0 rgba(230, 255, 252, 0.08);
   --neo-raised-sm:
-    2px 2px 5px rgba(4, 8, 10, 0.56),
+    2px 2px 6px rgba(4, 8, 10, 0.58),
     -1px -1px 4px rgba(230, 255, 252, 0.04),
-    inset 0 1px 0 rgba(230, 255, 252, 0.06);
+    inset 0 1px 0 rgba(230, 255, 252, 0.07);
   --neo-inset:
-    inset 2px 2px 5px rgba(3, 6, 8, 0.72),
+    inset 2px 2px 6px rgba(3, 6, 8, 0.74),
     inset -1px -1px 4px rgba(230, 255, 252, 0.035);
   --neo-pressed:
-    inset 2px 2px 4px rgba(3, 6, 8, 0.78),
+    inset 2px 2px 5px rgba(3, 6, 8, 0.8),
     inset -1px -1px 3px rgba(230, 255, 252, 0.03);
   --shadow-glass:
     0 18px 44px -10px rgba(2, 5, 7, 0.72),
-    0 4px 12px rgba(2, 5, 7, 0.42),
-    inset 0 1px 0 rgba(230, 255, 252, 0.12);
+    0 4px 14px rgba(2, 5, 7, 0.44),
+    inset 0 1px 0 rgba(230, 255, 252, 0.13);
   --shadow-tooltip:
     0 10px 24px -6px rgba(2, 5, 7, 0.68),
     inset 0 1px 0 rgba(230, 255, 252, 0.14);
@@ -180,18 +197,26 @@
 
 .text-page-title {
   font-family: var(--font-sans);
-  font-size: 20px;
+  font-size: 22px;
   line-height: 28px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 
 .text-drawer-title {
   font-family: var(--font-sans);
-  font-size: 16px;
+  font-size: 17px;
   line-height: 24px;
   font-weight: 600;
   letter-spacing: -0.015em;
+}
+
+.text-card-title {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .text-section-label {
@@ -214,7 +239,7 @@
 .text-body-secondary {
   font-family: var(--font-sans);
   font-size: 13px;
-  line-height: 19px;
+  line-height: 20px;
   font-weight: 400;
 }
 
