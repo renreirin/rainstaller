@@ -1,0 +1,9 @@
+[package]
+name = "rainstaller-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+gpui-kit = "1"
+rainstaller-core = { path = "../rainstaller-core" }

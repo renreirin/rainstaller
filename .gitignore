@@ -7,3 +7,4 @@ frontend/package.json.md5
 .superpowers/
 *.exe
 .DS_Store
+/target/
