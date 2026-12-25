@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod config;
+pub mod deploy;
 pub mod download;
 pub mod error;
 pub mod extract;
