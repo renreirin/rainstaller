@@ -1,0 +1,419 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::Mutex;
+
+use crate::{
+    config::write_file_atomic,
+    error::{AppError, Result, map_io_error},
+};
+
+pub const STATE_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub games: BTreeMap<String, GameState>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            schema_version: STATE_SCHEMA_VERSION,
+            games: BTreeMap::new(),
+        }
+    }
+}
+
+impl State {
+    pub fn ensure_game(&mut self, game_id: &str) -> &mut GameState {
+        self.games.entry(game_id.to_string()).or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployed_root: Option<PathBuf>,
+    #[serde(default)]
+    pub mods: BTreeMap<String, InstalledMod>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backups: BTreeMap<String, BackupEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ModStatus {
+    #[serde(rename = "ok")]
+    #[default]
+    Ok,
+    #[serde(rename = "drifted")]
+    Drifted,
+    #[serde(rename = "missing-payload")]
+    MissingPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledMod {
+    pub id: String,
+    pub game_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub status: ModStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub installed_at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated_at: String,
+    #[serde(default)]
+    pub files: Vec<DeployedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployedFile {
+    pub rel_path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub backed_up: bool,
+    pub preserve: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserved_on_disable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupEntry {
+    pub rel_path: String,
+    pub backup_file: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+pub fn normalize_path_key(rel_path: &str) -> String {
+    rel_path.trim().replace('\\', "/").to_lowercase()
+}
+
+pub fn backup_filename(rel_path: &str) -> String {
+    let digest = Sha256::digest(normalize_path_key(rel_path).as_bytes());
+    format!("{}.bak", hex::encode(digest))
+}
+
+pub fn now_rfc3339() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn normalize_state(state: &mut State) -> Result<()> {
+    if state.schema_version == 0 {
+        state.schema_version = STATE_SCHEMA_VERSION;
+    } else if state.schema_version != STATE_SCHEMA_VERSION {
+        return Err(AppError::SchemaUnsupported {
+            found: state.schema_version,
+            supported: STATE_SCHEMA_VERSION,
+            message: format!(
+                "unsupported state schema version {}; supported version is {}",
+                state.schema_version, STATE_SCHEMA_VERSION
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn load_state_sync(path: &Path) -> Result<State> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(err) => return Err(map_io_error(err, path)),
+    };
+
+    let mut state: State = serde_json::from_str(&raw)
+        .map_err(|err| AppError::InvalidInput(format!("parse state {}: {err}", path.display())))?;
+    normalize_state(&mut state)?;
+    Ok(state)
+}
+
+fn save_state_sync(path: &Path, state: &mut State) -> Result<()> {
+    normalize_state(state)?;
+    let mut encoded = serde_json::to_vec_pretty(state)
+        .map_err(|err| AppError::InvalidInput(format!("encode state: {err}")))?;
+    encoded.push(b'\n');
+    write_file_atomic(path, &encoded)
+}
+
+#[derive(Clone)]
+pub struct StateStore {
+    path: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+impl StateStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub async fn load(&self) -> Result<State> {
+        let _guard = self.lock.lock().await;
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || load_state_sync(&path)).await?
+    }
+
+    pub async fn save(&self, state: &State) -> Result<()> {
+        let _guard = self.lock.lock().await;
+        let path = self.path.clone();
+        let mut state = state.clone();
+        tokio::task::spawn_blocking(move || save_state_sync(&path, &mut state)).await?
+    }
+
+    pub async fn update<F, R>(&self, f: F) -> Result<R>
+    where
+        F: FnOnce(&mut State) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let _guard = self.lock.lock().await;
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = load_state_sync(&path)?;
+            let out = f(&mut state)?;
+            save_state_sync(&path, &mut state)?;
+            Ok(out)
+        })
+        .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::AppError;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn sample_mod(game_id: &str, mod_id: &str) -> InstalledMod {
+        InstalledMod {
+            id: mod_id.into(),
+            game_id: game_id.into(),
+            name: format!("Mod {mod_id}"),
+            version: "1.2.3".into(),
+            role: "plugin".into(),
+            enabled: true,
+            status: ModStatus::MissingPayload,
+            requires: vec!["base".into()],
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-02T00:00:00Z".into(),
+            files: vec![DeployedFile {
+                rel_path: "BepInEx/plugins/mod.dll".into(),
+                sha256: "deadbeef".into(),
+                size: 42,
+                backed_up: true,
+                preserve: false,
+                preserved_on_disable: true,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn load_missing_returns_default_v2() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+        let state = store.load().await.expect("load missing");
+        assert_eq!(state.schema_version, STATE_SCHEMA_VERSION);
+        assert!(state.games.is_empty());
+        assert!(!store.path().exists());
+    }
+
+    #[tokio::test]
+    async fn save_and_load_round_trip_uses_camelcase_json() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+
+        let mut state = State::default();
+        let game = state.ensure_game("ror2");
+        game.deployed_root = Some(PathBuf::from("C:/Games/RoR2"));
+        game.mods
+            .insert("mod-a".into(), sample_mod("ror2", "mod-a"));
+        game.backups.insert(
+            normalize_path_key("winhttp.dll"),
+            BackupEntry {
+                rel_path: "winhttp.dll".into(),
+                backup_file: backup_filename("winhttp.dll"),
+                sha256: "abcd".into(),
+                size: 100,
+            },
+        );
+
+        store.save(&state).await.expect("save state");
+        let raw = fs::read_to_string(store.path()).expect("read state.json");
+        assert!(raw.ends_with('\n'));
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("parse json");
+        assert_eq!(val["schemaVersion"], 2);
+        assert_eq!(val["games"]["ror2"]["deployedRoot"], "C:/Games/RoR2");
+        assert_eq!(
+            val["games"]["ror2"]["mods"]["mod-a"]["gameId"],
+            "ror2"
+        );
+        assert_eq!(
+            val["games"]["ror2"]["mods"]["mod-a"]["status"],
+            "missing-payload"
+        );
+        assert_eq!(
+            val["games"]["ror2"]["mods"]["mod-a"]["installedAt"],
+            "2026-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            val["games"]["ror2"]["mods"]["mod-a"]["files"][0]["relPath"],
+            "BepInEx/plugins/mod.dll"
+        );
+        assert_eq!(
+            val["games"]["ror2"]["mods"]["mod-a"]["files"][0]["backedUp"],
+            true
+        );
+        assert_eq!(
+            val["games"]["ror2"]["mods"]["mod-a"]["files"][0]["preservedOnDisable"],
+            true
+        );
+
+        let loaded = store.load().await.expect("reload state");
+        assert_eq!(loaded, state);
+    }
+
+    #[tokio::test]
+    async fn update_rolls_back_when_closure_errors() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+
+        store
+            .update(|s| {
+                s.ensure_game("ror2")
+                    .mods
+                    .insert("m1".into(), sample_mod("ror2", "m1"));
+                Ok(())
+            })
+            .await
+            .expect("initial update");
+
+        let before = fs::read_to_string(store.path()).expect("read before");
+        let err = store
+            .update(|s| {
+                s.ensure_game("ror2").mods.clear();
+                Err::<(), _>(AppError::Busy("abort".into()))
+            })
+            .await
+            .expect_err("closure error must propagate");
+        assert_eq!(err.code(), "ERR_BUSY");
+        assert_eq!(fs::read_to_string(store.path()).expect("read after"), before);
+    }
+
+    #[tokio::test]
+    async fn concurrent_updates_preserve_all_games() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let store = store.clone();
+            handles.push(tokio::spawn(async move {
+                let game_id = format!("game-{i}");
+                store
+                    .update(move |s| {
+                        s.ensure_game(&game_id)
+                            .mods
+                            .insert("m".into(), sample_mod(&game_id, "m"));
+                        Ok(())
+                    })
+                    .await
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("join").expect("update ok");
+        }
+
+        let state = store.load().await.expect("load final");
+        assert_eq!(state.games.len(), 16);
+        for i in 0..16 {
+            assert!(state.games.contains_key(&format!("game-{i}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn corrupt_json_errors_without_modifying_file() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+        let corrupt = "{not json";
+        fs::write(store.path(), corrupt).expect("write corrupt");
+
+        let err = store.load().await.expect_err("corrupt must fail");
+        assert_eq!(err.code(), "ERR_VALIDATION");
+        assert_eq!(fs::read_to_string(store.path()).expect("read back"), corrupt);
+    }
+
+    #[tokio::test]
+    async fn schema_v1_and_v3_rejected_as_unsupported() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+
+        for version in [1u32, 3u32] {
+            fs::write(
+                store.path(),
+                format!(r#"{{"schemaVersion": {version}, "games": {{}}}}"#),
+            )
+            .expect("write version");
+            let err = store.load().await.expect_err("unsupported must fail");
+            assert!(
+                matches!(
+                    err,
+                    AppError::SchemaUnsupported {
+                        found,
+                        supported: STATE_SCHEMA_VERSION,
+                        ..
+                    } if found == version
+                ),
+                "version {version} got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn helpers_normalize_hash_and_format_rfc3339() {
+        assert_eq!(
+            normalize_path_key(r"  BepInEx\Plugins\Foo.DLL  "),
+            "bepinex/plugins/foo.dll"
+        );
+        let b1 = backup_filename(r"BepInEx\Plugins\Foo.DLL");
+        let b2 = backup_filename("bepinex/plugins/foo.dll");
+        assert_eq!(b1, b2);
+        assert!(b1.ends_with(".bak"));
+        assert_eq!(b1.len(), 64 + 4);
+        assert!(b1[..64].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+        let ts = now_rfc3339();
+        time::OffsetDateTime::parse(&ts, &time::format_description::well_known::Rfc3339)
+            .expect("valid rfc3339");
+    }
+}

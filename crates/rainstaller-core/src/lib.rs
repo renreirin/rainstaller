@@ -1,23 +1,16 @@
+pub mod config;
+pub mod error;
+pub mod state;
+
+pub use error::{AppError, Result};
+
 use std::{
     fs,
     io,
     path::{Path, PathBuf},
 };
 
-use thiserror::Error;
-
-/// Structured error type shared across `rainstaller-core` and frontends.
-#[derive(Debug, Error)]
-pub enum AppError {
-    #[error("operation cancelled")]
-    Cancelled,
-    #[error("invalid input: {0}")]
-    InvalidInput(String),
-    #[error("i/o error: {0}")]
-    Io(#[from] io::Error),
-    #[error("background task failed: {0}")]
-    TaskJoin(#[from] tokio::task::JoinError),
-}
+use tokio_util::sync::CancellationToken;
 
 /// Zero-vault staging directory rooted at `<GameDir>\.rainstaller\tmp\<op-id>\`.
 /// Removes `<op-id>` on explicit cleanup, normal return, error, or unwind.
@@ -27,7 +20,7 @@ pub struct StageDir {
 }
 
 impl StageDir {
-    pub fn create(game_dir: &Path, op_id: &str) -> Result<Self, AppError> {
+    pub fn create(game_dir: &Path, op_id: &str) -> Result<Self> {
         if op_id.is_empty()
             || op_id.contains(['/', '\\', '\0'])
             || op_id.contains("..")
@@ -43,17 +36,51 @@ impl StageDir {
         })
     }
 
+    pub async fn create_async(game_dir: PathBuf, op_id: String) -> Result<Self> {
+        tokio::task::spawn_blocking(move || Self::create(&game_dir, &op_id)).await?
+    }
+
+    pub async fn create_cancellable(
+        game_dir: PathBuf,
+        op_id: String,
+        token: &CancellationToken,
+    ) -> Result<Self> {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        let token_bg = token.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            if token_bg.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            let stage = Self::create(&game_dir, &op_id)?;
+            if token_bg.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            Ok(stage)
+        });
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(AppError::Cancelled),
+            res = handle => res?,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn cleanup(mut self) -> Result<(), AppError> {
+    pub fn cleanup(mut self) -> Result<()> {
         self.cleaned = true;
         match fs::remove_dir_all(&self.path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(AppError::Io(err)),
         }
+    }
+
+    pub async fn cleanup_async(self) -> Result<()> {
+        tokio::task::spawn_blocking(move || self.cleanup()).await?
     }
 }
 
@@ -119,6 +146,33 @@ mod tests {
             path
         };
         assert!(!stage_path.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stage_dir_create_and_cleanup_async() {
+        let root = unique_test_dir("async");
+        let stage = StageDir::create_async(root.clone(), "op-async".into())
+            .await
+            .expect("create async");
+        let stage_path = stage.path().to_path_buf();
+        assert!(stage_path.exists());
+        stage.cleanup_async().await.expect("cleanup async");
+        assert!(!stage_path.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stage_dir_create_cancellable_honors_cancelled_token() {
+        let root = unique_test_dir("cancel");
+        let token = CancellationToken::new();
+        token.cancel();
+        let err = StageDir::create_cancellable(root.clone(), "op-cancel".into(), &token)
+            .await
+            .err()
+            .expect("cancelled token must fail");
+        assert!(matches!(err, AppError::Cancelled));
+        assert!(!root.join(".rainstaller").join("tmp").join("op-cancel").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
