@@ -5,18 +5,319 @@ pub mod download;
 pub mod error;
 pub mod extract;
 pub mod platform;
+pub mod reconcile;
 pub mod state;
 pub mod steam;
 
+pub use catalog::{
+    Catalog, CatalogMeta, CatalogSource, FetchResult, Game, GameDetect, Mod, ModDownload,
+    ModInstall,
+};
+pub use config::{
+    APP_VERSION, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, Theme, USER_AGENT,
+};
+pub use deploy::{CoreEvent, DeployEngine, InstallResult, UpdateAllResult};
+pub use download::{DownloadProgress, Downloader};
 pub use error::{AppError, Result};
+pub use reconcile::VerifyResult;
+pub use state::{
+    BackupEntry, DeployedFile, GameState, InstalledMod, ModStatus, STATE_SCHEMA_VERSION, State,
+    StateStore,
+};
+pub use steam::{DetectResult, DetectSource, SteamDetector};
 
 use std::{
     fs,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+use tokio::sync::{RwLock, broadcast};
 use tokio_util::sync::CancellationToken;
+
+use crate::catalog::CatalogClient;
+
+const EVENTS_CHANNEL_CAPACITY: usize = 128;
+
+/// High-level async facade over `rainstaller-core` subsystems.
+#[derive(Clone)]
+pub struct CoreEngine {
+    cfg_store: ConfigStore,
+    state_store: StateStore,
+    cat_client: CatalogClient,
+    steam_det: SteamDetector,
+    #[allow(dead_code)]
+    downloader: Downloader,
+    deploy: DeployEngine,
+    current_catalog: Arc<RwLock<Option<Catalog>>>,
+    events_tx: broadcast::Sender<CoreEvent>,
+}
+
+impl CoreEngine {
+    fn build(
+        cfg_store: ConfigStore,
+        steam_det: SteamDetector,
+        cat_client: CatalogClient,
+        downloader: Downloader,
+    ) -> Self {
+        let state_store = StateStore::new(cfg_store.state_path());
+        let (events_tx, _rx) = broadcast::channel(EVENTS_CHANNEL_CAPACITY);
+        let deploy = DeployEngine::new(
+            cfg_store.clone(),
+            state_store.clone(),
+            downloader.clone(),
+            steam_det.clone(),
+            events_tx.clone(),
+        );
+        Self {
+            cfg_store,
+            state_store,
+            cat_client,
+            steam_det,
+            downloader,
+            deploy,
+            current_catalog: Arc::new(RwLock::new(None)),
+            events_tx,
+        }
+    }
+
+    pub fn new_default() -> Result<Self> {
+        let cfg_store = ConfigStore::default_store()?;
+        let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
+        let downloader = Downloader::new(USER_AGENT)?;
+        let steam_det = SteamDetector::default_detector();
+        Ok(Self::build(cfg_store, steam_det, cat_client, downloader))
+    }
+
+    pub fn with_base_dir(base_dir: PathBuf) -> Result<Self> {
+        let cfg_store = ConfigStore::new(base_dir);
+        let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
+        let downloader = Downloader::new(USER_AGENT)?;
+        let steam_det = SteamDetector::default_detector();
+        Ok(Self::build(cfg_store, steam_det, cat_client, downloader))
+    }
+
+    #[cfg(test)]
+    pub fn with_test_deps(
+        base_dir: PathBuf,
+        steam_det: SteamDetector,
+        cat_client: CatalogClient,
+        downloader: Downloader,
+    ) -> Self {
+        let cfg_store = ConfigStore::new(base_dir);
+        Self::build(cfg_store, steam_det, cat_client, downloader)
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<CoreEvent> {
+        self.events_tx.subscribe()
+    }
+
+    async fn get_catalog(&self) -> Result<Catalog> {
+        if let Some(cat) = self.current_catalog.read().await.clone() {
+            return Ok(cat);
+        }
+        let cached = self.cat_client.load_cache().await?;
+        let Some((cat, _etag)) = cached else {
+            return Err(AppError::NotFound {
+                resource: "catalog".into(),
+                message: "Catalog is not loaded".into(),
+            });
+        };
+        let mut slot = self.current_catalog.write().await;
+        if let Some(existing) = slot.clone() {
+            return Ok(existing);
+        }
+        *slot = Some(cat.clone());
+        Ok(cat)
+    }
+
+    async fn find_game(&self, game_id: &str) -> Result<Game> {
+        let cat = self.get_catalog().await?;
+        cat.games
+            .into_iter()
+            .find(|g| g.id == game_id)
+            .ok_or_else(|| AppError::NotFound {
+                resource: "game".into(),
+                message: format!("Game {game_id:?} not found in catalog"),
+            })
+    }
+
+    pub async fn fetch_catalog(
+        &self,
+        force: bool,
+        token: CancellationToken,
+    ) -> Result<FetchResult> {
+        let cfg = self.cfg_store.load().await?;
+        let res = self.cat_client.fetch(&cfg.catalog_url, force, &token).await?;
+        {
+            let mut slot = self.current_catalog.write().await;
+            *slot = res.catalog.clone();
+        }
+        let _ = self
+            .events_tx
+            .send(CoreEvent::CatalogSource { source: res.source });
+        Ok(res)
+    }
+
+    pub async fn get_catalog_meta(&self) -> Result<CatalogMeta> {
+        self.cat_client.meta().await
+    }
+
+    pub async fn detect_game_folder(&self, game_id: &str) -> Result<DetectResult> {
+        let game = self.find_game(game_id).await?;
+        self.steam_det.detect_game(&game.detect).await
+    }
+
+    pub async fn set_game_folder(&self, game_id: &str, path: PathBuf) -> Result<()> {
+        self.deploy.set_game_folder(game_id, path).await
+    }
+
+    pub async fn reset_game_folder(&self, game_id: &str) -> Result<()> {
+        self.deploy.reset_game_folder(game_id).await
+    }
+
+    pub async fn verify_game_folder(&self, game_id: &str) -> Result<bool> {
+        let game = self.find_game(game_id).await?;
+        let cfg = self.cfg_store.load().await?;
+        let folder = cfg
+            .game_folders
+            .get(game_id)
+            .filter(|p| !p.as_os_str().is_empty())
+            .cloned();
+        let folder = match folder {
+            Some(p) => Some(p),
+            None => {
+                let st = self.state_store.load().await?;
+                st.games
+                    .get(game_id)
+                    .and_then(|gs| gs.deployed_root.clone())
+                    .filter(|p| !p.as_os_str().is_empty())
+            }
+        };
+        let Some(folder) = folder else {
+            return Ok(false);
+        };
+        self.steam_det
+            .verify_folder(&folder, &game.detect.executable)
+            .await
+    }
+
+    pub async fn open_folder(&self, path: PathBuf) -> Result<()> {
+        platform::open_folder(path).await
+    }
+
+    pub async fn get_game_state(&self, game_id: &str) -> Result<GameState> {
+        self.deploy.reconcile_game(game_id).await
+    }
+
+    pub async fn install_mod(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        token: CancellationToken,
+    ) -> Result<InstallResult> {
+        let cat = self.get_catalog().await?;
+        self.deploy.install_mod(&cat, game_id, mod_id, token).await
+    }
+
+    pub fn cancel_operation(&self, mod_id: &str) -> bool {
+        self.deploy.cancel_operation(mod_id)
+    }
+
+    pub async fn enable_mod(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        cascade: bool,
+        token: CancellationToken,
+    ) -> Result<Vec<String>> {
+        self.deploy
+            .enable_mod(game_id, mod_id, cascade, token)
+            .await
+    }
+
+    pub async fn disable_mod(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        cascade: bool,
+        token: CancellationToken,
+    ) -> Result<Vec<String>> {
+        self.deploy
+            .disable_mod(game_id, mod_id, cascade, token)
+            .await
+    }
+
+    pub async fn update_mod(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        token: CancellationToken,
+    ) -> Result<()> {
+        let cat = self.get_catalog().await?;
+        self.deploy.update_mod(&cat, game_id, mod_id, token).await
+    }
+
+    pub async fn update_all(
+        &self,
+        game_id: &str,
+        token: CancellationToken,
+    ) -> Result<UpdateAllResult> {
+        let cat = self.get_catalog().await?;
+        self.deploy.update_all(&cat, game_id, token).await
+    }
+
+    pub async fn uninstall_mod(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        cascade: bool,
+        remove_modified_configs: bool,
+        token: CancellationToken,
+    ) -> Result<Vec<String>> {
+        self.deploy
+            .uninstall_mod(game_id, mod_id, cascade, remove_modified_configs, token)
+            .await
+    }
+
+    pub async fn verify_mod_integrity(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        token: CancellationToken,
+    ) -> Result<VerifyResult> {
+        self.deploy
+            .verify_mod_integrity(game_id, mod_id, token)
+            .await
+    }
+
+    pub async fn repair_mod(
+        &self,
+        game_id: &str,
+        mod_id: &str,
+        token: CancellationToken,
+    ) -> Result<()> {
+        let cat = self.get_catalog().await.ok();
+        self.deploy
+            .repair_mod(cat.as_ref(), game_id, mod_id, token)
+            .await
+    }
+
+    pub async fn get_settings(&self) -> Result<Config> {
+        self.cfg_store.load().await
+    }
+
+    pub async fn update_settings(&self, patch: ConfigPatch) -> Result<Config> {
+        if patch.game_folders.as_ref().is_some_and(|m| !m.is_empty()) {
+            return Err(AppError::Validation {
+                message: "Use set_game_folder or reset_game_folder to change game folders".into(),
+                details: None,
+            });
+        }
+        self.cfg_store.update(patch).await
+    }
+}
 
 /// Zero-vault staging directory rooted at `<GameDir>\.rainstaller\tmp\<op-id>\`.
 /// Removes `<op-id>` on explicit cleanup, normal return, error, or unwind.
@@ -185,5 +486,324 @@ mod tests {
         assert!(matches!(err, AppError::Cancelled));
         assert!(!root.join(".rainstaller").join("tmp").join("op-cancel").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn core_engine_full_lifecycle_end_to_end() {
+        use sha2::{Digest, Sha256};
+        use std::{collections::BTreeMap, io::Write, sync::Mutex};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        fn sha256_hex(data: &[u8]) -> String {
+            let mut h = Sha256::new();
+            h.update(data);
+            hex::encode(h.finalize())
+        }
+
+        fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut writer = ZipWriter::new(&mut buf);
+                let opts =
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+                for (name, data) in entries {
+                    writer.start_file(*name, opts).expect("start entry");
+                    writer.write_all(data).expect("write entry");
+                }
+                writer.finish().expect("finish zip");
+            }
+            buf.into_inner()
+        }
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let base_dir = tmp.path().join("appcfg");
+        let steam_root = tmp.path().join("steam");
+        let steam_apps = steam_root.join("steamapps");
+        let game_dir = steam_apps.join("common").join("Risk of Rain 2");
+        fs::create_dir_all(&base_dir).expect("base dir");
+        fs::create_dir_all(&game_dir).expect("game dir");
+        fs::write(game_dir.join("Risk of Rain 2.exe"), b"exe").expect("write exe");
+        fs::write(
+            steam_apps.join("libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} }}",
+                steam_root.to_string_lossy().replace('\\', "\\\\")
+            ),
+        )
+        .expect("write vdf");
+
+        let zip_v1 = make_zip(&[
+            ("plugins/sample.dll", b"sample-dll-v1"),
+            ("config/sample.cfg", b"cfg-v1"),
+        ]);
+        let zip_v2 = make_zip(&[
+            ("plugins/sample.dll", b"sample-dll-v2"),
+            ("config/sample.cfg", b"cfg-v2"),
+        ]);
+
+        let catalog_body: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let make_catalog = |version: &str, url: String, archive: &[u8]| Catalog {
+            schema_version: 1,
+            catalog_id: "e2e".into(),
+            catalog_name: "E2E".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            games: vec![Game {
+                id: "ror2".into(),
+                name: "Risk of Rain 2".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(632360),
+                    steam_folder_name: Some("Risk of Rain 2".into()),
+                    executable: "Risk of Rain 2.exe".into(),
+                },
+            }],
+            mods: vec![Mod {
+                id: "sample-mod".into(),
+                game_id: "ror2".into(),
+                name: "Sample Mod".into(),
+                summary: String::new(),
+                description: None,
+                author: None,
+                version: version.into(),
+                role: Some("mod".into()),
+                tags: vec![],
+                requires: vec![],
+                download: ModDownload {
+                    url,
+                    filename: "sample.zip".into(),
+                    size: Some(archive.len() as u64),
+                    sha256: Some(sha256_hex(archive)),
+                },
+                install: ModInstall {
+                    install_type: "archive".into(),
+                    target_dir: "BepInEx".into(),
+                    target_name: None,
+                    strip_prefix: None,
+                    exclude: vec![],
+                    preserve_paths: vec!["BepInEx/config/*.cfg".into()],
+                },
+                unsupported_strategy: false,
+            }],
+        };
+
+        // Catalog validation requires https:// download.url; serve valid https URLs over HTTP catalog endpoint.
+        *catalog_body.lock().expect("lock") = serde_json::to_vec(&make_catalog(
+            "1.0.0",
+            "https://example.invalid/mod-v1.zip".into(),
+            &zip_v1,
+        ))
+        .expect("serialize catalog");
+
+        let server_cat = catalog_body.clone();
+        let z1 = zip_v1.clone();
+        let z2 = zip_v2.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let server_cat = server_cat.clone();
+                let z1 = z1.clone();
+                let z2 = z2.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let body = match path {
+                        "/catalog.json" => Some(server_cat.lock().expect("lock").clone()),
+                        "/mod-v1.zip" => Some(z1),
+                        "/mod-v2.zip" => Some(z2),
+                        _ => None,
+                    };
+                    if let Some(body) = body {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                    } else {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let cfg_store = ConfigStore::new(base_dir.clone());
+        let cat_client =
+            CatalogClient::with_http_allowed_for_tests(cfg_store.catalog_cache_path(), USER_AGENT)
+                .expect("cat client");
+        let downloader = Downloader::with_http_allowed_for_tests(USER_AGENT).expect("downloader");
+        let steam_det = SteamDetector::with_root(steam_root);
+        let engine = CoreEngine::with_test_deps(base_dir, steam_det, cat_client, downloader);
+        let mut events_rx = engine.subscribe_events();
+
+        // Reject game_folders patch via update_settings.
+        let mut bad_folders = BTreeMap::new();
+        bad_folders.insert("ror2".to_string(), Some(game_dir.clone()));
+        let err = engine
+            .update_settings(ConfigPatch {
+                game_folders: Some(bad_folders),
+                ..Default::default()
+            })
+            .await
+            .expect_err("game_folders patch must be rejected");
+        assert!(matches!(err, AppError::Validation { .. }));
+
+        engine
+            .update_settings(ConfigPatch {
+                catalog_url: Some(format!("http://{addr}/catalog.json")),
+                ..Default::default()
+            })
+            .await
+            .expect("update catalog url");
+
+        let fetch = engine
+            .fetch_catalog(false, CancellationToken::new())
+            .await
+            .expect("fetch catalog");
+        assert_eq!(fetch.source, CatalogSource::Remote);
+        let meta = engine.get_catalog_meta().await.expect("meta");
+        assert_eq!(meta.game_count, 1);
+        assert_eq!(meta.mod_count, 1);
+
+        // Point active catalog's download URL to the loopback test server for real downloads.
+        *engine.current_catalog.write().await = Some(make_catalog(
+            "1.0.0",
+            format!("http://{addr}/mod-v1.zip"),
+            &zip_v1,
+        ));
+
+        let detected = engine.detect_game_folder("ror2").await.expect("detect");
+        assert_eq!(detected.path.as_deref(), Some(game_dir.as_path()));
+        engine
+            .set_game_folder("ror2", game_dir.clone())
+            .await
+            .expect("set game folder");
+        assert!(engine.verify_game_folder("ror2").await.expect("verify folder"));
+
+        let res = engine
+            .install_mod("ror2", "sample-mod", CancellationToken::new())
+            .await
+            .expect("install");
+        assert_eq!(res.installed, vec!["sample-mod"]);
+
+        let dll_path = game_dir.join("BepInEx/plugins/sample.dll");
+        let cfg_path = game_dir.join("BepInEx/config/sample.cfg");
+        assert_eq!(fs::read(&dll_path).expect("read dll"), b"sample-dll-v1");
+        assert_eq!(engine.get_game_state("ror2").await.expect("state").mods["sample-mod"].status, ModStatus::Ok);
+
+        // User modifies preserved config.
+        fs::write(&cfg_path, b"user-cfg").expect("edit cfg");
+
+        engine
+            .disable_mod("ror2", "sample-mod", false, CancellationToken::new())
+            .await
+            .expect("disable");
+        assert!(!dll_path.exists());
+        assert!(cfg_path.exists());
+
+        engine
+            .enable_mod("ror2", "sample-mod", false, CancellationToken::new())
+            .await
+            .expect("enable");
+        assert_eq!(fs::read(&dll_path).expect("read dll"), b"sample-dll-v1");
+
+        let vr = engine
+            .verify_mod_integrity("ror2", "sample-mod", CancellationToken::new())
+            .await
+            .expect("verify");
+        assert!(vr.ok);
+        assert_eq!(vr.modified_configs, vec!["BepInEx/config/sample.cfg"]);
+
+        // Delete DLL -> Drifted -> repair -> Ok.
+        fs::remove_file(&dll_path).expect("delete dll");
+        assert_eq!(
+            engine.get_game_state("ror2").await.expect("state").mods["sample-mod"].status,
+            ModStatus::Drifted
+        );
+        engine
+            .repair_mod("ror2", "sample-mod", CancellationToken::new())
+            .await
+            .expect("repair");
+        assert_eq!(fs::read(&dll_path).expect("read dll"), b"sample-dll-v1");
+        assert_eq!(fs::read(&cfg_path).expect("read cfg"), b"user-cfg");
+        assert_eq!(
+            engine.get_game_state("ror2").await.expect("state").mods["sample-mod"].status,
+            ModStatus::Ok
+        );
+
+        // Switch catalog to 2.0.0, verify fetch_catalog picks it up, then point download to loopback.
+        *catalog_body.lock().expect("lock") = serde_json::to_vec(&make_catalog(
+            "2.0.0",
+            "https://example.invalid/mod-v2.zip".into(),
+            &zip_v2,
+        ))
+        .expect("serialize catalog v2");
+        let fetch_v2 = engine
+            .fetch_catalog(true, CancellationToken::new())
+            .await
+            .expect("fetch v2");
+        assert_eq!(fetch_v2.catalog.expect("v2 cat").mods[0].version, "2.0.0");
+        *engine.current_catalog.write().await = Some(make_catalog(
+            "2.0.0",
+            format!("http://{addr}/mod-v2.zip"),
+            &zip_v2,
+        ));
+        engine
+            .update_mod("ror2", "sample-mod", CancellationToken::new())
+            .await
+            .expect("update");
+        assert_eq!(fs::read(&dll_path).expect("read dll v2"), b"sample-dll-v2");
+        assert_eq!(fs::read(&cfg_path).expect("read cfg preserved"), b"user-cfg");
+
+        // Uninstall keeping modified config.
+        engine
+            .uninstall_mod("ror2", "sample-mod", false, false, CancellationToken::new())
+            .await
+            .expect("uninstall");
+        assert!(!dll_path.exists());
+        assert_eq!(fs::read(&cfg_path).expect("read kept cfg"), b"user-cfg");
+
+        // Zero leftovers in .rainstaller/tmp/.
+        let tmp_dir = game_dir.join(".rainstaller").join("tmp");
+        if tmp_dir.exists() {
+            let entries: Vec<_> = fs::read_dir(&tmp_dir).expect("read tmp").collect();
+            assert!(entries.is_empty(), "leftover tmp entries: {entries:?}");
+        }
+
+        // Verify key CoreEvent variants were emitted.
+        let mut saw_catalog = false;
+        let mut saw_progress = false;
+        let mut saw_done = false;
+        let mut saw_state = false;
+        while let Ok(evt) = events_rx.try_recv() {
+            match evt {
+                CoreEvent::CatalogSource { source: CatalogSource::Remote } => saw_catalog = true,
+                CoreEvent::DownloadProgress(_) => saw_progress = true,
+                CoreEvent::ModOp { stage, .. } if stage == "done" => saw_done = true,
+                CoreEvent::StateChanged { .. } => saw_state = true,
+                _ => {}
+            }
+        }
+        assert!(saw_catalog, "expected CatalogSource event");
+        assert!(saw_progress, "expected DownloadProgress event");
+        assert!(saw_done, "expected ModOp done event");
+        assert!(saw_state, "expected StateChanged event");
+
+        server_task.abort();
     }
 }

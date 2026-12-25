@@ -129,7 +129,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
     )
 }
 
-fn validate_mod_id_segment(mod_id: &str) -> Result<()> {
+pub(crate) fn validate_mod_id_segment(mod_id: &str) -> Result<()> {
     if mod_id.is_empty()
         || mod_id == "."
         || mod_id == ".."
@@ -143,7 +143,7 @@ fn validate_mod_id_segment(mod_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn join_rel_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
+pub(crate) fn join_rel_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
     let norm = extract::normalize_rel_path(rel_path)?;
     let mut out = root.to_path_buf();
     for seg in norm.split('/') {
@@ -175,7 +175,7 @@ impl Drop for TempFileGuard {
     }
 }
 
-struct ActiveOpGuard {
+pub(crate) struct ActiveOpGuard {
     active_ops: Arc<StdMutex<HashMap<String, (u64, CancellationToken)>>>,
     mod_id: String,
     id: u64,
@@ -340,12 +340,10 @@ impl DeployEngine {
 
     // ---- pub(crate) accessors & helpers shared with reconcile.rs ----
 
-    #[allow(dead_code)]
     pub(crate) fn cfg_store(&self) -> &ConfigStore {
         &self.cfg_store
     }
 
-    #[allow(dead_code)]
     pub(crate) fn state_store(&self) -> &StateStore {
         &self.state_store
     }
@@ -411,7 +409,7 @@ impl DeployEngine {
         format!("{safe_prefix}-{seq}")
     }
 
-    fn register_active_op(
+    pub(crate) fn register_active_op(
         &self,
         mod_id: &str,
         parent: &CancellationToken,
@@ -431,7 +429,6 @@ impl DeployEngine {
         (child, guard)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn resolve_deployed_game_dir(
         cfg: &Config,
         gs: &GameState,
@@ -491,7 +488,6 @@ impl DeployEngine {
         same_path_cmp(a, b)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn hash_file(path: &Path, token: &CancellationToken) -> Result<(String, u64)> {
         hash_file_sync(path, token)
     }
@@ -505,7 +501,6 @@ impl DeployEngine {
         copy_file_atomic_sync(src, dst, token)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn rename_same_volume(src: &Path, dst: &Path) -> Result<()> {
         rename_same_volume_sync(src, dst)
     }
@@ -2126,7 +2121,7 @@ impl DeployEngine {
         Ok(game_dir)
     }
 
-    async fn download_and_extract(
+    pub(crate) async fn download_and_extract(
         &self,
         game_id: &str,
         cm: &Mod,
@@ -2240,7 +2235,7 @@ async fn cleanup_stages(stages: Vec<StageDir>) {
     }
 }
 
-async fn run_blocking_cancellable<T, F>(token: &CancellationToken, f: F) -> Result<T>
+pub(crate) async fn run_blocking_cancellable<T, F>(token: &CancellationToken, f: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce(CancellationToken) -> Result<T> + Send + 'static,
@@ -3107,7 +3102,7 @@ fn find_catalog_game<'a>(cat: &'a Catalog, game_id: &str) -> Result<&'a Game> {
         })
 }
 
-fn find_catalog_mod(cat: &Catalog, game_id: &str, mod_id: &str) -> Result<Mod> {
+pub(crate) fn find_catalog_mod(cat: &Catalog, game_id: &str, mod_id: &str) -> Result<Mod> {
     let m = cat
         .mods
         .iter()
