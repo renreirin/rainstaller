@@ -240,4 +240,16 @@ mod tests {
         assert_eq!(other.code(), "ERR_IO");
         assert!(matches!(other, AppError::Io(_)));
     }
+
+    #[tokio::test]
+    async fn task_join_error_code_matches_contract() {
+        let handle = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        handle.abort();
+        let join_err = handle.await.expect_err("aborted task must produce JoinError");
+        let err: AppError = join_err.into();
+        assert_eq!(err.code(), "ERR_TASK_JOIN");
+        assert!(matches!(err, AppError::TaskJoin(_)));
+    }
 }

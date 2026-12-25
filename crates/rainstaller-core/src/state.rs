@@ -179,16 +179,24 @@ impl StateStore {
     }
 
     pub async fn load(&self) -> Result<State> {
-        let _guard = self.lock.lock().await;
+        let guard = self.lock.clone().lock_owned().await;
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || load_state_sync(&path)).await?
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            load_state_sync(&path)
+        })
+        .await?
     }
 
     pub async fn save(&self, state: &State) -> Result<()> {
-        let _guard = self.lock.lock().await;
+        let guard = self.lock.clone().lock_owned().await;
         let path = self.path.clone();
         let mut state = state.clone();
-        tokio::task::spawn_blocking(move || save_state_sync(&path, &mut state)).await?
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            save_state_sync(&path, &mut state)
+        })
+        .await?
     }
 
     pub async fn update<F, R>(&self, f: F) -> Result<R>
@@ -196,9 +204,10 @@ impl StateStore {
         F: FnOnce(&mut State) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let _guard = self.lock.lock().await;
+        let guard = self.lock.clone().lock_owned().await;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             let mut state = load_state_sync(&path)?;
             let out = f(&mut state)?;
             save_state_sync(&path, &mut state)?;
@@ -371,6 +380,17 @@ mod tests {
         let err = store.load().await.expect_err("corrupt must fail");
         assert_eq!(err.code(), "ERR_VALIDATION");
         assert_eq!(fs::read_to_string(store.path()).expect("read back"), corrupt);
+    }
+
+    #[tokio::test]
+    async fn schema_v0_normalizes_to_v2() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = StateStore::new(dir.path().join("state.json"));
+        fs::write(store.path(), r#"{"schemaVersion": 0, "games": {}}"#).expect("write v0");
+
+        let state = store.load().await.expect("v0 normalizes");
+        assert_eq!(state.schema_version, STATE_SCHEMA_VERSION);
+        assert!(state.games.is_empty());
     }
 
     #[tokio::test]

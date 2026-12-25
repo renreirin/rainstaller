@@ -228,22 +228,31 @@ impl ConfigStore {
     }
 
     pub async fn load(&self) -> Result<Config> {
-        let _guard = self.lock.lock().await;
+        let guard = self.lock.clone().lock_owned().await;
         let path = self.config_path();
-        tokio::task::spawn_blocking(move || load_config_sync(&path)).await?
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            load_config_sync(&path)
+        })
+        .await?
     }
 
     pub async fn save(&self, cfg: &Config) -> Result<()> {
-        let _guard = self.lock.lock().await;
+        let guard = self.lock.clone().lock_owned().await;
         let path = self.config_path();
         let mut cfg = cfg.clone();
-        tokio::task::spawn_blocking(move || save_config_sync(&path, &mut cfg)).await?
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            save_config_sync(&path, &mut cfg)
+        })
+        .await?
     }
 
     pub async fn update(&self, patch: ConfigPatch) -> Result<Config> {
-        let _guard = self.lock.lock().await;
+        let guard = self.lock.clone().lock_owned().await;
         let path = self.config_path();
         tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             let mut cfg = load_config_sync(&path)?;
             if let Some(theme) = patch.theme {
                 cfg.theme = theme;

@@ -49,7 +49,7 @@ impl StageDir {
             return Err(AppError::Cancelled);
         }
         let token_bg = token.clone();
-        let handle = tokio::task::spawn_blocking(move || {
+        let mut handle = tokio::task::spawn_blocking(move || {
             if token_bg.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
@@ -61,8 +61,13 @@ impl StageDir {
         });
         tokio::select! {
             biased;
-            _ = token.cancelled() => Err(AppError::Cancelled),
-            res = handle => res?,
+            _ = token.cancelled() => {
+                if let Ok(Ok(stage)) = handle.await {
+                    let _ = stage.cleanup_async().await;
+                }
+                Err(AppError::Cancelled)
+            }
+            res = &mut handle => res?,
         }
     }
 
