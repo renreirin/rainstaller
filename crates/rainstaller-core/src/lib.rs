@@ -1,6 +1,11 @@
+pub mod catalog;
 pub mod config;
+pub mod download;
 pub mod error;
+pub mod extract;
+pub mod platform;
 pub mod state;
+pub mod steam;
 
 pub use error::{AppError, Result};
 
