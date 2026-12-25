@@ -309,6 +309,14 @@ pub async fn stage_archive(
         let mut seen_dirs: HashSet<String> = HashSet::new();
         let mut total_bytes: u64 = 0;
 
+        let max_entries = limits.max_files.saturating_mul(10).max(50_000);
+        if archive.len() > max_entries {
+            return Err(AppError::Archive(format!(
+                "archive contains too many entries ({}, max {max_entries})",
+                archive.len()
+            )));
+        }
+
         for i in 0..archive.len() {
             if token_bg.is_cancelled() {
                 return Err(AppError::Cancelled);
@@ -475,7 +483,7 @@ fn unsafe_entry(entry: &str, reason: impl Into<String>) -> AppError {
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
     matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON"
@@ -539,6 +547,9 @@ fn normalize_optional_dir(p: &str) -> Result<Option<String>> {
     let trimmed = trimmed.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
         return Err(unsafe_entry(p, "absolute path is not allowed"));
+    }
+    if trimmed == "." {
+        return Ok(None);
     }
     normalize_rel_path(trimmed).map(Some)
 }

@@ -663,6 +663,7 @@ impl CatalogClient {
                 {
                     Some(entry)
                 }
+                Err(err @ AppError::TaskJoin(_)) => return Err(err),
                 _ => None,
             }
         };

@@ -296,14 +296,25 @@ fn sorted_library_keys(children: &BTreeMap<String, VdfNode>) -> Vec<&str> {
     keys
 }
 
-fn join_rel_slash(base: &Path, rel: &str) -> PathBuf {
-    let mut out = base.to_path_buf();
-    for seg in rel.replace('\\', "/").split('/') {
-        if !seg.is_empty() && seg != "." {
-            out.push(seg);
-        }
+fn join_rel_slash(base: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.contains('\0') {
+        return None;
     }
-    out
+    let norm = rel.replace('\\', "/");
+    if norm.starts_with('/') {
+        return None;
+    }
+    let mut out = base.to_path_buf();
+    for seg in norm.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        out.push(seg);
+    }
+    Some(out)
 }
 
 fn read_app_manifest_install_dir(acf_path: &Path) -> Option<String> {
@@ -380,7 +391,9 @@ pub fn verify_folder_sync(dir: &Path, executable: &str) -> bool {
     {
         return false;
     }
-    let exe_path = join_rel_slash(&clean_os_path(dir), exe_trimmed);
+    let Some(exe_path) = join_rel_slash(&clean_os_path(dir), exe_trimmed) else {
+        return false;
+    };
     fs::metadata(&exe_path).is_ok_and(|meta| meta.is_file())
 }
 
@@ -476,7 +489,11 @@ impl SteamDetector {
                     else {
                         continue;
                     };
-                    let game_dir = join_rel_slash(&root.join("steamapps").join("common"), &install_dir);
+                    let Some(game_dir) =
+                        join_rel_slash(&root.join("steamapps").join("common"), &install_dir)
+                    else {
+                        continue;
+                    };
                     if !is_existing_dir(&game_dir) {
                         continue;
                     }
@@ -503,8 +520,11 @@ impl SteamDetector {
             if let Some(folder_name) = steam_folder_name {
                 let mut unverified_fallback: Option<PathBuf> = None;
                 for root in &roots {
-                    let game_dir =
-                        join_rel_slash(&root.join("steamapps").join("common"), &folder_name);
+                    let Some(game_dir) =
+                        join_rel_slash(&root.join("steamapps").join("common"), &folder_name)
+                    else {
+                        continue;
+                    };
                     if !is_existing_dir(&game_dir) {
                         continue;
                     }
