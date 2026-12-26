@@ -1,9 +1,14 @@
 use gpui_kit::{
-    App, Global, Hsla, Rgba, Window, WindowBackgroundAppearance,
+    App, Global, Hsla, Pixels, Rgba, Window, WindowBackgroundAppearance,
     component::{Theme, ThemeMode},
     px, rgba,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+/// Shared Fluent corner radii for grouped cards, inline banners, and nav/icon pills.
+pub const RADIUS_CARD: Pixels = px(12.0);
+pub const RADIUS_BANNER: Pixels = px(10.0);
+pub const RADIUS_PILL: Pixels = px(8.0);
 
 /// Native Windows 11 backdrop material mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -70,14 +75,6 @@ impl ThemePreference {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::System => Self::Light,
-            Self::Light => Self::Dark,
-            Self::Dark => Self::System,
-        }
-    }
-
     pub fn resolve_dark(self, system_is_dark: bool) -> bool {
         match self {
             Self::System => system_is_dark,
@@ -87,20 +84,32 @@ impl ThemePreference {
     }
 }
 
-/// Win11 Fluent palette tokens for the Mica shell, elevated sheet, cards, rows, and badges.
+/// Win11 Fluent 2-tier Mica palette tokens for chrome, content sheet, grouped cards,
+/// tonal controls, and calm semantic badges/banners.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellPalette {
     pub is_dark: bool,
+    /// Tier 0: darker/richer translucent wash over Mica for TitleBar and Sidebar.
     pub chrome_bg: Hsla,
+    /// Tier 1: elevated brighter content canvas.
     pub sheet_bg: Hsla,
     pub sheet_border: Hsla,
-    pub surface_subtle: Hsla,
+    /// Tier 2: softly elevated grouped rounded cards.
     pub surface_card: Hsla,
+    pub card_border: Hsla,
+    /// Quiet inner hairline divider inside grouped cards.
+    pub divider: Hsla,
+    /// Recessed icon tiles, folder chip, metadata wells.
+    pub surface_subtle: Hsla,
     pub row_hover_bg: Hsla,
     pub row_selected_bg: Hsla,
     pub row_selected_border: Hsla,
     pub active_nav_bg: Hsla,
+    pub active_nav_border: Hsla,
     pub accent_soft_bg: Hsla,
+    /// Calm tonal secondary control surface.
+    pub tonal_bg: Hsla,
+    pub tonal_hover_bg: Hsla,
     pub badge_neutral_bg: Hsla,
     pub badge_neutral_fg: Hsla,
     pub badge_success_bg: Hsla,
@@ -109,6 +118,12 @@ pub struct ShellPalette {
     pub badge_warning_fg: Hsla,
     pub badge_danger_bg: Hsla,
     pub badge_danger_fg: Hsla,
+    pub banner_warning_bg: Hsla,
+    pub banner_warning_border: Hsla,
+    pub banner_warning_fg: Hsla,
+    pub banner_danger_bg: Hsla,
+    pub banner_danger_border: Hsla,
+    pub banner_danger_fg: Hsla,
 }
 
 impl Global for ShellPalette {}
@@ -120,69 +135,91 @@ impl ShellPalette {
             Self {
                 is_dark: true,
                 chrome_bg: if is_mica {
-                    Hsla::transparent_black()
+                    rgba(0x0c0c_0e58).into()
                 } else {
-                    rgba(0x2020_20ff).into()
+                    rgba(0x1818_1bff).into()
                 },
                 sheet_bg: if is_mica {
-                    rgba(0x2424_24dc).into()
+                    rgba(0x2020_24e4).into()
                 } else {
-                    rgba(0x2727_27ff).into()
+                    rgba(0x2020_24ff).into()
                 },
-                sheet_border: rgba(0xffff_ff14).into(),
-                surface_subtle: rgba(0xffff_ff0a).into(),
+                sheet_border: rgba(0xffff_ff18).into(),
                 surface_card: if is_mica {
-                    rgba(0x2c2c_2ce0).into()
+                    rgba(0x2a2a_30d8).into()
                 } else {
-                    rgba(0x2e2e_2eff).into()
+                    rgba(0x2a2a_30ff).into()
                 },
-                row_hover_bg: rgba(0xffff_ff0d).into(),
-                row_selected_bg: rgba(0xffff_ff14).into(),
-                row_selected_border: rgba(0xffff_ff24).into(),
-                active_nav_bg: rgba(0xffff_ff12).into(),
-                accent_soft_bg: Hsla { a: 0.16, ..accent },
-                badge_neutral_bg: rgba(0xffff_ff14).into(),
-                badge_neutral_fg: rgba(0xe0e0_e0ff).into(),
-                badge_success_bg: rgba(0x6ccb_5f24).into(),
-                badge_success_fg: rgba(0x6ccb_5fff).into(),
-                badge_warning_bg: rgba(0xfce1_0024).into(),
-                badge_warning_fg: rgba(0xfce1_00ff).into(),
-                badge_danger_bg: rgba(0xff99_a424).into(),
-                badge_danger_fg: rgba(0xff99_a4ff).into(),
+                card_border: rgba(0xffff_ff16).into(),
+                divider: rgba(0xffff_ff0d).into(),
+                surface_subtle: rgba(0xffff_ff0c).into(),
+                row_hover_bg: rgba(0xffff_ff0b).into(),
+                row_selected_bg: rgba(0xffff_ff13).into(),
+                row_selected_border: rgba(0xffff_ff22).into(),
+                active_nav_bg: rgba(0xffff_ff16).into(),
+                active_nav_border: rgba(0xffff_ff1e).into(),
+                accent_soft_bg: Hsla { a: 0.14, ..accent },
+                tonal_bg: rgba(0xffff_ff10).into(),
+                tonal_hover_bg: rgba(0xffff_ff1a).into(),
+                badge_neutral_bg: rgba(0xffff_ff12).into(),
+                badge_neutral_fg: rgba(0xd0d4_dcff).into(),
+                badge_success_bg: rgba(0x6cc0_7020).into(),
+                badge_success_fg: rgba(0x6cc0_70ff).into(),
+                badge_warning_bg: rgba(0xe5b5_671c).into(),
+                badge_warning_fg: rgba(0xe5b5_67ff).into(),
+                badge_danger_bg: rgba(0xe883_881e).into(),
+                badge_danger_fg: rgba(0xe883_88ff).into(),
+                banner_warning_bg: rgba(0xe5b5_6712).into(),
+                banner_warning_border: rgba(0xe5b5_672c).into(),
+                banner_warning_fg: rgba(0xe2c0_86ff).into(),
+                banner_danger_bg: rgba(0xe883_8814).into(),
+                banner_danger_border: rgba(0xe883_8830).into(),
+                banner_danger_fg: rgba(0xeba1_a5ff).into(),
             }
         } else {
             Self {
                 is_dark: false,
                 chrome_bg: if is_mica {
-                    Hsla::transparent_black()
+                    rgba(0xe6e8_ed48).into()
                 } else {
-                    rgba(0xf3f3_f3ff).into()
+                    rgba(0xeced_f1ff).into()
                 },
                 sheet_bg: if is_mica {
-                    rgba(0xffff_ffe0).into()
+                    rgba(0xf9fa_fcf0).into()
                 } else {
-                    rgba(0xfbfb_fbff).into()
+                    rgba(0xf7f8_faff).into()
                 },
                 sheet_border: rgba(0x0000_0014).into(),
-                surface_subtle: rgba(0x0000_000a).into(),
                 surface_card: if is_mica {
-                    rgba(0xffff_ffee).into()
+                    rgba(0xffff_fff4).into()
                 } else {
                     rgba(0xffff_ffff).into()
                 },
-                row_hover_bg: rgba(0x0000_0008).into(),
-                row_selected_bg: rgba(0x0000_000f).into(),
-                row_selected_border: rgba(0x0000_001e).into(),
-                active_nav_bg: rgba(0x0000_000c).into(),
-                accent_soft_bg: Hsla { a: 0.12, ..accent },
-                badge_neutral_bg: rgba(0x0000_000f).into(),
-                badge_neutral_fg: rgba(0x3a3a_3aff).into(),
-                badge_success_bg: rgba(0x0f7b_0f1a).into(),
-                badge_success_fg: rgba(0x0f7b_0fff).into(),
-                badge_warning_bg: rgba(0x9d5d_001a).into(),
-                badge_warning_fg: rgba(0x9d5d_00ff).into(),
-                badge_danger_bg: rgba(0xc42b_1c1a).into(),
-                badge_danger_fg: rgba(0xc42b_1cff).into(),
+                card_border: rgba(0x0000_0014).into(),
+                divider: rgba(0x0000_000c).into(),
+                surface_subtle: rgba(0x0000_0008).into(),
+                row_hover_bg: rgba(0x0000_0007).into(),
+                row_selected_bg: rgba(0x0000_000d).into(),
+                row_selected_border: rgba(0x0000_001c).into(),
+                active_nav_bg: rgba(0xffff_ffe0).into(),
+                active_nav_border: rgba(0x0000_0014).into(),
+                accent_soft_bg: Hsla { a: 0.11, ..accent },
+                tonal_bg: rgba(0x0000_0008).into(),
+                tonal_hover_bg: rgba(0x0000_0011).into(),
+                badge_neutral_bg: rgba(0x0000_000d).into(),
+                badge_neutral_fg: rgba(0x3f44_4eff).into(),
+                badge_success_bg: rgba(0x1679_4c16).into(),
+                badge_success_fg: rgba(0x1679_4cff).into(),
+                badge_warning_bg: rgba(0x8a53_0016).into(),
+                badge_warning_fg: rgba(0x8a53_00ff).into(),
+                badge_danger_bg: rgba(0xb92b_2716).into(),
+                badge_danger_fg: rgba(0xb92b_27ff).into(),
+                banner_warning_bg: rgba(0xb469_0e0e).into(),
+                banner_warning_border: rgba(0xb469_0e28).into(),
+                banner_warning_fg: rgba(0x7c4a_03ff).into(),
+                banner_danger_bg: rgba(0xb92b_270f).into(),
+                banner_danger_border: rgba(0xb92b_2728).into(),
+                banner_danger_fg: rgba(0x9a21_1eff).into(),
             }
         }
     }
@@ -435,7 +472,46 @@ pub fn apply_fluent_theme(
     let accent = accent_argb
         .map(parse_accent_argb)
         .unwrap_or_else(|| fallback_accent(is_dark));
+    let accent_hover = Hsla {
+        l: (accent.l + if is_dark { 0.05 } else { -0.04 }).clamp(0.0, 1.0),
+        ..accent
+    };
+    let accent_active = Hsla {
+        l: (accent.l + if is_dark { -0.06 } else { -0.08 }).clamp(0.0, 1.0),
+        ..accent
+    };
+    let primary_fg: Hsla = if accent.l > 0.56 {
+        rgba(0x0b0d_10ff).into()
+    } else {
+        rgba(0xffff_ffff).into()
+    };
     let palette = ShellPalette::resolve(is_dark, backdrop, accent);
+
+    let tonal_active: Hsla = if is_dark {
+        rgba(0xffff_ff22).into()
+    } else {
+        rgba(0x0000_0018).into()
+    };
+    let tab_active_bg: Hsla = if is_dark {
+        rgba(0x3a3a_42ff).into()
+    } else {
+        rgba(0xffff_ffff).into()
+    };
+    let fg: Hsla = if is_dark {
+        rgba(0xf2f4_f7ff).into()
+    } else {
+        rgba(0x181a_1fff).into()
+    };
+    let muted_fg: Hsla = if is_dark {
+        rgba(0x9ca3_afff).into()
+    } else {
+        rgba(0x5a61_70ff).into()
+    };
+    let danger_fg: Hsla = if is_dark {
+        rgba(0x1e08_0aff).into()
+    } else {
+        rgba(0xffff_ffff).into()
+    };
 
     Theme::update(cx, |theme| {
         theme.font_family = "Segoe UI Variable".into();
@@ -443,32 +519,75 @@ pub fn apply_fluent_theme(
         theme.font_size = px(13.0);
         theme.mono_font_size = px(11.5);
         theme.radius = px(6.0);
-        theme.radius_lg = px(8.0);
+        theme.radius_lg = RADIUS_CARD;
+
+        theme.colors.foreground = fg;
+        theme.colors.muted_foreground = muted_fg;
         theme.colors.primary = accent;
+        theme.colors.primary_hover = accent_hover;
+        theme.colors.primary_active = accent_active;
+        theme.colors.primary_foreground = primary_fg;
         theme.colors.ring = accent;
-        theme.colors.primary_foreground = if is_dark {
-            rgba(0x0a0a_0aff).into()
-        } else {
-            rgba(0xffff_ffff).into()
+
+        // Wire explicit button_* tokens so gpui-component stops falling back to harsh white.
+        theme.colors.button = palette.tonal_bg;
+        theme.colors.button_hover = palette.tonal_hover_bg;
+        theme.colors.button_active = tonal_active;
+        theme.colors.button_foreground = fg;
+        theme.colors.button_primary = accent;
+        theme.colors.button_primary_hover = accent_hover;
+        theme.colors.button_primary_active = accent_active;
+        theme.colors.button_primary_foreground = primary_fg;
+        theme.colors.button_secondary = palette.tonal_bg;
+        theme.colors.button_secondary_hover = palette.tonal_hover_bg;
+        theme.colors.button_secondary_active = tonal_active;
+        theme.colors.button_secondary_foreground = fg;
+        theme.colors.button_danger = palette.badge_danger_fg;
+        theme.colors.button_danger_hover = Hsla {
+            l: (palette.badge_danger_fg.l + if is_dark { 0.05 } else { -0.05 }).clamp(0.0, 1.0),
+            ..palette.badge_danger_fg
         };
+        theme.colors.button_danger_active = Hsla {
+            l: (palette.badge_danger_fg.l - 0.06).clamp(0.0, 1.0),
+            ..palette.badge_danger_fg
+        };
+        theme.colors.button_danger_foreground = danger_fg;
+
         theme.colors.title_bar = palette.chrome_bg;
         theme.colors.title_bar_border = Hsla::transparent_black();
         theme.colors.background = palette.chrome_bg;
         theme.colors.sidebar = palette.chrome_bg;
         theme.colors.sidebar_border = Hsla::transparent_black();
-        theme.colors.border = palette.sheet_border;
+        theme.colors.border = palette.card_border;
         theme.colors.input = if is_dark {
-            rgba(0xffff_ff1f).into()
+            rgba(0xffff_ff1a).into()
         } else {
-            rgba(0x0000_001f).into()
+            rgba(0x0000_0018).into()
         };
         theme.colors.popover = if is_dark {
-            rgba(0x2c2c_2cff).into()
+            rgba(0x2828_2eff).into()
         } else {
-            rgba(0xf9f9_f9ff).into()
+            rgba(0xfbfa_fcff).into()
         };
         theme.colors.muted = palette.surface_subtle;
-        theme.colors.secondary = palette.surface_subtle;
+        theme.colors.secondary = palette.tonal_bg;
+        theme.colors.secondary_hover = palette.tonal_hover_bg;
+        theme.colors.secondary_active = tonal_active;
+        theme.colors.secondary_foreground = fg;
+
+        theme.colors.tab_bar = palette.surface_subtle;
+        theme.colors.tab_bar_segmented = palette.surface_subtle;
+        theme.colors.tab = Hsla::transparent_black();
+        theme.colors.tab_active = tab_active_bg;
+        theme.colors.tab_foreground = muted_fg;
+        theme.colors.tab_active_foreground = fg;
+
+        theme.colors.switch = if is_dark {
+            rgba(0xffff_ff28).into()
+        } else {
+            rgba(0x0000_0024).into()
+        };
+
         theme.colors.list = Hsla::transparent_black();
         theme.colors.list_hover = palette.row_hover_bg;
         theme.colors.list_active = palette.row_selected_bg;
@@ -476,6 +595,7 @@ pub fn apply_fluent_theme(
         theme.colors.success = palette.badge_success_fg;
         theme.colors.warning = palette.badge_warning_fg;
         theme.colors.danger = palette.badge_danger_fg;
+        theme.colors.danger_foreground = danger_fg;
         theme.colors.info = accent;
     });
 
@@ -527,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_palette_resolve_covers_dark_light_and_solid() {
+    fn shell_palette_resolve_provides_two_tier_separation_and_card_tier() {
         let accent: Hsla = rgba(0x60cd_ffff).into();
         let dark_mica = ShellPalette::resolve(true, BackdropMode::Mica, accent);
         let dark_solid = ShellPalette::resolve(true, BackdropMode::Solid, accent);
@@ -535,18 +655,25 @@ mod tests {
         let light_solid = ShellPalette::resolve(false, BackdropMode::Solid, accent);
 
         assert!(dark_mica.is_dark);
-        assert_eq!(dark_mica.chrome_bg, Hsla::transparent_black());
-        assert_eq!(dark_solid.chrome_bg, Hsla::from(rgba(0x2020_20ff)));
-        assert_eq!(dark_solid.sheet_bg, Hsla::from(rgba(0x2727_27ff)));
+        assert_ne!(dark_mica.chrome_bg, dark_mica.sheet_bg);
+        assert_ne!(dark_mica.sheet_bg, dark_mica.surface_card);
+        assert!(dark_mica.chrome_bg.a < dark_mica.sheet_bg.a);
         assert!(dark_mica.sheet_bg.a < 1.0);
-        assert!((dark_mica.accent_soft_bg.a - 0.16).abs() < 0.001);
+        assert_eq!(dark_solid.chrome_bg.a, 1.0);
+        assert_eq!(dark_solid.sheet_bg.a, 1.0);
+        assert_ne!(dark_solid.chrome_bg, dark_solid.sheet_bg);
+        assert_ne!(dark_solid.sheet_bg, dark_solid.surface_card);
 
         assert!(!light_mica.is_dark);
-        assert_eq!(light_mica.chrome_bg, Hsla::transparent_black());
-        assert_eq!(light_solid.chrome_bg, Hsla::from(rgba(0xf3f3_f3ff)));
-        assert_eq!(light_solid.sheet_bg, Hsla::from(rgba(0xfbfb_fbff)));
+        assert_ne!(light_mica.chrome_bg, light_mica.sheet_bg);
+        assert_ne!(light_mica.sheet_bg, light_mica.surface_card);
+        assert!(light_mica.chrome_bg.a < light_mica.sheet_bg.a);
         assert!(light_mica.sheet_bg.a < 1.0);
-        assert!((light_mica.accent_soft_bg.a - 0.12).abs() < 0.001);
+        assert_eq!(light_solid.chrome_bg.a, 1.0);
+        assert_eq!(light_solid.sheet_bg.a, 1.0);
+        assert_ne!(light_solid.chrome_bg, light_solid.sheet_bg);
+        assert_ne!(light_solid.sheet_bg, light_solid.surface_card);
+
         assert_ne!(dark_solid.badge_success_fg, light_solid.badge_success_fg);
         assert_ne!(dark_solid.badge_warning_fg, light_solid.badge_warning_fg);
         assert_ne!(dark_solid.badge_danger_fg, light_solid.badge_danger_fg);

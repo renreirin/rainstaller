@@ -1688,7 +1688,7 @@ impl Render for RainstallerWindow {
             .min_h_0()
             .h_full()
             .overflow_hidden()
-            .rounded_tl(cx.theme().radius_lg)
+            .rounded_tl(theme::RADIUS_CARD)
             .border_t_1()
             .border_l_1()
             .border_color(palette.sheet_border)
