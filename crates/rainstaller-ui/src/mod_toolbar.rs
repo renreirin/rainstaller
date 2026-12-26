@@ -29,16 +29,13 @@ pub fn render_mod_toolbar(
     };
     let search_empty = app.search_query.is_empty();
     let muted_fg = cx.theme().muted_foreground;
-    let border_color = cx.theme().border;
 
     h_flex()
-        .px_5()
-        .py_2p5()
+        .px_6()
+        .pb_3()
         .justify_between()
         .items_center()
         .gap_4()
-        .border_b_1()
-        .border_color(border_color)
         .child(
             TabBar::new("mod-filter")
                 .segmented()

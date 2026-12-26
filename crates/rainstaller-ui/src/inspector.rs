@@ -24,7 +24,7 @@ use crate::{
     window::RainstallerWindow,
 };
 
-pub const INSPECTOR_WIDTH: Pixels = px(360.0);
+pub const INSPECTOR_WIDTH: Pixels = px(380.0);
 
 pub fn render_inspector(
     view: Entity<RainstallerWindow>,
@@ -41,11 +41,8 @@ pub fn render_inspector(
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
     let primary = cx.theme().primary;
-    let success = cx.theme().success;
-    let warning = cx.theme().warning;
-    let danger = cx.theme().danger;
-    let border_color = cx.theme().border;
-    let radius = cx.theme().radius;
+    let warning = palette.badge_warning_fg;
+    let danger = palette.badge_danger_fg;
     let mono_family = cx.theme().mono_font_family.clone();
     let hover_bg = palette.row_hover_bg;
 
@@ -55,6 +52,21 @@ pub fn render_inspector(
     let is_downloading =
         has_progress || op.is_some_and(|op| op.stage.eq_ignore_ascii_case("downloading"));
     let is_installed = item.installed.is_some();
+
+    let (tile_bg, tile_border, tile_fg) = match item.status {
+        ModStatus::MissingPayload if is_installed => (
+            palette.badge_danger_bg,
+            palette.banner_danger_border,
+            palette.badge_danger_fg,
+        ),
+        ModStatus::Drifted if is_installed => (
+            palette.banner_warning_bg,
+            palette.banner_warning_border,
+            palette.badge_warning_fg,
+        ),
+        _ if item.enabled => (palette.accent_soft_bg, palette.active_nav_border, primary),
+        _ => (palette.surface_subtle, palette.divider, muted_fg),
+    };
 
     let version_line = if item.has_update && is_installed {
         let from = state::format_version(item.installed_version.as_deref().unwrap_or(""));
@@ -72,8 +84,14 @@ pub fn render_inspector(
     let switch_view = view.clone();
     let switch_gid = item.game_id.clone();
     let switch_mid = item.id.clone();
-    let action_btn =
-        mod_list::render_contextual_action(view.clone(), &item, is_busy, is_downloading, "insp");
+    let action_btn = mod_list::render_contextual_action(
+        view.clone(),
+        &item,
+        is_busy,
+        is_downloading,
+        "insp",
+        true,
+    );
 
     let about_text = if let Some(desc) = item.description.as_deref().filter(|s| !s.trim().is_empty())
     {
@@ -105,50 +123,72 @@ pub fn render_inspector(
 
     let header = v_flex()
         .flex_shrink_0()
-        .px_4()
-        .py_3()
-        .gap_2()
-        .border_b_1()
-        .border_color(border_color)
+        .px_5()
+        .py_4()
+        .gap_2p5()
         .child(
             h_flex()
                 .items_start()
                 .justify_between()
-                .gap_2()
+                .gap_3()
                 .child(
-                    v_flex()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(item.name.clone()),
-                        )
+                        .gap_3()
+                        .items_start()
                         .child(
                             h_flex()
-                                .gap_2()
+                                .w(px(36.0))
+                                .h(px(36.0))
+                                .flex_shrink_0()
+                                .rounded(theme::RADIUS_PILL)
+                                .bg(tile_bg)
+                                .border_1()
+                                .border_color(tile_border)
                                 .items_center()
-                                .flex_wrap()
-                                .when_some(
-                                    item.author.as_deref().filter(|a| !a.trim().is_empty()),
-                                    |this, author| {
-                                        this.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(muted_fg)
-                                                .child(author.to_string()),
-                                        )
-                                    },
-                                )
+                                .justify_center()
+                                .child(
+                                    Icon::new(mod_list::role_icon(item.role.as_deref()))
+                                        .small()
+                                        .text_color(tile_fg),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
                                 .child(
                                     div()
-                                        .font_family(mono_family.clone())
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(version_line),
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(item.name.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .when_some(
+                                            item.author.as_deref().filter(|a| !a.trim().is_empty()),
+                                            |this, author| {
+                                                this.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .child(author.to_string()),
+                                                )
+                                            },
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(mono_family.clone())
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .child(version_line),
+                                        ),
                                 ),
                         ),
                 )
@@ -231,12 +271,13 @@ pub fn render_inspector(
                 }),
         );
 
-    let actions_section = v_flex()
-        .px_4()
-        .py_3()
-        .gap_2p5()
-        .border_b_1()
-        .border_color(border_color)
+    let status_card = v_flex()
+        .p_4()
+        .gap_3()
+        .rounded(theme::RADIUS_CARD)
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.card_border)
         .child(
             h_flex()
                 .justify_between()
@@ -244,7 +285,7 @@ pub fn render_inspector(
                 .gap_3()
                 .child(if is_installed {
                     h_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .items_center()
                         .child(
                             Switch::new(SharedString::from(format!("insp-sw-{}", item.id)))
@@ -299,14 +340,13 @@ pub fn render_inspector(
             )
         });
 
-    let has_deps = !item.requires.is_empty();
-    let about_section = v_flex()
-        .px_4()
-        .py_3()
-        .gap_2()
-        .when(has_deps || is_installed, |this| {
-            this.border_b_1().border_color(border_color)
-        })
+    let about_card = v_flex()
+        .p_4()
+        .gap_2p5()
+        .rounded(theme::RADIUS_CARD)
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.card_border)
         .child(
             div()
                 .text_xs()
@@ -328,43 +368,87 @@ pub fn render_inspector(
             )))
         });
 
-    let deps_section = (!item.requires.is_empty()).then(|| {
+    let deps_card = (!item.requires.is_empty()).then(|| {
+        let dep_count = item.requires.len();
         v_flex()
-            .px_4()
-            .py_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(border_color)
+            .rounded(theme::RADIUS_CARD)
+            .bg(palette.surface_card)
+            .border_1()
+            .border_color(palette.card_border)
+            .overflow_hidden()
             .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted_fg)
-                    .child("Dependencies"),
+                h_flex()
+                    .px_4()
+                    .py_2p5()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(palette.divider)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted_fg)
+                            .child("Dependencies"),
+                    )
+                    .child(mod_list::mono_pill(
+                        dep_count.to_string(),
+                        palette.badge_neutral_bg,
+                        palette.badge_neutral_fg,
+                        cx,
+                    )),
             )
-            .child(v_flex().gap_1().children(item.requires.iter().map(|dep_id| {
+            .children(item.requires.iter().enumerate().map(|(ix, dep_id)| {
                 let resolved = dep_lookup.get(dep_id);
-                let (dep_name, dep_status, dot_color, clickable) = match resolved {
-                    Some(m) if m.enabled => (m.name.clone(), "Enabled", success, true),
-                    Some(m) if m.installed.is_some() => (m.name.clone(), "Disabled", warning, true),
-                    Some(m) => (m.name.clone(), "Not installed", muted_fg, true),
-                    None => (dep_id.clone(), "Not in catalog", muted_fg, false),
-                };
+                let (dep_name, dep_status, status_bg, status_fg, dep_icon, clickable) =
+                    match resolved {
+                        Some(m) if m.enabled => (
+                            m.name.clone(),
+                            "Enabled",
+                            palette.badge_success_bg,
+                            palette.badge_success_fg,
+                            mod_list::role_icon(m.role.as_deref()),
+                            true,
+                        ),
+                        Some(m) if m.installed.is_some() => (
+                            m.name.clone(),
+                            "Disabled",
+                            palette.badge_warning_bg,
+                            palette.badge_warning_fg,
+                            mod_list::role_icon(m.role.as_deref()),
+                            true,
+                        ),
+                        Some(m) => (
+                            m.name.clone(),
+                            "Not installed",
+                            palette.badge_neutral_bg,
+                            palette.badge_neutral_fg,
+                            mod_list::role_icon(m.role.as_deref()),
+                            true,
+                        ),
+                        None => (
+                            dep_id.clone(),
+                            "Not in catalog",
+                            palette.badge_neutral_bg,
+                            palette.badge_neutral_fg,
+                            IconName::Puzzle,
+                            false,
+                        ),
+                    };
                 let dep_view = view.clone();
                 let target_id = dep_id.clone();
 
                 let mut row = h_flex()
                     .id(SharedString::from(format!("insp-dep-{}-{}", item.id, dep_id)))
                     .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .gap_2()
+                    .px_4()
+                    .py_2p5()
+                    .gap_2p5()
                     .items_center()
                     .justify_between()
-                    .rounded(radius)
-                    .bg(palette.surface_subtle)
-                    .border_1()
-                    .border_color(border_color);
+                    .when(ix > 0, |this| {
+                        this.border_t_1().border_color(palette.divider)
+                    });
 
                 if clickable {
                     row = row
@@ -382,9 +466,19 @@ pub fn render_inspector(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
+                        .gap_2p5()
                         .items_center()
-                        .child(div().size_2().rounded_full().flex_shrink_0().bg(dot_color))
+                        .child(
+                            h_flex()
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .flex_shrink_0()
+                                .rounded(cx.theme().radius)
+                                .bg(palette.surface_subtle)
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(dep_icon).xsmall().text_color(muted_fg)),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -398,10 +492,10 @@ pub fn render_inspector(
                 )
                 .child(
                     h_flex()
-                        .gap_1()
+                        .gap_1p5()
                         .items_center()
                         .flex_shrink_0()
-                        .child(div().text_xs().text_color(muted_fg).child(dep_status))
+                        .child(mod_list::pill(dep_status, status_bg, status_fg, cx))
                         .when(clickable, |this| {
                             this.child(
                                 Icon::new(IconName::ChevronRight)
@@ -410,23 +504,26 @@ pub fn render_inspector(
                             )
                         }),
                 )
-            })))
+            }))
     });
 
-    let files_section = is_installed.then(|| {
+    let files_card = is_installed.then(|| {
         v_flex()
-            .px_4()
-            .py_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(border_color)
+            .rounded(theme::RADIUS_CARD)
+            .bg(palette.surface_card)
+            .border_1()
+            .border_color(palette.card_border)
+            .overflow_hidden()
             .child(
                 h_flex()
                     .id(SharedString::from(format!("insp-files-toggle-{}", item.id)))
                     .w_full()
+                    .px_4()
+                    .py_2p5()
                     .justify_between()
                     .items_center()
                     .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg))
                     .on_click(move |_, _, cx| {
                         files_toggle_view.update(cx, |this, cx| {
                             this.toggle_inspector_files(cx);
@@ -464,20 +561,22 @@ pub fn render_inspector(
                 if files.is_empty() {
                     this.child(
                         div()
+                            .px_4()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(palette.divider)
                             .text_xs()
                             .text_color(muted_fg)
                             .child("No deployed file entries recorded."),
                     )
                 } else {
-                    this.child(v_flex().gap_1p5().children(files.iter().map(|file| {
+                    this.children(files.iter().map(|file| {
                         v_flex()
                             .gap_1()
-                            .px_2()
-                            .py_1p5()
-                            .rounded(radius)
-                            .bg(palette.surface_subtle)
-                            .border_1()
-                            .border_color(border_color)
+                            .px_4()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(palette.divider)
                             .child(
                                 h_flex()
                                     .justify_between()
@@ -536,12 +635,12 @@ pub fn render_inspector(
                                     )
                                 },
                             )
-                    })))
+                    }))
                 }
             })
     });
 
-    let maintenance_section = is_installed.then(|| {
+    let maintenance_card = is_installed.then(|| {
         let verify_view = view.clone();
         let repair_view = view.clone();
         let uninstall_view = view;
@@ -553,9 +652,12 @@ pub fn render_inspector(
         let uninstall_mid = item.id.clone();
 
         v_flex()
-            .px_4()
-            .py_3()
+            .p_4()
             .gap_2p5()
+            .rounded(theme::RADIUS_CARD)
+            .bg(palette.surface_card)
+            .border_1()
+            .border_color(palette.card_border)
             .child(
                 div()
                     .text_xs()
@@ -567,22 +669,25 @@ pub fn render_inspector(
                 let all_ok = res.ok && !res.missing_payload;
                 let has_severe =
                     res.missing_payload || !res.missing.is_empty() || !res.corrupted.is_empty();
-                let (box_bg, box_fg, icon) = if all_ok {
+                let (box_bg, box_border, box_fg, icon) = if all_ok {
                     (
                         palette.badge_success_bg,
+                        palette.divider,
                         palette.badge_success_fg,
                         IconName::CircleCheck,
                     )
                 } else if has_severe {
                     (
-                        palette.badge_danger_bg,
-                        palette.badge_danger_fg,
+                        palette.banner_danger_bg,
+                        palette.banner_danger_border,
+                        palette.banner_danger_fg,
                         IconName::CircleAlert,
                     )
                 } else {
                     (
-                        palette.badge_warning_bg,
-                        palette.badge_warning_fg,
+                        palette.banner_warning_bg,
+                        palette.banner_warning_border,
+                        palette.banner_warning_fg,
                         IconName::TriangleAlert,
                     )
                 };
@@ -590,11 +695,11 @@ pub fn render_inspector(
                 this.child(
                     v_flex()
                         .gap_1p5()
-                        .p_2p5()
-                        .rounded(radius)
+                        .p_3()
+                        .rounded(theme::RADIUS_BANNER)
                         .bg(box_bg)
                         .border_1()
-                        .border_color(border_color)
+                        .border_color(box_border)
                         .child(
                             h_flex()
                                 .gap_1p5()
@@ -711,7 +816,7 @@ pub fn render_inspector(
             .h_full()
             .min_h_0()
             .border_l_1()
-            .border_color(border_color)
+            .border_color(palette.divider)
             .bg(palette.sheet_bg)
             .child(header)
             .child(
@@ -719,12 +824,15 @@ pub fn render_inspector(
                     .id("inspector-scroll")
                     .flex_1()
                     .min_h_0()
+                    .px_4()
+                    .pb_5()
+                    .gap_3()
                     .overflow_y_scrollbar()
-                    .child(actions_section)
-                    .child(about_section)
-                    .when_some(deps_section, |this, el| this.child(el))
-                    .when_some(files_section, |this, el| this.child(el))
-                    .when_some(maintenance_section, |this, el| this.child(el)),
+                    .child(status_card)
+                    .child(about_card)
+                    .when_some(deps_card, |this, el| this.child(el))
+                    .when_some(files_card, |this, el| this.child(el))
+                    .when_some(maintenance_card, |this, el| this.child(el)),
             ),
     )
 }

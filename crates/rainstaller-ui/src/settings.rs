@@ -1,16 +1,17 @@
 use std::path::Path;
 
 use gpui_kit::{
-    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
         kbd::Kbd,
         scroll::ScrollableElement as _,
+        tab::{Tab, TabBar},
         v_flex,
     },
     div, prelude::FluentBuilder as _, px,
@@ -37,6 +38,30 @@ fn format_fetched_at(raw: Option<&str>) -> String {
     raw.to_string()
 }
 
+fn section_heading(title: &'static str, fg: Hsla) -> impl IntoElement {
+    div()
+        .px_1()
+        .mb_2()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(title)
+}
+
+fn icon_tile(icon: IconName, icon_color: Hsla, bg: Hsla, border: Hsla) -> impl IntoElement {
+    h_flex()
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex_shrink_0()
+        .rounded(theme::RADIUS_PILL)
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon).small().text_color(icon_color))
+}
+
 pub fn render_settings(
     view: Entity<RainstallerWindow>,
     app: &AppModel,
@@ -46,11 +71,8 @@ pub fn render_settings(
     let palette = theme::shell_palette(cx);
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
-    let success = cx.theme().success;
-    let warning = cx.theme().warning;
-    let danger = cx.theme().danger;
-    let border_color = cx.theme().border;
-    let radius_lg = cx.theme().radius_lg;
+    let success = palette.badge_success_fg;
+    let warning = palette.badge_warning_fg;
     let mono_family = cx.theme().mono_font_family.clone();
 
     let current_pref = app.theme_pref;
@@ -88,327 +110,439 @@ pub fn render_settings(
         ),
     };
 
+    let theme_index = match current_pref {
+        ThemePreference::System => 0,
+        ThemePreference::Light => 1,
+        ThemePreference::Dark => 2,
+    };
+    let backdrop_index = match requested {
+        BackdropMode::Mica => 0,
+        BackdropMode::MicaAlt => 1,
+        BackdropMode::Solid => 2,
+    };
+
+    let theme_view = view.clone();
+    let backdrop_view = view.clone();
     let save_view = view.clone();
     let reset_url_view = view.clone();
     let refresh_view = view.clone();
 
     let appearance_card = v_flex()
-        .gap_3()
-        .p_4()
-        .rounded(radius_lg)
+        .rounded(theme::RADIUS_CARD)
         .bg(palette.surface_card)
         .border_1()
-        .border_color(border_color)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .child("Appearance"),
-        )
+        .border_color(palette.card_border)
+        .overflow_hidden()
         .child(
             h_flex()
-                .justify_between()
-                .items_center()
-                .gap_4()
-                .child(div().text_sm().text_color(muted_fg).child("Theme"))
-                .child(h_flex().gap_1().children(
-                    [
-                        ThemePreference::System,
-                        ThemePreference::Light,
-                        ThemePreference::Dark,
-                    ]
-                    .into_iter()
-                    .map(|pref| {
-                        let active = pref == current_pref;
-                        let btn_view = view.clone();
-                        let btn = Button::new(SharedString::from(format!(
-                            "settings-theme-{}",
-                            pref.label()
-                        )))
-                        .small()
-                        .label(pref.label())
-                        .when(active, |b| b.icon(IconName::Check))
-                        .on_click(move |_, window, cx| {
-                            btn_view.update(cx, |this, cx| {
-                                this.set_theme_preference(pref, window, cx);
-                            });
-                        });
-                        if active { btn.primary() } else { btn.outline() }
-                    }),
-                )),
-        )
-        .child(
-            h_flex()
+                .px_4()
+                .py_3p5()
                 .justify_between()
                 .items_center()
                 .gap_4()
                 .child(
-                    v_flex()
-                        .gap_0p5()
-                        .child(div().text_sm().text_color(muted_fg).child("Window backdrop"))
-                        .when(effective != requested, |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(warning)
-                                    .child(format!("{} (fallback)", effective.label())),
-                            )
-                        }),
-                )
-                .child(h_flex().gap_1().children(
-                    [
-                        BackdropMode::Mica,
-                        BackdropMode::MicaAlt,
-                        BackdropMode::Solid,
-                    ]
-                    .into_iter()
-                    .map(|mode| {
-                        let active = mode == requested;
-                        let btn_view = view.clone();
-                        let btn = Button::new(SharedString::from(format!(
-                            "settings-backdrop-{}",
-                            mode.label()
-                        )))
-                        .small()
-                        .label(mode.label())
-                        .when(active, |b| b.icon(IconName::Check))
-                        .on_click(move |_, window, cx| {
-                            btn_view.update(cx, |this, cx| {
-                                this.set_backdrop_mode(mode, window, cx);
-                            });
-                        });
-                        if active { btn.primary() } else { btn.outline() }
-                    }),
-                )),
-        );
-
-    let folders_card = v_flex()
-        .gap_3()
-        .p_4()
-        .rounded(radius_lg)
-        .bg(palette.surface_card)
-        .border_1()
-        .border_color(border_color)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .child("Game Folders"),
-        )
-        .when(games.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("Load a catalog to configure game folders."),
-            )
-        })
-        .when(!games.is_empty(), |this| {
-            this.child(v_flex().gap_2p5().children(games.iter().enumerate().map(
-                |(ix, game)| {
-                    let folder = app.folder_info(&game.id);
-                    let active_path = folder.active_path().map(Path::to_path_buf);
-                    let is_override = folder.is_override();
-                    let is_verified = active_path.is_some() && folder.is_verified();
-
-                    let (dot_color, status_label, status_bg, status_fg) = if active_path.is_none() {
-                        (
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .items_center()
+                        .child(icon_tile(
+                            IconName::SunMoon,
                             muted_fg,
-                            "Not found",
-                            palette.badge_neutral_bg,
-                            palette.badge_neutral_fg,
-                        )
-                    } else if is_verified {
-                        (
-                            success,
-                            "Verified",
-                            palette.badge_success_bg,
-                            palette.badge_success_fg,
-                        )
-                    } else {
-                        (
-                            warning,
-                            "Unverified",
-                            palette.badge_warning_bg,
-                            palette.badge_warning_fg,
-                        )
-                    };
-
-                    let path_text = active_path
-                        .as_deref()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "Not detected".to_string());
-
-                    let browse_view = view.clone();
-                    let browse_gid = game.id.clone();
-                    let open_view = view.clone();
-                    let open_path = active_path.clone();
-                    let reset_view = view.clone();
-                    let reset_gid = game.id.clone();
-
-                    v_flex()
-                        .gap_1p5()
-                        .when(ix > 0, |this| {
-                            this.pt_2p5().border_t_1().border_color(border_color)
-                        })
+                            palette.surface_subtle,
+                            palette.divider,
+                        ))
                         .child(
-                            h_flex()
-                                .justify_between()
-                                .items_center()
-                                .gap_3()
+                            v_flex()
+                                .min_w_0()
+                                .gap_0p5()
                                 .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .size_2()
-                                                .rounded_full()
-                                                .flex_shrink_0()
-                                                .bg(dot_color),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_sm()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(fg)
-                                                .child(game.name.clone()),
-                                        )
-                                        .child(mod_list::pill(
-                                            status_label,
-                                            status_bg,
-                                            status_fg,
-                                            cx,
-                                        ))
-                                        .when(is_override, |this| {
-                                            this.child(mod_list::pill(
-                                                "Override",
-                                                palette.badge_neutral_bg,
-                                                palette.badge_neutral_fg,
-                                                cx,
-                                            ))
-                                        }),
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child("Theme"),
                                 )
                                 .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .flex_shrink_0()
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "settings-browse-{}",
-                                                game.id
-                                            )))
-                                            .outline()
-                                            .xsmall()
-                                            .icon(IconName::FolderOpen)
-                                            .label("Browse…")
-                                            .on_click(move |_, window, cx| {
-                                                let gid = browse_gid.clone();
-                                                browse_view.update(cx, |this, cx| {
-                                                    this.pick_game_folder(gid, window, cx);
-                                                });
-                                            }),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "settings-open-{}",
-                                                game.id
-                                            )))
-                                            .outline()
-                                            .xsmall()
-                                            .icon(IconName::ExternalLink)
-                                            .label("Open")
-                                            .disabled(open_path.is_none())
-                                            .on_click(move |_, _, cx| {
-                                                if let Some(path) = open_path.clone() {
-                                                    open_view.update(cx, |this, cx| {
-                                                        this.open_folder(path, cx);
-                                                    });
-                                                }
-                                            }),
-                                        )
-                                        .when(is_override, |this| {
-                                            this.child(
-                                                Button::new(SharedString::from(format!(
-                                                    "settings-reset-folder-{}",
-                                                    game.id
-                                                )))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::RotateCcw)
-                                                .label("Reset")
-                                                .on_click(move |_, _, cx| {
-                                                    let gid = reset_gid.clone();
-                                                    reset_view.update(cx, |this, cx| {
-                                                        this.reset_game_folder(gid, cx);
-                                                    });
-                                                }),
-                                            )
-                                        }),
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child("Match Windows or choose a fixed mode"),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .pl_4()
-                                .font_family(mono_family.clone())
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(path_text),
-                        )
-                },
-            )))
-        });
-
-    let catalog_card = v_flex()
-        .gap_3()
-        .p_4()
-        .rounded(radius_lg)
-        .bg(palette.surface_card)
-        .border_1()
-        .border_color(border_color)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .child("Catalog Source"),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(Input::new(catalog_url_input).small()))
+                        ),
+                )
                 .child(
-                    Button::new("save-catalog-url")
-                        .primary()
+                    TabBar::new("settings-theme")
+                        .segmented()
                         .small()
-                        .label("Save & refresh")
-                        .on_click(move |_, _, cx| {
-                            save_view.update(cx, |this, cx| {
-                                let url = this.catalog_url_input.read(cx).value().to_string();
-                                this.save_catalog_url(url, cx);
+                        .selected_index(theme_index)
+                        .child(Tab::new().label("System"))
+                        .child(Tab::new().label("Light"))
+                        .child(Tab::new().label("Dark"))
+                        .on_click(move |ix, window, cx| {
+                            let pref = match *ix {
+                                1 => ThemePreference::Light,
+                                2 => ThemePreference::Dark,
+                                _ => ThemePreference::System,
+                            };
+                            theme_view.update(cx, |this, cx| {
+                                this.set_theme_preference(pref, window, cx);
                             });
                         }),
                 ),
         )
         .child(
             h_flex()
+                .px_4()
+                .py_3p5()
+                .border_t_1()
+                .border_color(palette.divider)
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .items_center()
+                        .child(icon_tile(
+                            IconName::Layers,
+                            muted_fg,
+                            palette.surface_subtle,
+                            palette.divider,
+                        ))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child("Window backdrop"),
+                                )
+                                .child(
+                                    div().text_xs().text_color(muted_fg).child(
+                                        "Windows 11 translucent surface material",
+                                    ),
+                                )
+                                .when(effective != requested, |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(warning)
+                                            .child(format!("Using {} (fallback)", effective.label())),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    TabBar::new("settings-backdrop")
+                        .segmented()
+                        .small()
+                        .selected_index(backdrop_index)
+                        .child(Tab::new().label("Mica"))
+                        .child(Tab::new().label("Mica Alt"))
+                        .child(Tab::new().label("Solid"))
+                        .on_click(move |ix, window, cx| {
+                            let mode = match *ix {
+                                1 => BackdropMode::MicaAlt,
+                                2 => BackdropMode::Solid,
+                                _ => BackdropMode::Mica,
+                            };
+                            backdrop_view.update(cx, |this, cx| {
+                                this.set_backdrop_mode(mode, window, cx);
+                            });
+                        }),
+                ),
+        );
+
+    let folders_card = v_flex()
+        .rounded(theme::RADIUS_CARD)
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.card_border)
+        .overflow_hidden()
+        .when(games.is_empty(), |this| {
+            this.child(
+                h_flex()
+                    .px_4()
+                    .py_4()
+                    .gap_3()
+                    .items_center()
+                    .child(icon_tile(
+                        IconName::FolderOpen,
+                        muted_fg,
+                        palette.surface_subtle,
+                        palette.divider,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Load a catalog to configure game folders."),
+                    ),
+            )
+        })
+        .when(!games.is_empty(), |this| {
+            this.children(games.iter().enumerate().map(|(ix, game)| {
+                let folder = app.folder_info(&game.id);
+                let active_path = folder.active_path().map(Path::to_path_buf);
+                let is_override = folder.is_override();
+                let is_verified = active_path.is_some() && folder.is_verified();
+
+                let (tile_icon, tile_color, tile_bg, status_label, status_bg, status_fg) =
+                    if active_path.is_none() {
+                        (
+                            IconName::FolderOpen,
+                            muted_fg,
+                            palette.surface_subtle,
+                            "Not found",
+                            palette.badge_neutral_bg,
+                            palette.badge_neutral_fg,
+                        )
+                    } else if is_verified {
+                        (
+                            IconName::FolderCheck,
+                            success,
+                            palette.badge_success_bg,
+                            "Verified",
+                            palette.badge_success_bg,
+                            palette.badge_success_fg,
+                        )
+                    } else {
+                        (
+                            IconName::FolderOpen,
+                            warning,
+                            palette.banner_warning_bg,
+                            "Unverified",
+                            palette.badge_warning_bg,
+                            palette.badge_warning_fg,
+                        )
+                    };
+
+                let path_text = active_path
+                    .as_deref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Not detected".to_string());
+
+                let browse_view = view.clone();
+                let browse_gid = game.id.clone();
+                let open_view = view.clone();
+                let open_path = active_path.clone();
+                let reset_view = view.clone();
+                let reset_gid = game.id.clone();
+
+                h_flex()
+                    .px_4()
+                    .py_3p5()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .when(ix > 0, |this| {
+                        this.border_t_1().border_color(palette.divider)
+                    })
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .items_center()
+                            .child(icon_tile(tile_icon, tile_color, tile_bg, palette.divider))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(fg)
+                                                    .child(game.name.clone()),
+                                            )
+                                            .child(mod_list::pill(
+                                                status_label,
+                                                status_bg,
+                                                status_fg,
+                                                cx,
+                                            ))
+                                            .when(is_override, |this| {
+                                                this.child(mod_list::pill(
+                                                    "Override",
+                                                    palette.badge_neutral_bg,
+                                                    palette.badge_neutral_fg,
+                                                    cx,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono_family.clone())
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child(path_text),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "settings-browse-{}",
+                                    game.id
+                                )))
+                                .outline()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .label("Browse…")
+                                .on_click(move |_, window, cx| {
+                                    let gid = browse_gid.clone();
+                                    browse_view.update(cx, |this, cx| {
+                                        this.pick_game_folder(gid, window, cx);
+                                    });
+                                }),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "settings-open-{}",
+                                    game.id
+                                )))
+                                .outline()
+                                .small()
+                                .icon(IconName::ExternalLink)
+                                .label("Open")
+                                .disabled(open_path.is_none())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(path) = open_path.clone() {
+                                        open_view.update(cx, |this, cx| {
+                                            this.open_folder(path, cx);
+                                        });
+                                    }
+                                }),
+                            )
+                            .when(is_override, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "settings-reset-folder-{}",
+                                        game.id
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::RotateCcw)
+                                    .label("Reset")
+                                    .on_click(move |_, _, cx| {
+                                        let gid = reset_gid.clone();
+                                        reset_view.update(cx, |this, cx| {
+                                            this.reset_game_folder(gid, cx);
+                                        });
+                                    }),
+                                )
+                            }),
+                    )
+            }))
+        });
+
+    let catalog_card = v_flex()
+        .rounded(theme::RADIUS_CARD)
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.card_border)
+        .overflow_hidden()
+        .child(
+            v_flex()
+                .px_4()
+                .py_3p5()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(icon_tile(
+                            IconName::Globe,
+                            muted_fg,
+                            palette.surface_subtle,
+                            palette.divider,
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child("Catalog URL"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child("Remote HTTPS mod catalog endpoint"),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(catalog_url_input).small()),
+                        )
+                        .child(
+                            Button::new("save-catalog-url")
+                                .outline()
+                                .small()
+                                .label("Save & refresh")
+                                .loading(app.catalog_loading)
+                                .disabled(app.catalog_loading)
+                                .on_click(move |_, _, cx| {
+                                    save_view.update(cx, |this, cx| {
+                                        let url =
+                                            this.catalog_url_input.read(cx).value().to_string();
+                                        this.save_catalog_url(url, cx);
+                                    });
+                                }),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(palette.divider)
                 .justify_between()
                 .items_center()
                 .gap_3()
                 .flex_wrap()
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .items_center()
                         .flex_wrap()
+                        .child(icon_tile(
+                            IconName::Info,
+                            muted_fg,
+                            palette.surface_subtle,
+                            palette.divider,
+                        ))
                         .child(mod_list::pill(source_label, source_bg, source_fg, cx))
                         .child(
                             div()
@@ -421,7 +555,7 @@ pub fn render_settings(
                             div()
                                 .text_xs()
                                 .text_color(muted_fg)
-                                .child(format!("Fetched: {fetched_label}")),
+                                .child(format!("Fetched {fetched_label}")),
                         ),
                 )
                 .child(
@@ -431,7 +565,7 @@ pub fn render_settings(
                         .child(
                             Button::new("reset-catalog-url")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::RotateCcw)
                                 .label("Reset default")
                                 .on_click(move |_, window, cx| {
@@ -446,7 +580,7 @@ pub fn render_settings(
                         .child(
                             Button::new("settings-refresh-catalog")
                                 .outline()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::RefreshCw)
                                 .label("Refresh")
                                 .loading(app.catalog_loading)
@@ -460,68 +594,119 @@ pub fn render_settings(
         )
         .when_some(app.catalog_error.as_deref(), |this, err| {
             this.child(
-                div()
-                    .text_xs()
-                    .text_color(danger)
-                    .child(format!("Catalog error: {err}")),
+                h_flex()
+                    .px_4()
+                    .py_2p5()
+                    .gap_2()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(palette.divider)
+                    .bg(palette.banner_danger_bg)
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .text_color(palette.banner_danger_fg),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.banner_danger_fg)
+                            .child(format!("Catalog error: {err}")),
+                    ),
             )
         })
         .when_some(app.offline_error.as_deref(), |this, err| {
             this.child(
-                div()
-                    .text_xs()
-                    .text_color(warning)
-                    .child(format!("Offline fallback: {err}")),
+                h_flex()
+                    .px_4()
+                    .py_2p5()
+                    .gap_2()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(palette.divider)
+                    .bg(palette.banner_warning_bg)
+                    .child(
+                        Icon::new(IconName::WifiOff)
+                            .xsmall()
+                            .text_color(palette.banner_warning_fg),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.banner_warning_fg)
+                            .child(format!("Offline fallback: {err}")),
+                    ),
             )
         });
 
     let about_card = v_flex()
-        .gap_3()
-        .p_4()
-        .rounded(radius_lg)
+        .rounded(theme::RADIUS_CARD)
         .bg(palette.surface_card)
         .border_1()
-        .border_color(border_color)
+        .border_color(palette.card_border)
+        .overflow_hidden()
         .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .child("About"),
-        )
-        .child(
-            v_flex()
-                .gap_1()
+            h_flex()
+                .px_4()
+                .py_3p5()
+                .gap_3()
+                .items_center()
+                .child(icon_tile(
+                    IconName::Package,
+                    cx.theme().primary,
+                    palette.accent_soft_bg,
+                    palette.active_nav_border,
+                ))
                 .child(
-                    div()
-                        .font_family(mono_family)
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(format!("Rainstaller v{APP_VERSION}")),
-                )
-                .child(
-                    div().text_xs().text_color(muted_fg).child(
-                        "Managed Toggle engine — disabled mods and original backups live inside <game>/.rainstaller/.",
-                    ),
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .font_family(mono_family)
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(format!("Rainstaller v{APP_VERSION}")),
+                        )
+                        .child(div().text_xs().text_color(muted_fg).child(
+                            "Zero-vault Managed Toggle engine — disabled mods and original backups live in <game>/.rainstaller/.",
+                        )),
                 ),
         )
         .child(
             v_flex()
-                .gap_1p5()
-                .pt_2()
+                .px_4()
+                .py_3p5()
+                .gap_3()
                 .border_t_1()
-                .border_color(border_color)
+                .border_color(palette.divider)
                 .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted_fg)
-                        .child("Keyboard Shortcuts"),
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(icon_tile(
+                            IconName::Keyboard,
+                            muted_fg,
+                            palette.surface_subtle,
+                            palette.divider,
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child("Keyboard shortcuts"),
+                        ),
                 )
                 .child(
                     v_flex()
-                        .gap_1p5()
+                        .gap_2()
+                        .pl_10()
                         .child(shortcut_row("Refresh catalog", &["Ctrl+R"], muted_fg, fg))
                         .child(shortcut_row("Open settings", &["Ctrl+,"], muted_fg, fg))
                         .child(shortcut_row("Search mods", &["/", "Ctrl+F"], muted_fg, fg))
@@ -545,11 +730,11 @@ pub fn render_settings(
         .child(
             v_flex()
                 .w_full()
-                .max_w(px(760.0))
+                .max_w(px(780.0))
                 .mx_auto()
-                .px_6()
-                .py_5()
-                .gap_5()
+                .px_7()
+                .py_6()
+                .gap_6()
                 .child(
                     v_flex()
                         .gap_1()
@@ -567,18 +752,22 @@ pub fn render_settings(
                                 .child("Configure appearance, game folders, and catalog source."),
                         ),
                 )
-                .child(appearance_card)
-                .child(folders_card)
-                .child(catalog_card)
-                .child(about_card),
+                .child(v_flex().child(section_heading("Appearance", fg)).child(appearance_card))
+                .child(v_flex().child(section_heading("Game Folders", fg)).child(folders_card))
+                .child(
+                    v_flex()
+                        .child(section_heading("Catalog Source", fg))
+                        .child(catalog_card),
+                )
+                .child(v_flex().child(section_heading("About", fg)).child(about_card)),
         )
 }
 
 fn shortcut_row(
     desc: &'static str,
     keys: &[&'static str],
-    muted_fg: gpui_kit::Hsla,
-    fg: gpui_kit::Hsla,
+    muted_fg: Hsla,
+    fg: Hsla,
 ) -> impl IntoElement {
     h_flex()
         .justify_between()

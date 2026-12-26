@@ -6,7 +6,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        tooltip::Tooltip,
+        v_flex,
     },
     div, prelude::FluentBuilder as _,
 };
@@ -24,14 +26,12 @@ pub fn render_game_header(
     cx: &App,
 ) -> impl IntoElement {
     let palette = theme::shell_palette(cx);
-    let border_color = cx.theme().border;
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
-    let success = cx.theme().success;
-    let warning = cx.theme().warning;
+    let success = palette.badge_success_fg;
+    let warning = palette.badge_warning_fg;
     let mono_family = cx.theme().mono_font_family.clone();
-    let radius = cx.theme().radius;
-    let hover_bg = palette.row_hover_bg;
+    let hover_bg = palette.tonal_hover_bg;
 
     let active_game = app.active_game();
     let game_id = active_game.map(|g| g.id.clone());
@@ -54,18 +54,17 @@ pub fn render_game_header(
     let update_all_game_id = game_id.clone();
 
     let header_row = h_flex()
-        .px_5()
-        .py_3()
+        .px_6()
+        .pt_5()
+        .pb_3()
         .justify_between()
         .items_center()
         .gap_4()
-        .border_b_1()
-        .border_color(border_color)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_1p5()
+                .gap_2()
                 .child(
                     h_flex()
                         .min_w_0()
@@ -75,7 +74,7 @@ pub fn render_game_header(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_lg()
+                                .text_xl()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child(title),
@@ -86,10 +85,10 @@ pub fn render_game_header(
                                     .flex_shrink_0()
                                     .px_2()
                                     .py_0p5()
-                                    .rounded(radius)
+                                    .rounded(theme::RADIUS_PILL)
                                     .bg(palette.surface_subtle)
                                     .border_1()
-                                    .border_color(border_color)
+                                    .border_color(palette.divider)
                                     .text_xs()
                                     .text_color(muted_fg)
                                     .child(format!("{}/{} enabled", counts.enabled, counts.all)),
@@ -107,25 +106,33 @@ pub fn render_game_header(
                         .as_deref()
                         .map(state::compact_path)
                         .unwrap_or_else(|| "Select game folder".to_string());
+                    let chip_tip = if has_path {
+                        "Open game folder"
+                    } else {
+                        "Select game folder"
+                    };
 
                     this.child(
                         h_flex()
                             .min_w_0()
-                            .gap_1()
+                            .gap_1p5()
                             .items_center()
                             .child(
                                 h_flex()
                                     .id(SharedString::from(format!("folder-chip-{gid}")))
                                     .min_w_0()
                                     .gap_1p5()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(radius)
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded(theme::RADIUS_PILL)
                                     .bg(palette.surface_subtle)
                                     .border_1()
-                                    .border_color(border_color)
+                                    .border_color(palette.card_border)
                                     .items_center()
                                     .cursor_pointer()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(chip_tip).build(window, cx)
+                                    })
                                     .hover(move |style| style.bg(hover_bg))
                                     .on_click(move |_, window, cx| {
                                         if let Some(path) = path_for_click.clone() {
@@ -221,18 +228,21 @@ pub fn render_game_header(
                 }),
         );
 
-    let status_strip = if let Some(err) = app.catalog_error.as_deref() {
+    let status_banner = if let Some(err) = app.catalog_error.as_deref() {
         let retry_view = view.clone();
         Some(
             h_flex()
-                .px_5()
+                .mx_6()
+                .mb_3()
+                .px_3p5()
                 .py_2()
-                .gap_2()
+                .gap_2p5()
                 .items_center()
                 .justify_between()
-                .bg(palette.badge_danger_bg)
-                .border_b_1()
-                .border_color(border_color)
+                .rounded(theme::RADIUS_BANNER)
+                .bg(palette.banner_danger_bg)
+                .border_1()
+                .border_color(palette.banner_danger_border)
                 .child(
                     h_flex()
                         .flex_1()
@@ -242,14 +252,14 @@ pub fn render_game_header(
                         .child(
                             Icon::new(IconName::TriangleAlert)
                                 .xsmall()
-                                .text_color(palette.badge_danger_fg),
+                                .text_color(palette.banner_danger_fg),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(palette.badge_danger_fg)
+                                .text_color(palette.banner_danger_fg)
                                 .child(format!("Catalog error: {err}")),
                         ),
                 )
@@ -276,14 +286,17 @@ pub fn render_game_header(
         let retry_view = view.clone();
         Some(
             h_flex()
-                .px_5()
+                .mx_6()
+                .mb_3()
+                .px_3p5()
                 .py_2()
-                .gap_2()
+                .gap_2p5()
                 .items_center()
                 .justify_between()
-                .bg(palette.badge_warning_bg)
-                .border_b_1()
-                .border_color(border_color)
+                .rounded(theme::RADIUS_BANNER)
+                .bg(palette.banner_warning_bg)
+                .border_1()
+                .border_color(palette.banner_warning_border)
                 .child(
                     h_flex()
                         .flex_1()
@@ -293,14 +306,14 @@ pub fn render_game_header(
                         .child(
                             Icon::new(IconName::WifiOff)
                                 .xsmall()
-                                .text_color(palette.badge_warning_fg),
+                                .text_color(palette.banner_warning_fg),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(palette.badge_warning_fg)
+                                .text_color(palette.banner_warning_fg)
                                 .child(notice),
                         ),
                 )
@@ -322,14 +335,17 @@ pub fn render_game_header(
         let pick_view = view;
         Some(
             h_flex()
-                .px_5()
+                .mx_6()
+                .mb_3()
+                .px_3p5()
                 .py_2()
-                .gap_2()
+                .gap_2p5()
                 .items_center()
                 .justify_between()
-                .bg(palette.badge_warning_bg)
-                .border_b_1()
-                .border_color(border_color)
+                .rounded(theme::RADIUS_BANNER)
+                .bg(palette.banner_warning_bg)
+                .border_1()
+                .border_color(palette.banner_warning_border)
                 .child(
                     h_flex()
                         .flex_1()
@@ -339,16 +355,16 @@ pub fn render_game_header(
                         .child(
                             Icon::new(IconName::TriangleAlert)
                                 .xsmall()
-                                .text_color(palette.badge_warning_fg),
+                                .text_color(palette.banner_warning_fg),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(palette.badge_warning_fg)
+                                .text_color(palette.banner_warning_fg)
                                 .child(
-                                    "Game folder not verified. Choose the game installation folder before installing mods.",
+                                    "Game folder not verified — choose your installation folder before installing mods.",
                                 ),
                         ),
                 )
@@ -373,5 +389,5 @@ pub fn render_game_header(
         .w_full()
         .flex_shrink_0()
         .child(header_row)
-        .when_some(status_strip, |this, strip| this.child(strip))
+        .when_some(status_banner, |this, banner| this.child(banner))
 }
