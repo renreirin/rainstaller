@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Global, Hsla, Pixels, Rgba, Window, WindowBackgroundAppearance,
-    base::{Easing, Spring, Transition},
+    App, Context, Div, Global, Hsla, IntoElement, Pixels, Refineable as _, Render, Rgba, Stateful,
+    StyleRefinement, Styled as _, Window, WindowBackgroundAppearance,
+    base::{Easing, Root, RootPlugin, Spring, Transition},
     component::{ActiveTheme as _, Theme, ThemeMode},
-    px, rems, rgba,
+    div, px, rems, rgba,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -140,30 +141,30 @@ impl ShellPalette {
                 chrome_bg: if is_mica {
                     Hsla::transparent_black()
                 } else {
-                    rgba(0x1818_1bff).into()
+                    rgba(0x2020_20ff).into()
                 },
                 sheet_bg: if is_mica {
-                    rgba(0x2020_2499).into()
+                    rgba(0xffff_ff09).into()
                 } else {
-                    rgba(0x2020_24ff).into()
+                    rgba(0x2727_2aff).into()
                 },
-                sheet_border: rgba(0xffff_ff18).into(),
+                sheet_border: rgba(0xffff_ff12).into(),
                 surface_card: if is_mica {
-                    rgba(0x2c2c_328c).into()
+                    rgba(0xffff_ff0f).into()
                 } else {
-                    rgba(0x2a2a_30ff).into()
+                    rgba(0x2e2e_32ff).into()
                 },
-                card_border: rgba(0xffff_ff16).into(),
+                card_border: rgba(0xffff_ff12).into(),
                 divider: rgba(0xffff_ff0d).into(),
-                surface_subtle: rgba(0xffff_ff0c).into(),
-                row_hover_bg: rgba(0xffff_ff0b).into(),
-                row_selected_bg: rgba(0xffff_ff13).into(),
-                row_selected_border: rgba(0xffff_ff22).into(),
-                active_nav_bg: rgba(0xffff_ff14).into(),
-                active_nav_border: rgba(0xffff_ff1e).into(),
+                surface_subtle: rgba(0xffff_ff0f).into(),
+                row_hover_bg: rgba(0xffff_ff0c).into(),
+                row_selected_bg: rgba(0xffff_ff14).into(),
+                row_selected_border: rgba(0xffff_ff1f).into(),
+                active_nav_bg: rgba(0xffff_ff0f).into(),
+                active_nav_border: rgba(0xffff_ff12).into(),
                 accent_soft_bg: Hsla { a: 0.14, ..accent },
-                tonal_bg: rgba(0xffff_ff10).into(),
-                tonal_hover_bg: rgba(0xffff_ff1a).into(),
+                tonal_bg: rgba(0xffff_ff0f).into(),
+                tonal_hover_bg: rgba(0xffff_ff16).into(),
                 badge_neutral_bg: rgba(0xffff_ff12).into(),
                 badge_neutral_fg: rgba(0xd0d4_dcff).into(),
                 badge_success_bg: rgba(0x6cc0_7020).into(),
@@ -185,30 +186,30 @@ impl ShellPalette {
                 chrome_bg: if is_mica {
                     Hsla::transparent_black()
                 } else {
-                    rgba(0xeced_f1ff).into()
+                    rgba(0xf3f3_f3ff).into()
                 },
                 sheet_bg: if is_mica {
-                    rgba(0xffff_ffb8).into()
+                    rgba(0xffff_ff80).into()
                 } else {
-                    rgba(0xf7f8_faff).into()
+                    rgba(0xf8f8_faff).into()
                 },
-                sheet_border: rgba(0x0000_0014).into(),
+                sheet_border: rgba(0x0000_0013).into(),
                 surface_card: if is_mica {
-                    rgba(0xffff_ffc8).into()
+                    rgba(0xffff_ffc7).into()
                 } else {
                     rgba(0xffff_ffff).into()
                 },
-                card_border: rgba(0x0000_0014).into(),
-                divider: rgba(0x0000_000c).into(),
+                card_border: rgba(0x0000_0013).into(),
+                divider: rgba(0x0000_000d).into(),
                 surface_subtle: rgba(0x0000_0008).into(),
-                row_hover_bg: rgba(0x0000_0007).into(),
-                row_selected_bg: rgba(0x0000_000d).into(),
-                row_selected_border: rgba(0x0000_001c).into(),
-                active_nav_bg: rgba(0x0000_000b).into(),
-                active_nav_border: rgba(0x0000_0014).into(),
+                row_hover_bg: rgba(0x0000_000a).into(),
+                row_selected_bg: rgba(0x0000_000f).into(),
+                row_selected_border: rgba(0x0000_0024).into(),
+                active_nav_bg: rgba(0x0000_000f).into(),
+                active_nav_border: rgba(0x0000_0013).into(),
                 accent_soft_bg: Hsla { a: 0.11, ..accent },
-                tonal_bg: rgba(0x0000_0008).into(),
-                tonal_hover_bg: rgba(0x0000_0011).into(),
+                tonal_bg: rgba(0xffff_ffb8).into(),
+                tonal_hover_bg: rgba(0xfafa_fa8c).into(),
                 badge_neutral_bg: rgba(0x0000_000d).into(),
                 badge_neutral_fg: rgba(0x3f44_4eff).into(),
                 badge_success_bg: rgba(0x1679_4c16).into(),
@@ -241,7 +242,7 @@ pub fn shell_palette(cx: &App) -> ShellPalette {
 
 fn fallback_accent(is_dark: bool) -> Hsla {
     if is_dark {
-        rgba(0x60cd_ffff).into()
+        rgba(0x4cc2_ffff).into()
     } else {
         rgba(0x0067_c0ff).into()
     }
@@ -253,6 +254,75 @@ pub fn parse_accent_argb(argb: u32) -> Hsla {
     let g = ((argb >> 8) & 0xff) as f32 / 255.0;
     let b = (argb & 0xff) as f32 / 255.0;
     Rgba { r, g, b, a: 1.0 }.into()
+}
+
+/// Adjust a raw `DwmGetColorizationColor` base color to approximate Win11
+/// `AccentLight2` (dark mode) or `AccentDark1` (light mode) when `UISettings` is unavailable.
+pub fn adjust_colorization_accent(argb: u32, is_dark: bool) -> Hsla {
+    let hsla = parse_accent_argb(argb);
+    if is_dark {
+        Hsla {
+            l: hsla.l.clamp(0.68, 0.78),
+            s: (hsla.s * 0.85).min(0.85),
+            ..hsla
+        }
+    } else {
+        Hsla {
+            l: hsla.l.clamp(0.32, 0.44),
+            ..hsla
+        }
+    }
+}
+
+/// Read Win11's resolved theme accent shade via `UISettings::GetColorValue`
+/// (`AccentLight2` for dark mode, `AccentDark1` for light mode), matching Argus.
+#[cfg(windows)]
+fn read_ui_accent(is_dark: bool) -> Option<Hsla> {
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+
+    let settings = UISettings::new().ok()?;
+    let color_type = if is_dark {
+        UIColorType::AccentLight2
+    } else {
+        UIColorType::AccentDark1
+    };
+    let c = settings.GetColorValue(color_type).ok()?;
+    Some(
+        Rgba {
+            r: f32::from(c.R) / 255.0,
+            g: f32::from(c.G) / 255.0,
+            b: f32::from(c.B) / 255.0,
+            a: 1.0,
+        }
+        .into(),
+    )
+}
+
+#[cfg(not(windows))]
+fn read_ui_accent(_is_dark: bool) -> Option<Hsla> {
+    None
+}
+
+/// Register a `RootPlugin` that clears `gpui-component`'s opaque Root background on frame 0
+/// so DWM Mica shows through without touching `theme.tokens.background` for Dialog/TabBar/Kbd.
+pub fn install_transparent_root(cx: &mut App) {
+    Root::register_plugin(cx, |_, _| TransparentRootSurface);
+}
+
+struct TransparentRootSurface;
+
+impl Render for TransparentRootSurface {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl RootPlugin for TransparentRootSurface {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface
+            .style()
+            .refine(&StyleRefinement::default().bg(Hsla::transparent_black()));
+    }
 }
 
 /// Extract the Win32 `HWND` value from a GPUI `Window`.
@@ -427,18 +497,7 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
             cyBottomHeight: 0,
         },
     };
-    let extend_res = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
-    #[cfg(debug_assertions)]
-    {
-        match &extend_res {
-            Ok(()) => eprintln!("[backdrop] DwmExtendFrameIntoClientArea({mode:?}): S_OK (0x00000000)"),
-            Err(err) => eprintln!(
-                "[backdrop] DwmExtendFrameIntoClientArea({mode:?}): 0x{:08X} ({err})",
-                err.code().0 as u32
-            ),
-        }
-    }
-    if extend_res.is_err() {
+    if unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.is_err() {
         return BackdropMode::Solid;
     }
 
@@ -455,20 +514,6 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         )
     };
-    #[cfg(debug_assertions)]
-    {
-        match &backdrop_res {
-            Ok(()) => eprintln!(
-                "[backdrop] DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE={}): S_OK (0x00000000)",
-                backdrop_type.0
-            ),
-            Err(err) => eprintln!(
-                "[backdrop] DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE={}): 0x{:08X} ({err})",
-                backdrop_type.0,
-                err.code().0 as u32
-            ),
-        }
-    }
     if backdrop_res.is_err() {
         return BackdropMode::Solid;
     }
@@ -572,8 +617,8 @@ pub fn apply_fluent_theme(
 
     Theme::change(target_mode, None, cx);
 
-    let accent = accent_argb
-        .map(parse_accent_argb)
+    let accent = read_ui_accent(is_dark)
+        .or_else(|| accent_argb.map(|argb| adjust_colorization_accent(argb, is_dark)))
         .unwrap_or_else(|| fallback_accent(is_dark));
     let accent_hover = Hsla {
         l: (accent.l + if is_dark { 0.05 } else { -0.04 }).clamp(0.0, 1.0),
@@ -589,6 +634,11 @@ pub fn apply_fluent_theme(
         rgba(0xffff_ffff).into()
     };
     let palette = ShellPalette::resolve(is_dark, backdrop, accent);
+    let window_bg: Hsla = if is_dark {
+        rgba(0x2020_20ff).into()
+    } else {
+        rgba(0xf3f3_f3ff).into()
+    };
 
     let tonal_active: Hsla = if is_dark {
         rgba(0xffff_ff22).into()
@@ -601,14 +651,14 @@ pub fn apply_fluent_theme(
         rgba(0xffff_ffff).into()
     };
     let fg: Hsla = if is_dark {
-        rgba(0xf7f8_faff).into()
+        rgba(0xf1f2_f6ff).into()
     } else {
-        rgba(0x1416_1bff).into()
+        rgba(0x1b1c_22ff).into()
     };
     let muted_fg: Hsla = if is_dark {
-        rgba(0xa6ad_baff).into()
+        rgba(0xa9ad_bbff).into()
     } else {
-        rgba(0x525a_69ff).into()
+        rgba(0x5b5f_6dff).into()
     };
     let danger_fg: Hsla = if is_dark {
         rgba(0x1e08_0aff).into()
@@ -656,9 +706,9 @@ pub fn apply_fluent_theme(
         };
         theme.colors.button_danger_foreground = danger_fg;
 
-        theme.colors.title_bar = palette.chrome_bg;
+        theme.colors.title_bar = Hsla::transparent_black();
         theme.colors.title_bar_border = Hsla::transparent_black();
-        theme.colors.background = palette.chrome_bg;
+        theme.colors.background = window_bg;
         theme.colors.sidebar = palette.chrome_bg;
         theme.colors.sidebar_border = Hsla::transparent_black();
         theme.colors.border = palette.card_border;
@@ -668,9 +718,9 @@ pub fn apply_fluent_theme(
             rgba(0x0000_0018).into()
         };
         theme.colors.popover = if is_dark {
-            rgba(0x2828_2eff).into()
+            rgba(0x2829_30ff).into()
         } else {
-            rgba(0xfbfa_fcff).into()
+            rgba(0xfafa_fcff).into()
         };
         theme.colors.muted = palette.surface_subtle;
         theme.colors.secondary = palette.tonal_bg;
@@ -679,16 +729,21 @@ pub fn apply_fluent_theme(
         theme.colors.secondary_foreground = fg;
 
         theme.colors.tab_bar = palette.surface_subtle;
-        theme.colors.tab_bar_segmented = palette.surface_subtle;
+        theme.colors.tab_bar_segmented = window_bg.blend(palette.tonal_bg);
         theme.colors.tab = Hsla::transparent_black();
         theme.colors.tab_active = tab_active_bg;
         theme.colors.tab_foreground = muted_fg;
         theme.colors.tab_active_foreground = fg;
 
         theme.colors.switch = if is_dark {
-            rgba(0xffff_ff28).into()
+            rgba(0x6f73_84ff).into()
         } else {
-            rgba(0x0000_0024).into()
+            rgba(0x8e92_a0ff).into()
+        };
+        theme.colors.switch_thumb = if is_dark {
+            rgba(0x2020_20ff).into()
+        } else {
+            rgba(0xffff_ffff).into()
         };
 
         theme.colors.list = Hsla::transparent_black();
@@ -701,8 +756,10 @@ pub fn apply_fluent_theme(
         theme.colors.danger_foreground = danger_fg;
         theme.colors.info = accent;
         configure_motion_tokens(theme);
+        theme.tokens = theme.colors.into();
     });
 
+    Theme::sync_base(cx);
     cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
     cx.set_global(palette);
     palette
@@ -752,8 +809,18 @@ mod tests {
     }
 
     #[test]
+    fn adjust_colorization_accent_brightens_dark_and_darkens_light() {
+        let dark = adjust_colorization_accent(0xFF5A_2D82, true);
+        assert!((0.68..=0.78).contains(&dark.l), "dark.l={}", dark.l);
+        assert!(dark.s <= 0.85, "dark.s={}", dark.s);
+
+        let light = adjust_colorization_accent(0xFFC8_A2E8, false);
+        assert!((0.32..=0.44).contains(&light.l), "light.l={}", light.l);
+    }
+
+    #[test]
     fn shell_palette_resolve_provides_two_tier_separation_and_card_tier() {
-        let accent: Hsla = rgba(0x60cd_ffff).into();
+        let accent: Hsla = rgba(0x4cc2_ffff).into();
         let dark_mica = ShellPalette::resolve(true, BackdropMode::Mica, accent);
         let dark_solid = ShellPalette::resolve(true, BackdropMode::Solid, accent);
         let light_mica = ShellPalette::resolve(false, BackdropMode::MicaAlt, accent);
@@ -764,6 +831,8 @@ mod tests {
         assert_ne!(dark_mica.sheet_bg, dark_mica.surface_card);
         assert!(dark_mica.chrome_bg.a < dark_mica.sheet_bg.a);
         assert!(dark_mica.sheet_bg.a < 1.0);
+        assert_eq!(dark_mica.active_nav_bg.s, 0.0);
+        assert!((dark_mica.active_nav_bg.a - 0.06).abs() < 0.01);
         assert_eq!(dark_solid.chrome_bg.a, 1.0);
         assert_eq!(dark_solid.sheet_bg.a, 1.0);
         assert_ne!(dark_solid.chrome_bg, dark_solid.sheet_bg);

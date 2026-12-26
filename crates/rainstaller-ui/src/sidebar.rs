@@ -163,7 +163,7 @@ pub fn render_sidebar(
                         .child(
                             Icon::new(IconName::Gamepad2)
                                 .small()
-                                .text_color(if is_active { primary } else { muted_fg }),
+                                .text_color(if is_active { fg } else { muted_fg }),
                         )
                         .when(!collapsed, |this| {
                             this.child(
@@ -419,7 +419,7 @@ pub fn render_sidebar(
                                 .child(
                                     Icon::new(IconName::Settings)
                                         .small()
-                                        .text_color(if settings_active { primary } else { muted_fg }),
+                                        .text_color(if settings_active { fg } else { muted_fg }),
                                 )
                                 .when(!collapsed, |this| {
                                     this.child(

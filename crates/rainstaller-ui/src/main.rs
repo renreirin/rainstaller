@@ -74,6 +74,7 @@ fn main() -> anyhow::Result<()> {
     let app = gpui_kit::application().with_assets(AppAssets);
     app.run(|cx| {
         gpui_kit::init(cx);
+        theme::install_transparent_root(cx);
         state::bind_app_keys(cx);
 
         let engine = match CoreEngine::new_default() {
