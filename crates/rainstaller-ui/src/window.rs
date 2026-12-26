@@ -106,6 +106,17 @@ impl RainstallerWindow {
         let effective_backdrop =
             apply_appearance_to_window(window, initial_pref, initial_backdrop, true, cx);
 
+        // Override gpui-component's opaque Root plugin background so Mica shows through
+        // without making tokens.background transparent for Dialog / TabBar / Kbd.
+        window.defer(cx, |window, cx| {
+            if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
+                root.update(cx, |root, cx| {
+                    root.style().background = Some(Hsla::transparent_black().into());
+                    cx.notify();
+                });
+            }
+        });
+
         let app = cx.new(|_| {
             let mut model = AppModel::new(engine.clone());
             model.theme_pref = initial_pref;
@@ -1633,7 +1644,7 @@ impl RainstallerWindow {
         };
 
         TitleBar::new()
-            .bg(palette.chrome_bg)
+            .bg(Hsla::transparent_black())
             .border_color(Hsla::transparent_black())
             .child(
                 h_flex()

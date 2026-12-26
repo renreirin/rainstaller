@@ -138,18 +138,18 @@ impl ShellPalette {
             Self {
                 is_dark: true,
                 chrome_bg: if is_mica {
-                    rgba(0x0c0c_0e58).into()
+                    Hsla::transparent_black()
                 } else {
                     rgba(0x1818_1bff).into()
                 },
                 sheet_bg: if is_mica {
-                    rgba(0x2020_24e4).into()
+                    rgba(0x2020_2499).into()
                 } else {
                     rgba(0x2020_24ff).into()
                 },
                 sheet_border: rgba(0xffff_ff18).into(),
                 surface_card: if is_mica {
-                    rgba(0x2a2a_30d8).into()
+                    rgba(0x2c2c_328c).into()
                 } else {
                     rgba(0x2a2a_30ff).into()
                 },
@@ -183,18 +183,18 @@ impl ShellPalette {
             Self {
                 is_dark: false,
                 chrome_bg: if is_mica {
-                    rgba(0xe6e8_ed48).into()
+                    Hsla::transparent_black()
                 } else {
                     rgba(0xeced_f1ff).into()
                 },
                 sheet_bg: if is_mica {
-                    rgba(0xf9fa_fcf0).into()
+                    rgba(0xffff_ffb8).into()
                 } else {
                     rgba(0xf7f8_faff).into()
                 },
                 sheet_border: rgba(0x0000_0014).into(),
                 surface_card: if is_mica {
-                    rgba(0xffff_fff4).into()
+                    rgba(0xffff_ffc8).into()
                 } else {
                     rgba(0xffff_ffff).into()
                 },
@@ -427,7 +427,18 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
             cyBottomHeight: 0,
         },
     };
-    if unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.is_err() {
+    let extend_res = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
+    #[cfg(debug_assertions)]
+    {
+        match &extend_res {
+            Ok(()) => eprintln!("[backdrop] DwmExtendFrameIntoClientArea({mode:?}): S_OK (0x00000000)"),
+            Err(err) => eprintln!(
+                "[backdrop] DwmExtendFrameIntoClientArea({mode:?}): 0x{:08X} ({err})",
+                err.code().0 as u32
+            ),
+        }
+    }
+    if extend_res.is_err() {
         return BackdropMode::Solid;
     }
 
@@ -436,7 +447,7 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
         BackdropMode::MicaAlt => DWMSBT_TABBEDWINDOW,
         BackdropMode::Solid => DWMSBT_NONE,
     };
-    let res = unsafe {
+    let backdrop_res = unsafe {
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
@@ -444,7 +455,21 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         )
     };
-    if res.is_err() {
+    #[cfg(debug_assertions)]
+    {
+        match &backdrop_res {
+            Ok(()) => eprintln!(
+                "[backdrop] DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE={}): S_OK (0x00000000)",
+                backdrop_type.0
+            ),
+            Err(err) => eprintln!(
+                "[backdrop] DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE={}): 0x{:08X} ({err})",
+                backdrop_type.0,
+                err.code().0 as u32
+            ),
+        }
+    }
+    if backdrop_res.is_err() {
         return BackdropMode::Solid;
     }
 

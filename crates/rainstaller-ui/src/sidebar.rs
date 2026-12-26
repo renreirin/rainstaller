@@ -249,7 +249,6 @@ pub fn render_sidebar(
         .w(width)
         .flex_shrink_0()
         .h_full()
-        .bg(palette.chrome_bg)
         .px_2p5()
         .py_3()
         .justify_between()

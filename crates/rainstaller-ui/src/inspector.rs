@@ -852,7 +852,6 @@ pub fn render_inspector(
                     .min_h_0()
                     .border_l_1()
                     .border_color(palette.divider)
-                    .bg(palette.sheet_bg)
                     .child(header)
                     .child(
                         v_flex()
