@@ -139,6 +139,24 @@ fn normalize_state(state: &mut State) -> Result<()> {
     Ok(())
 }
 
+fn backup_state_v1_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "state.json".into());
+    name.push(".v1.bak");
+    path.with_file_name(name)
+}
+
+fn backup_v1_state_sync(path: &Path, backup_path: &Path) -> Result<()> {
+    match fs::remove_file(backup_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(map_io_error(err, backup_path)),
+    }
+    fs::rename(path, backup_path).map_err(|err| map_io_error(err, path))
+}
+
 fn load_state_sync(path: &Path) -> Result<State> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -146,7 +164,29 @@ fn load_state_sync(path: &Path) -> Result<State> {
         Err(err) => return Err(map_io_error(err, path)),
     };
 
-    let mut state: State = serde_json::from_str(&raw)
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|err| AppError::InvalidInput(format!("parse state {}: {err}", path.display())))?;
+
+    if let Some(version) = val.get("schemaVersion").and_then(|v| v.as_u64()) {
+        if version == 1 {
+            let backup_path = backup_state_v1_path(path);
+            backup_v1_state_sync(path, &backup_path)?;
+            let mut fresh = State::default();
+            save_state_sync(path, &mut fresh)?;
+            return Ok(fresh);
+        }
+        if version != 0 && version != u64::from(STATE_SCHEMA_VERSION) {
+            return Err(AppError::SchemaUnsupported {
+                found: version.min(u64::from(u32::MAX)) as u32,
+                supported: STATE_SCHEMA_VERSION,
+                message: format!(
+                    "unsupported state schema version {version}; supported version is {STATE_SCHEMA_VERSION}"
+                ),
+            });
+        }
+    }
+
+    let mut state: State = serde_json::from_value(val)
         .map_err(|err| AppError::InvalidInput(format!("parse state {}: {err}", path.display())))?;
     normalize_state(&mut state)?;
     Ok(state)
@@ -394,29 +434,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_v1_and_v3_rejected_as_unsupported() {
+    async fn schema_v1_backs_up_and_initializes_fresh_v2() {
         let dir = TempDir::new().expect("temp dir");
-        let store = StateStore::new(dir.path().join("state.json"));
+        let state_path = dir.path().join("state.json");
+        let backup_path = dir.path().join("state.json.v1.bak");
+        let store = StateStore::new(state_path.clone());
 
-        for version in [1u32, 3u32] {
-            fs::write(
-                store.path(),
-                format!(r#"{{"schemaVersion": {version}, "games": {{}}}}"#),
-            )
-            .expect("write version");
-            let err = store.load().await.expect_err("unsupported must fail");
-            assert!(
-                matches!(
-                    err,
-                    AppError::SchemaUnsupported {
-                        found,
-                        supported: STATE_SCHEMA_VERSION,
-                        ..
-                    } if found == version
-                ),
-                "version {version} got {err:?}"
-            );
+        let legacy_v1 = r#"{
+  "schemaVersion": 1,
+  "games": {
+    "gtfo": {
+      "vaulted": true,
+      "mods": {
+        "bepinex": {
+          "id": "bepinex",
+          "gameId": "gtfo",
+          "version": "5.4.21",
+          "enabled": true,
+          "status": "missing-vault"
         }
+      }
+    }
+  }
+}"#;
+        fs::write(&state_path, legacy_v1).expect("write v1");
+
+        let loaded = store.load().await.expect("v1 should migrate cleanly");
+        assert_eq!(loaded.schema_version, STATE_SCHEMA_VERSION);
+        assert!(loaded.games.is_empty());
+
+        assert!(backup_path.exists());
+        assert_eq!(fs::read_to_string(&backup_path).expect("read bak"), legacy_v1);
+
+        let disk_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&state_path).expect("read fresh v2"))
+                .expect("parse fresh v2");
+        assert_eq!(disk_val["schemaVersion"], STATE_SCHEMA_VERSION);
+
+        store
+            .update(|s| {
+                s.ensure_game("gtfo").deployed_root = Some(PathBuf::from("C:/Games/GTFO"));
+                Ok(())
+            })
+            .await
+            .expect("update after v1 migration succeeds");
+
+        // Second v1 encounter replaces existing .v1.bak cleanly on Windows.
+        let legacy_v1_second = r#"{"schemaVersion": 1, "games": {"repo": {}}}"#;
+        fs::write(&state_path, legacy_v1_second).expect("write second v1");
+        let reloaded = store.load().await.expect("second v1 migrates cleanly");
+        assert_eq!(reloaded.schema_version, STATE_SCHEMA_VERSION);
+        assert!(reloaded.games.is_empty());
+        assert_eq!(
+            fs::read_to_string(&backup_path).expect("read replaced bak"),
+            legacy_v1_second
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_v3_rejected_as_unsupported() {
+        let dir = TempDir::new().expect("temp dir");
+        let state_path = dir.path().join("state.json");
+        let backup_path = dir.path().join("state.json.v1.bak");
+        let store = StateStore::new(state_path.clone());
+        let raw_v3 = r#"{"schemaVersion": 3, "games": {}}"#;
+        fs::write(&state_path, raw_v3).expect("write v3");
+
+        let err = store.load().await.expect_err("unsupported v3 must fail");
+        assert!(
+            matches!(
+                err,
+                AppError::SchemaUnsupported {
+                    found: 3,
+                    supported: STATE_SCHEMA_VERSION,
+                    ..
+                }
+            ),
+            "version 3 got {err:?}"
+        );
+        assert!(!backup_path.exists());
+        assert_eq!(fs::read_to_string(&state_path).expect("read back v3"), raw_v3);
     }
 
     #[test]
