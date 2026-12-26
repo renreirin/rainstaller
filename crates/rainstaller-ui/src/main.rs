@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[allow(dead_code)] // Consumed by RainstallerWindow in Tasks 10-11.
+mod bridge;
 mod spike_view;
+#[allow(dead_code)] // Consumed by RainstallerWindow in Tasks 10-11.
+mod state;
 mod theme;
 
 use gpui_kit::{

@@ -1,0 +1,884 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use gpui_kit::{App, KeyBinding};
+use rainstaller_core::{
+    Catalog, CatalogMeta, CatalogSource, Config, CoreEngine, DetectResult, DownloadProgress, Game,
+    GameState, InstalledMod, ModStatus, VerifyResult,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::theme::{BackdropMode, ThemePreference};
+
+gpui_kit::actions!(
+    rainstaller,
+    [
+        RefreshCatalog,
+        OpenSettings,
+        FocusSearch,
+        DismissOverlay,
+        ToggleSidebar,
+    ]
+);
+
+pub const APP_KEY_CONTEXT: &str = "Rainstaller";
+
+/// Register application-scoped keyboard shortcuts.
+pub fn bind_app_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-r", RefreshCatalog, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-r", RefreshCatalog, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-,", OpenSettings, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-,", OpenSettings, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-f", FocusSearch, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-f", FocusSearch, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("/", FocusSearch, Some("Rainstaller && !Input")),
+        KeyBinding::new("escape", DismissOverlay, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-b", ToggleSidebar, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-b", ToggleSidebar, Some(APP_KEY_CONTEXT)),
+    ]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WorkspaceView {
+    #[default]
+    Game,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ModFilter {
+    #[default]
+    All,
+    Installed,
+    Updates,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GameFolderInfo {
+    pub override_path: Option<PathBuf>,
+    pub detected: Option<DetectResult>,
+    pub override_verified: bool,
+}
+
+impl GameFolderInfo {
+    pub fn active_path(&self) -> Option<&Path> {
+        self.override_path
+            .as_deref()
+            .or_else(|| self.detected.as_ref().and_then(|d| d.path.as_deref()))
+    }
+
+    pub fn is_verified(&self) -> bool {
+        if self.override_path.is_some() {
+            self.override_verified
+        } else {
+            self.detected.as_ref().is_some_and(|d| d.verified)
+        }
+    }
+
+    pub fn is_override(&self) -> bool {
+        self.override_path.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameCounts {
+    pub all: usize,
+    pub installed: usize,
+    pub enabled: usize,
+    pub updates: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct MergedModItem {
+    pub id: String,
+    pub game_id: String,
+    pub name: String,
+    pub summary: String,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub version: String,
+    pub installed_version: Option<String>,
+    pub role: Option<String>,
+    pub tags: Vec<String>,
+    pub requires: Vec<String>,
+    pub download_size: Option<u64>,
+    pub installed: Option<InstalledMod>,
+    pub enabled: bool,
+    pub status: ModStatus,
+    pub has_update: bool,
+    pub unlisted: bool,
+    pub unsupported_strategy: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum PendingDialog {
+    DependentDisable {
+        game_id: String,
+        mod_id: String,
+        mod_name: String,
+        dependents: Vec<String>,
+        message: String,
+    },
+    DependentUninstall {
+        game_id: String,
+        mod_id: String,
+        mod_name: String,
+        dependents: Vec<String>,
+        remove_modified_configs: bool,
+        message: String,
+    },
+    MissingDepsEnable {
+        game_id: String,
+        mod_id: String,
+        mod_name: String,
+        missing_deps: Vec<String>,
+        disabled_deps: Vec<String>,
+        not_installed_deps: Vec<String>,
+        message: String,
+    },
+    Conflict {
+        mod_id: String,
+        conflict_mod_id: String,
+        path: String,
+        message: String,
+    },
+    UninstallConfirm {
+        game_id: String,
+        mod_id: String,
+        mod_name: String,
+        modified_configs: Vec<String>,
+        remove_modified_configs: bool,
+    },
+    FolderSwitch {
+        game_id: String,
+        deployed_root: Option<PathBuf>,
+        target_path: Option<PathBuf>,
+        message: String,
+    },
+    UnmanagedNotice {
+        title: String,
+        notices: Vec<String>,
+    },
+    FileLocked {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+pub struct AppModel {
+    pub engine: CoreEngine,
+    pub config: Config,
+    pub theme_pref: ThemePreference,
+    pub requested_backdrop: BackdropMode,
+    pub effective_backdrop: BackdropMode,
+    pub catalog: Option<Catalog>,
+    pub catalog_source: CatalogSource,
+    pub catalog_meta: Option<CatalogMeta>,
+    pub catalog_loading: bool,
+    pub catalog_error: Option<String>,
+    pub offline_error: Option<String>,
+    pub game_states: BTreeMap<String, GameState>,
+    pub game_folders: BTreeMap<String, GameFolderInfo>,
+    pub active_view: WorkspaceView,
+    pub selected_game_id: Option<String>,
+    pub selected_mod_id: Option<String>,
+    pub inspector_open: bool,
+    pub filter: ModFilter,
+    pub search_query: String,
+    pub sidebar_collapsed: bool,
+    pub verify_results: BTreeMap<String, VerifyResult>,
+    pub pending_dialog: Option<PendingDialog>,
+    pub updating_all: bool,
+}
+
+impl AppModel {
+    pub fn new(engine: CoreEngine) -> Self {
+        Self {
+            engine,
+            config: Config::default(),
+            theme_pref: ThemePreference::System,
+            requested_backdrop: BackdropMode::Mica,
+            effective_backdrop: BackdropMode::Mica,
+            catalog: None,
+            catalog_source: CatalogSource::None,
+            catalog_meta: None,
+            catalog_loading: false,
+            catalog_error: None,
+            offline_error: None,
+            game_states: BTreeMap::new(),
+            game_folders: BTreeMap::new(),
+            active_view: WorkspaceView::Game,
+            selected_game_id: None,
+            selected_mod_id: None,
+            inspector_open: false,
+            filter: ModFilter::All,
+            search_query: String::new(),
+            sidebar_collapsed: false,
+            verify_results: BTreeMap::new(),
+            pending_dialog: None,
+            updating_all: false,
+        }
+    }
+
+    pub fn games(&self) -> &[Game] {
+        self.catalog.as_ref().map_or(&[], |c| c.games.as_slice())
+    }
+
+    pub fn active_game(&self) -> Option<&Game> {
+        let games = self.games();
+        self.selected_game_id
+            .as_deref()
+            .and_then(|id| games.iter().find(|g| g.id == id))
+            .or_else(|| games.first())
+    }
+
+    pub fn folder_info(&self, game_id: &str) -> GameFolderInfo {
+        self.game_folders.get(game_id).cloned().unwrap_or_default()
+    }
+
+    pub fn merged_mods(&self, game_id: &str) -> Vec<MergedModItem> {
+        let game_state = self.game_states.get(game_id);
+        let mut seen = BTreeSet::new();
+        let mut items = Vec::new();
+
+        if let Some(catalog) = &self.catalog {
+            for m in catalog.mods.iter().filter(|m| m.game_id == game_id) {
+                seen.insert(m.id.as_str());
+                let installed = game_state.and_then(|gs| gs.mods.get(&m.id)).cloned();
+                let installed_version = installed.as_ref().map(|i| i.version.clone());
+                let enabled = installed.as_ref().is_some_and(|i| i.enabled);
+                let status = installed.as_ref().map_or(ModStatus::Ok, |i| i.status);
+                let has_update = installed_version
+                    .as_deref()
+                    .is_some_and(|ver| ver != m.version);
+                items.push(MergedModItem {
+                    id: m.id.clone(),
+                    game_id: m.game_id.clone(),
+                    name: if m.name.is_empty() {
+                        m.id.clone()
+                    } else {
+                        m.name.clone()
+                    },
+                    summary: m.summary.clone(),
+                    description: m.description.clone(),
+                    author: m.author.clone(),
+                    version: m.version.clone(),
+                    installed_version,
+                    role: m.role.clone(),
+                    tags: m.tags.clone(),
+                    requires: m.requires.clone(),
+                    download_size: m.download.size,
+                    installed,
+                    enabled,
+                    status,
+                    has_update,
+                    unlisted: false,
+                    unsupported_strategy: m.unsupported_strategy,
+                });
+            }
+        }
+
+        if let Some(gs) = game_state {
+            for (id, inst) in &gs.mods {
+                if seen.contains(id.as_str()) {
+                    continue;
+                }
+                items.push(MergedModItem {
+                    id: inst.id.clone(),
+                    game_id: inst.game_id.clone(),
+                    name: if inst.name.is_empty() {
+                        inst.id.clone()
+                    } else {
+                        inst.name.clone()
+                    },
+                    summary: String::new(),
+                    description: None,
+                    author: None,
+                    version: inst.version.clone(),
+                    installed_version: Some(inst.version.clone()),
+                    role: (!inst.role.is_empty()).then(|| inst.role.clone()),
+                    tags: Vec::new(),
+                    requires: inst.requires.clone(),
+                    download_size: None,
+                    installed: Some(inst.clone()),
+                    enabled: inst.enabled,
+                    status: inst.status,
+                    has_update: false,
+                    unlisted: true,
+                    unsupported_strategy: false,
+                });
+            }
+        }
+
+        items.sort_by(|a, b| {
+            role_rank(a.role.as_deref())
+                .cmp(&role_rank(b.role.as_deref()))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        items
+    }
+
+    pub fn filtered_mods(&self, game_id: &str) -> Vec<MergedModItem> {
+        let query = self.search_query.trim().to_lowercase();
+        self.merged_mods(game_id)
+            .into_iter()
+            .filter(|item| match self.filter {
+                ModFilter::All => true,
+                ModFilter::Installed => item.installed.is_some(),
+                ModFilter::Updates => item.has_update,
+            })
+            .filter(|item| {
+                if query.is_empty() {
+                    return true;
+                }
+                item.name.to_lowercase().contains(&query)
+                    || item.summary.to_lowercase().contains(&query)
+                    || item
+                        .author
+                        .as_deref()
+                        .is_some_and(|a| a.to_lowercase().contains(&query))
+                    || item.id.to_lowercase().contains(&query)
+                    || item.tags.iter().any(|t| t.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    pub fn counts_for_game(&self, game_id: &str) -> GameCounts {
+        let mut counts = GameCounts::default();
+        for item in self.merged_mods(game_id) {
+            counts.all += 1;
+            if item.installed.is_some() {
+                counts.installed += 1;
+            }
+            if item.enabled {
+                counts.enabled += 1;
+            }
+            if item.has_update {
+                counts.updates += 1;
+            }
+        }
+        counts
+    }
+
+    pub fn selected_mod(&self) -> Option<MergedModItem> {
+        let game_id = self.selected_game_id.as_deref()?;
+        let mod_id = self.selected_mod_id.as_deref()?;
+        self.merged_mods(game_id)
+            .into_iter()
+            .find(|item| item.id == mod_id)
+    }
+
+    pub fn mod_display_name(&self, game_id: &str, mod_id: &str) -> String {
+        if let Some(catalog) = &self.catalog
+            && let Some(m) = catalog
+                .mods
+                .iter()
+                .find(|m| m.game_id == game_id && m.id == mod_id)
+            && !m.name.is_empty()
+        {
+            return m.name.clone();
+        }
+        if let Some(inst) = self.game_states.get(game_id).and_then(|gs| gs.mods.get(mod_id))
+            && !inst.name.is_empty()
+        {
+            return inst.name.clone();
+        }
+        mod_id.to_string()
+    }
+
+    pub fn verify_result_key(game_id: &str, mod_id: &str) -> String {
+        format!("{game_id}::{mod_id}")
+    }
+
+    pub fn verify_result(&self, game_id: &str, mod_id: &str) -> Option<&VerifyResult> {
+        self.verify_results
+            .get(&Self::verify_result_key(game_id, mod_id))
+    }
+}
+
+fn role_rank(role: Option<&str>) -> u8 {
+    match role.map(|r| r.to_ascii_lowercase()).as_deref() {
+        Some("framework") => 0,
+        Some("library") => 1,
+        _ => 2,
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+pub fn format_speed(bytes_per_sec: f64) -> String {
+    if !bytes_per_sec.is_finite() || bytes_per_sec <= 0.0 {
+        "—".to_string()
+    } else {
+        format!("{}/s", format_bytes(bytes_per_sec.round() as u64))
+    }
+}
+
+pub fn format_eta(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "—".to_string();
+    }
+    let total = seconds.round() as u64;
+    if total < 60 {
+        format!("{total}s")
+    } else if total < 3600 {
+        format!("{}m {:02}s", total / 60, total % 60)
+    } else {
+        format!("{}h {:02}m", total / 3600, (total % 3600) / 60)
+    }
+}
+
+pub fn format_version(version: &str) -> String {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        "—".to_string()
+    } else if trimmed.starts_with('v') || trimmed.starts_with('V') {
+        trimmed.to_string()
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
+pub fn format_stage(stage: &str) -> String {
+    let trimmed = stage.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "downloading" => "Downloading".to_string(),
+        "verifying" => "Verifying".to_string(),
+        "extracting" => "Extracting".to_string(),
+        "installing" => "Installing".to_string(),
+        "enabling" => "Enabling".to_string(),
+        "disabling" => "Disabling".to_string(),
+        "uninstalling" => "Uninstalling".to_string(),
+        "updating" => "Updating".to_string(),
+        "repairing" => "Repairing".to_string(),
+        "done" => "Done".to_string(),
+        "cancelled" | "canceled" => "Cancelled".to_string(),
+        "error" | "failed" => "Failed".to_string(),
+        "" => "Working".to_string(),
+        _ => {
+            let mut chars = trimmed.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Working".to_string(),
+            }
+        }
+    }
+}
+
+pub fn compact_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if raw.chars().count() <= 48 {
+        return raw.into_owned();
+    }
+    let sep = if raw.contains('\\') { '\\' } else { '/' };
+    let parts: Vec<&str> = raw.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 4 {
+        let candidate = format!(
+            "{}{sep}...{sep}{}{sep}{}",
+            parts[0],
+            parts[parts.len() - 2],
+            parts[parts.len() - 1]
+        );
+        if candidate.chars().count() <= 56 {
+            return candidate;
+        }
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    let head: String = chars[..16].iter().collect();
+    let tail: String = chars[chars.len() - 24..].iter().collect();
+    format!("{head}...{tail}")
+}
+
+#[derive(Clone, Debug)]
+pub struct ModOpState {
+    pub game_id: String,
+    pub mod_id: String,
+    pub stage: String,
+    pub percent: f64,
+    pub message: String,
+    pub progress: Option<DownloadProgress>,
+}
+
+#[derive(Default)]
+pub struct OpsModel {
+    busy_mods: BTreeMap<String, ModOpState>,
+    tokens: BTreeMap<String, CancellationToken>,
+}
+
+impl OpsModel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin_op(
+        &mut self,
+        game_id: String,
+        mod_id: String,
+        stage: &str,
+        message: &str,
+    ) -> CancellationToken {
+        let token = CancellationToken::new();
+        if let Some(prev) = self.tokens.insert(mod_id.clone(), token.clone()) {
+            prev.cancel();
+        }
+        self.busy_mods.insert(
+            mod_id.clone(),
+            ModOpState {
+                game_id,
+                mod_id,
+                stage: stage.to_string(),
+                percent: 0.0,
+                message: message.to_string(),
+                progress: None,
+            },
+        );
+        token
+    }
+
+    pub fn finish_op(&mut self, mod_id: &str) {
+        self.busy_mods.remove(mod_id);
+        self.tokens.remove(mod_id);
+    }
+
+    pub fn cancel_local(&self, mod_id: &str) -> bool {
+        if let Some(token) = self.tokens.get(mod_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn apply_download_progress(&mut self, progress: DownloadProgress) {
+        let percent = progress.percent.clamp(0.0, 100.0);
+        let mod_id = progress.mod_id.clone();
+        let entry = self.busy_mods.entry(mod_id.clone()).or_insert_with(|| ModOpState {
+            game_id: String::new(),
+            mod_id,
+            stage: "downloading".to_string(),
+            percent,
+            message: String::new(),
+            progress: None,
+        });
+        entry.stage = "downloading".to_string();
+        entry.percent = percent;
+        entry.progress = Some(progress);
+    }
+
+    pub fn apply_mod_op(
+        &mut self,
+        game_id: String,
+        mod_id: String,
+        stage: String,
+        percent: f64,
+        message: String,
+    ) {
+        if matches!(
+            stage.to_ascii_lowercase().as_str(),
+            "done" | "error" | "failed" | "cancelled" | "canceled"
+        ) {
+            self.finish_op(&mod_id);
+            return;
+        }
+        let clamped = percent.clamp(0.0, 100.0);
+        let keep_progress = stage.eq_ignore_ascii_case("downloading");
+        let entry = self.busy_mods.entry(mod_id.clone()).or_insert_with(|| ModOpState {
+            game_id: game_id.clone(),
+            mod_id,
+            stage: stage.clone(),
+            percent: clamped,
+            message: message.clone(),
+            progress: None,
+        });
+        if !game_id.is_empty() {
+            entry.game_id = game_id;
+        }
+        entry.stage = stage;
+        entry.percent = clamped;
+        entry.message = message;
+        if !keep_progress {
+            entry.progress = None;
+        }
+    }
+
+    pub fn is_busy(&self, mod_id: &str) -> bool {
+        self.busy_mods.contains_key(mod_id)
+    }
+
+    pub fn op_for(&self, mod_id: &str) -> Option<&ModOpState> {
+        self.busy_mods.get(mod_id)
+    }
+
+    pub fn active_summary(&self) -> (usize, Option<f64>) {
+        if self.busy_mods.is_empty() {
+            return (0, None);
+        }
+        let count = self.busy_mods.len();
+        let sum: f64 = self.busy_mods.values().map(|op| op.percent).sum();
+        (count, Some(sum / count as f64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rainstaller_core::{GameDetect, Mod, ModDownload, ModInstall};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_engine() -> (CoreEngine, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rainstaller-ui-state-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let engine = CoreEngine::with_base_dir(dir.clone()).expect("core engine");
+        (engine, dir)
+    }
+
+    fn catalog_mod(id: &str, name: &str, version: &str, role: Option<&str>, summary: &str, author: Option<&str>, tags: &[&str]) -> Mod {
+        Mod {
+            id: id.into(),
+            game_id: "gtfo".into(),
+            name: name.into(),
+            summary: summary.into(),
+            description: None,
+            author: author.map(Into::into),
+            version: version.into(),
+            role: role.map(Into::into),
+            tags: tags.iter().map(|t| (*t).into()).collect(),
+            requires: vec![],
+            download: ModDownload {
+                url: "https://example.invalid/mod.zip".into(),
+                filename: "mod.zip".into(),
+                size: Some(2048),
+                sha256: None,
+            },
+            install: ModInstall {
+                install_type: "archive".into(),
+                target_dir: "BepInEx".into(),
+                target_name: None,
+                strip_prefix: None,
+                exclude: vec![],
+                preserve_paths: vec![],
+            },
+            unsupported_strategy: false,
+        }
+    }
+
+    fn installed_mod(id: &str, name: &str, version: &str, role: &str, enabled: bool, status: ModStatus) -> InstalledMod {
+        InstalledMod {
+            id: id.into(),
+            game_id: "gtfo".into(),
+            name: name.into(),
+            version: version.into(),
+            role: role.into(),
+            enabled,
+            status,
+            requires: vec![],
+            installed_at: String::new(),
+            updated_at: String::new(),
+            files: vec![],
+        }
+    }
+
+    fn sample_model() -> (AppModel, PathBuf) {
+        let (engine, dir) = test_engine();
+        let mut model = AppModel::new(engine);
+        model.selected_game_id = Some("gtfo".into());
+        model.catalog = Some(Catalog {
+            schema_version: 1,
+            catalog_id: "cat".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            games: vec![Game {
+                id: "gtfo".into(),
+                name: "GTFO".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(493520),
+                    steam_folder_name: Some("GTFO".into()),
+                    executable: "GTFO.exe".into(),
+                },
+            }],
+            mods: vec![
+                catalog_mod("z-plugin", "Zeta Plugin", "2.0.0", Some("plugin"), "Adds UI tweaks", Some("Alice"), &["hud"]),
+                catalog_mod("a-lib", "AlphaLib", "1.0.0", Some("library"), "Shared helpers", Some("Bob"), &["core"]),
+                catalog_mod("b-fw", "BepInExPack", "5.4.21", Some("framework"), "Loader", Some("BepInEx"), &["loader"]),
+                catalog_mod("m-other", "Beta Mod", "1.2.0", None, "Gameplay tweak", None, &["coop"]),
+            ],
+        });
+        let mut gs = GameState::default();
+        gs.mods.insert(
+            "z-plugin".into(),
+            installed_mod("z-plugin", "Zeta Plugin", "1.5.0", "plugin", true, ModStatus::Ok),
+        );
+        gs.mods.insert(
+            "b-fw".into(),
+            installed_mod("b-fw", "BepInExPack", "5.4.21", "framework", true, ModStatus::Drifted),
+        );
+        gs.mods.insert(
+            "unlisted-x".into(),
+            installed_mod("unlisted-x", "Old Local Mod", "0.9.0", "", false, ModStatus::MissingPayload),
+        );
+        model.game_states.insert("gtfo".into(), gs);
+        (model, dir)
+    }
+
+    #[test]
+    fn merged_mods_merges_catalog_installed_and_unlisted_with_framework_first_sorting() {
+        let (model, dir) = sample_model();
+        let merged = model.merged_mods("gtfo");
+        let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["b-fw", "a-lib", "m-other", "unlisted-x", "z-plugin"]);
+
+        assert_eq!(merged[0].status, ModStatus::Drifted);
+        assert!(!merged[0].has_update);
+
+        let unlisted = &merged[3];
+        assert!(unlisted.unlisted);
+        assert_eq!(unlisted.status, ModStatus::MissingPayload);
+        assert!(!unlisted.enabled);
+
+        let zeta = &merged[4];
+        assert!(zeta.has_update);
+        assert_eq!(zeta.installed_version.as_deref(), Some("1.5.0"));
+        assert_eq!(zeta.version, "2.0.0");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filtered_mods_respects_filter_and_case_insensitive_search() {
+        let (mut model, dir) = sample_model();
+
+        model.filter = ModFilter::Installed;
+        let ids: Vec<_> = model.filtered_mods("gtfo").into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["b-fw", "unlisted-x", "z-plugin"]);
+
+        model.filter = ModFilter::Updates;
+        let ids: Vec<_> = model.filtered_mods("gtfo").into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["z-plugin"]);
+
+        model.filter = ModFilter::All;
+        model.search_query = "ALICE".into();
+        assert_eq!(model.filtered_mods("gtfo").len(), 1);
+        assert_eq!(model.filtered_mods("gtfo")[0].id, "z-plugin");
+
+        model.search_query = "COOP".into();
+        assert_eq!(model.filtered_mods("gtfo")[0].id, "m-other");
+
+        model.search_query = "UNLISTED-X".into();
+        assert_eq!(model.filtered_mods("gtfo")[0].id, "unlisted-x");
+
+        model.search_query = "shared helpers".into();
+        assert_eq!(model.filtered_mods("gtfo")[0].id, "a-lib");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_for_game_computes_all_installed_enabled_and_updates() {
+        let (model, dir) = sample_model();
+        let counts = model.counts_for_game("gtfo");
+        assert_eq!(
+            counts,
+            GameCounts {
+                all: 5,
+                installed: 3,
+                enabled: 2,
+                updates: 1,
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ops_model_tracks_progress_stage_cancellation_and_summary() {
+        let mut ops = OpsModel::new();
+        assert_eq!(ops.active_summary(), (0, None));
+        assert!(!ops.cancel_local("missing"));
+
+        let tok_a = ops.begin_op("gtfo".into(), "mod-a".into(), "downloading", "Starting");
+        let _tok_b = ops.begin_op("gtfo".into(), "mod-b".into(), "installing", "Unpacking");
+        assert!(ops.is_busy("mod-a"));
+        assert_eq!(ops.active_summary(), (2, Some(0.0)));
+
+        ops.apply_download_progress(DownloadProgress {
+            mod_id: "mod-a".into(),
+            bytes_downloaded: 50,
+            total_bytes: 100,
+            percent: 120.0,
+            speed_bytes_per_sec: 1024.0,
+            eta_seconds: 1.0,
+        });
+        assert_eq!(ops.op_for("mod-a").expect("op-a").percent, 100.0);
+        assert!(ops.op_for("mod-a").expect("op-a").progress.is_some());
+
+        ops.apply_mod_op("gtfo".into(), "mod-b".into(), "verifying".into(), 50.0, "Checking".into());
+        assert_eq!(ops.active_summary(), (2, Some(75.0)));
+
+        assert!(ops.cancel_local("mod-a"));
+        assert!(tok_a.is_cancelled());
+
+        ops.apply_mod_op("gtfo".into(), "mod-a".into(), "done".into(), 100.0, "Done".into());
+        assert!(!ops.is_busy("mod-a"));
+        assert_eq!(ops.active_summary(), (1, Some(50.0)));
+
+        ops.finish_op("mod-b");
+        assert_eq!(ops.active_summary(), (0, None));
+    }
+
+    #[test]
+    fn formatting_helpers_produce_expected_strings() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 / 2), "1.50 GB");
+
+        assert_eq!(format_speed(0.0), "—");
+        assert_eq!(format_speed(2048.0), "2.0 KB/s");
+
+        assert_eq!(format_eta(-1.0), "—");
+        assert_eq!(format_eta(42.0), "42s");
+        assert_eq!(format_eta(125.0), "2m 05s");
+        assert_eq!(format_eta(3665.0), "1h 01m");
+
+        assert_eq!(format_version(""), "—");
+        assert_eq!(format_version("1.2.3"), "v1.2.3");
+        assert_eq!(format_version("v2.0.0"), "v2.0.0");
+
+        assert_eq!(format_stage("downloading"), "Downloading");
+        assert_eq!(format_stage("extracting"), "Extracting");
+        assert_eq!(format_stage("done"), "Done");
+        assert_eq!(format_stage(""), "Working");
+
+        let short = Path::new(r"D:\Games\GTFO");
+        assert_eq!(compact_path(short), r"D:\Games\GTFO");
+        let long = Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Risk of Rain 2");
+        let compacted = compact_path(long);
+        assert!(compacted.contains("..."));
+        assert!(compacted.ends_with(r"common\Risk of Rain 2"));
+    }
+}

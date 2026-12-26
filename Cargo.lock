@@ -5307,9 +5307,12 @@ name = "rainstaller-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui-kit",
  "rainstaller-core",
  "raw-window-handle",
+ "tokio",
+ "tokio-util",
  "windows 0.62.2",
 ]
 

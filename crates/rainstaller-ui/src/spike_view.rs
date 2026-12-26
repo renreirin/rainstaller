@@ -298,16 +298,8 @@ impl SpikeView {
                                     }
                                 }))
                                 .when(is_active, |this| {
-                                    this.child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .top_2()
-                                            .bottom_2()
-                                            .w(px(3.0))
-                                            .rounded_full()
-                                            .bg(self.palette.accent_bar),
-                                    )
+                                    this.border_1()
+                                        .border_color(self.palette.row_selected_border)
                                 })
                                 .child(
                                     h_flex()
