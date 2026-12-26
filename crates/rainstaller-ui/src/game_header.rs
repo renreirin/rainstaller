@@ -10,7 +10,7 @@ use gpui_kit::{
         tooltip::Tooltip,
         v_flex,
     },
-    div, prelude::FluentBuilder as _,
+    div, prelude::FluentBuilder as _, rems,
 };
 use rainstaller_core::CatalogSource;
 
@@ -55,8 +55,8 @@ pub fn render_game_header(
 
     let header_row = h_flex()
         .px_6()
-        .pt_5()
-        .pb_3()
+        .pt_6()
+        .pb_4()
         .justify_between()
         .items_center()
         .gap_4()
@@ -74,7 +74,7 @@ pub fn render_game_header(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xl()
+                                .text_size(rems(1.64))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child(title),
@@ -83,13 +83,13 @@ pub fn render_game_header(
                             this.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px_2()
+                                    .px_2p5()
                                     .py_0p5()
                                     .rounded(theme::RADIUS_PILL)
                                     .bg(palette.surface_subtle)
                                     .border_1()
                                     .border_color(palette.divider)
-                                    .text_xs()
+                                    .text_size(rems(0.84))
                                     .text_color(muted_fg)
                                     .child(format!("{}/{} enabled", counts.enabled, counts.all)),
                             )
@@ -233,7 +233,7 @@ pub fn render_game_header(
         Some(
             h_flex()
                 .mx_6()
-                .mb_3()
+                .mb_4()
                 .px_3p5()
                 .py_2()
                 .gap_2p5()
@@ -287,7 +287,7 @@ pub fn render_game_header(
         Some(
             h_flex()
                 .mx_6()
-                .mb_3()
+                .mb_4()
                 .px_3p5()
                 .py_2()
                 .gap_2p5()
@@ -336,7 +336,7 @@ pub fn render_game_header(
         Some(
             h_flex()
                 .mx_6()
-                .mb_3()
+                .mb_4()
                 .px_3p5()
                 .py_2()
                 .gap_2p5()

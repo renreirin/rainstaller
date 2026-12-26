@@ -13,7 +13,7 @@ use gpui_kit::{
         switch::Switch,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 use rainstaller_core::ModStatus;
 
@@ -354,7 +354,7 @@ pub fn render_inspector(
                 .text_color(muted_fg)
                 .child("About"),
         )
-        .child(div().text_sm().text_color(fg).child(about_text))
+        .child(div().text_size(rems(0.9)).text_color(fg).child(about_text))
         .when(!item.tags.is_empty(), |this| {
             this.child(h_flex().gap_1p5().flex_wrap().children(item.tags.iter().map(
                 |tag| {

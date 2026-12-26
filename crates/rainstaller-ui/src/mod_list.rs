@@ -15,7 +15,7 @@ use gpui_kit::{
         switch::Switch,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px, uniform_list,
+    div, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
 use rainstaller_core::ModStatus;
 
@@ -25,8 +25,8 @@ use crate::{
     window::RainstallerWindow,
 };
 
-/// Spacious Fluent grouped-card row height (bumped from 52px → 68px → 72px).
-pub const MOD_ROW_HEIGHT: Pixels = px(72.0);
+/// Spacious Fluent grouped-card row height.
+pub const MOD_ROW_HEIGHT: Pixels = px(76.0);
 const SKELETON_ROW_COUNT: usize = 5;
 
 struct RowSnapshot {
@@ -44,11 +44,11 @@ pub(crate) fn pill(
 ) -> impl IntoElement {
     div()
         .flex_shrink_0()
-        .px_1p5()
+        .px_2()
         .py_0p5()
         .rounded(cx.theme().radius)
         .bg(bg)
-        .text_xs()
+        .text_size(rems(0.84))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .child(label.into())
@@ -62,12 +62,12 @@ pub(crate) fn mono_pill(
 ) -> impl IntoElement {
     div()
         .flex_shrink_0()
-        .px_1p5()
+        .px_2()
         .py_0p5()
         .rounded(cx.theme().radius)
         .bg(bg)
         .font_family(cx.theme().mono_font_family.clone())
-        .text_xs()
+        .text_size(rems(0.84))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .child(label.into())
@@ -668,7 +668,7 @@ fn render_mod_row(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_sm()
+                                    .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(item.name.clone()),
@@ -733,7 +733,7 @@ fn render_mod_row(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(rems(0.9))
                             .text_color(line2_color)
                             .when(line2_mono, |this| this.font_family(mono_family.clone()))
                             .child(line2_text),
@@ -748,7 +748,7 @@ fn render_mod_row(
             .child(
                 div()
                     .font_family(mono_family)
-                    .text_xs()
+                    .text_size(rems(0.85))
                     .text_color(muted_fg)
                     .child(meta_text),
             )

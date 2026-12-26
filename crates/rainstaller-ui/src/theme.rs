@@ -156,7 +156,7 @@ impl ShellPalette {
                 row_hover_bg: rgba(0xffff_ff0b).into(),
                 row_selected_bg: rgba(0xffff_ff13).into(),
                 row_selected_border: rgba(0xffff_ff22).into(),
-                active_nav_bg: rgba(0xffff_ff16).into(),
+                active_nav_bg: rgba(0xffff_ff14).into(),
                 active_nav_border: rgba(0xffff_ff1e).into(),
                 accent_soft_bg: Hsla { a: 0.14, ..accent },
                 tonal_bg: rgba(0xffff_ff10).into(),
@@ -201,7 +201,7 @@ impl ShellPalette {
                 row_hover_bg: rgba(0x0000_0007).into(),
                 row_selected_bg: rgba(0x0000_000d).into(),
                 row_selected_border: rgba(0x0000_001c).into(),
-                active_nav_bg: rgba(0xffff_ffe0).into(),
+                active_nav_bg: rgba(0x0000_000b).into(),
                 active_nav_border: rgba(0x0000_0014).into(),
                 accent_soft_bg: Hsla { a: 0.11, ..accent },
                 tonal_bg: rgba(0x0000_0008).into(),
@@ -498,14 +498,14 @@ pub fn apply_fluent_theme(
         rgba(0xffff_ffff).into()
     };
     let fg: Hsla = if is_dark {
-        rgba(0xf2f4_f7ff).into()
+        rgba(0xf7f8_faff).into()
     } else {
-        rgba(0x181a_1fff).into()
+        rgba(0x1416_1bff).into()
     };
     let muted_fg: Hsla = if is_dark {
-        rgba(0x9ca3_afff).into()
+        rgba(0xa6ad_baff).into()
     } else {
-        rgba(0x5a61_70ff).into()
+        rgba(0x525a_69ff).into()
     };
     let danger_fg: Hsla = if is_dark {
         rgba(0x1e08_0aff).into()
@@ -516,8 +516,8 @@ pub fn apply_fluent_theme(
     Theme::update(cx, |theme| {
         theme.font_family = "Segoe UI Variable".into();
         theme.mono_font_family = "Cascadia Mono".into();
-        theme.font_size = px(13.0);
-        theme.mono_font_size = px(11.5);
+        theme.font_size = px(14.0);
+        theme.mono_font_size = px(12.0);
         theme.radius = px(6.0);
         theme.radius_lg = RADIUS_CARD;
 

@@ -14,7 +14,7 @@ use gpui_kit::{
         notification::Notification,
         v_flex,
     },
-    div, prelude::FluentBuilder as _,
+    div, prelude::FluentBuilder as _, px,
 };
 use rainstaller_core::{
     AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEvent, GameState,
@@ -1640,23 +1640,29 @@ impl RainstallerWindow {
         let inspector_el =
             inspector::render_inspector(view, app, ops, self.inspector_files_open, cx);
 
-        v_flex()
+        h_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
-            .child(header_el)
-            .child(toolbar_el)
+            .w_full()
+            .items_stretch()
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .w_full()
-                    .items_stretch()
-                    .child(list_el)
-                    .when_some(inspector_el, |this, el| this.child(el)),
+                div().flex_1().min_w_0().min_h_0().h_full().child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .w_full()
+                        .max_w(px(1040.0))
+                        .mx_auto()
+                        .child(header_el)
+                        .child(toolbar_el)
+                        .child(list_el),
+                ),
             )
+            .when_some(inspector_el, |this, el| this.child(el))
     }
 
     fn render_settings_workspace(&self, cx: &Context<Self>) -> impl IntoElement {

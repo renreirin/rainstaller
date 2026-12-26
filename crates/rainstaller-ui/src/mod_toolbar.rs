@@ -32,14 +32,14 @@ pub fn render_mod_toolbar(
 
     h_flex()
         .px_6()
-        .pb_3()
+        .pt_1()
+        .pb_4()
         .justify_between()
         .items_center()
         .gap_4()
         .child(
             TabBar::new("mod-filter")
                 .segmented()
-                .small()
                 .selected_index(selected_index)
                 .child(Tab::new().label(format!("All ({})", counts.all)))
                 .child(Tab::new().label(format!("Installed ({})", counts.installed)))

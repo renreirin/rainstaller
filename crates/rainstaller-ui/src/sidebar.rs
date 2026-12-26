@@ -49,7 +49,6 @@ pub fn render_sidebar(
     let warning = palette.badge_warning_fg;
     let hover_bg = palette.row_hover_bg;
     let active_nav_bg = palette.active_nav_bg;
-    let active_nav_border = palette.active_nav_border;
     let transparent = Hsla::transparent_black();
 
     let toggle_view = view.clone();
@@ -123,17 +122,13 @@ pub fn render_sidebar(
                             let counts = app.counts_for_game(&game.id);
                             let nav_view = view.clone();
                             let nav_bg = if is_active { active_nav_bg } else { transparent };
-                            let nav_border = if is_active {
-                                active_nav_border
-                            } else {
-                                transparent
-                            };
 
                             h_flex()
                                 .id(SharedString::from(format!("nav-game-{game_id}")))
+                                .relative()
                                 .w_full()
                                 .h_9()
-                                .px_2p5()
+                                .px_3()
                                 .gap_2p5()
                                 .items_center()
                                 .when(collapsed, |this| {
@@ -144,11 +139,21 @@ pub fn render_sidebar(
                                 .when(!collapsed, |this| this.justify_between())
                                 .rounded(theme::RADIUS_PILL)
                                 .bg(nav_bg)
-                                .border_1()
-                                .border_color(nav_border)
                                 .cursor_pointer()
                                 .when(!is_active, |this| {
                                     this.hover(move |style| style.bg(hover_bg).text_color(fg))
+                                })
+                                .when(is_active, |this| {
+                                    this.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_2()
+                                            .bottom_2()
+                                            .w(px(3.0))
+                                            .rounded_full()
+                                            .bg(primary),
+                                    )
                                 })
                                 .on_click(move |_, _, cx| {
                                     let game_id = game_id.clone();
@@ -172,7 +177,7 @@ pub fn render_sidebar(
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .font_weight(if is_active {
                                                         FontWeight::SEMIBOLD
                                                     } else {
@@ -308,9 +313,10 @@ pub fn render_sidebar(
                         .child(
                             h_flex()
                                 .id("nav-settings")
+                                .relative()
                                 .w_full()
                                 .h_9()
-                                .px_2p5()
+                                .px_3()
                                 .gap_2p5()
                                 .items_center()
                                 .when(collapsed, |this| {
@@ -324,15 +330,21 @@ pub fn render_sidebar(
                                 } else {
                                     transparent
                                 })
-                                .border_1()
-                                .border_color(if settings_active {
-                                    active_nav_border
-                                } else {
-                                    transparent
-                                })
                                 .cursor_pointer()
                                 .when(!settings_active, |this| {
                                     this.hover(move |style| style.bg(hover_bg))
+                                })
+                                .when(settings_active, |this| {
+                                    this.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_2()
+                                            .bottom_2()
+                                            .w(px(3.0))
+                                            .rounded_full()
+                                            .bg(primary),
+                                    )
                                 })
                                 .on_click(move |_, _, cx| {
                                     settings_view.update(cx, |this, cx| {
@@ -348,7 +360,7 @@ pub fn render_sidebar(
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(if settings_active {
                                                 FontWeight::SEMIBOLD
                                             } else {

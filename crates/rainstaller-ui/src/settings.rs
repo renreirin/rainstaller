@@ -14,7 +14,7 @@ use gpui_kit::{
         tab::{Tab, TabBar},
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 use rainstaller_core::{APP_VERSION, CatalogSource, DEFAULT_CATALOG_URL};
 
@@ -42,7 +42,7 @@ fn section_heading(title: &'static str, fg: Hsla) -> impl IntoElement {
     div()
         .px_1()
         .mb_2()
-        .text_sm()
+        .text_base()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .child(title)
@@ -95,6 +95,10 @@ pub fn render_settings(
             .as_ref()
             .and_then(|m| m.fetched_at.as_deref()),
     );
+
+    let game_noun = if game_count == 1 { "game" } else { "games" };
+    let mod_noun = if mod_count == 1 { "mod" } else { "mods" };
+    let counts_label = format!("{game_count} {game_noun} · {mod_count} {mod_noun}");
 
     let (source_label, source_bg, source_fg) = match app.catalog_source {
         CatalogSource::Remote => ("Remote", palette.badge_success_bg, palette.badge_success_fg),
@@ -158,14 +162,14 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Theme"),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(rems(0.9))
                                         .text_color(muted_fg)
                                         .child("Match Windows or choose a fixed mode"),
                                 ),
@@ -174,7 +178,6 @@ pub fn render_settings(
                 .child(
                     TabBar::new("settings-theme")
                         .segmented()
-                        .small()
                         .selected_index(theme_index)
                         .child(Tab::new().label("System"))
                         .child(Tab::new().label("Light"))
@@ -218,20 +221,20 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Window backdrop"),
                                 )
                                 .child(
-                                    div().text_xs().text_color(muted_fg).child(
+                                    div().text_size(rems(0.9)).text_color(muted_fg).child(
                                         "Windows 11 translucent surface material",
                                     ),
                                 )
                                 .when(effective != requested, |this| {
                                     this.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(rems(0.84))
                                             .text_color(warning)
                                             .child(format!("Using {} (fallback)", effective.label())),
                                     )
@@ -241,7 +244,6 @@ pub fn render_settings(
                 .child(
                     TabBar::new("settings-backdrop")
                         .segmented()
-                        .small()
                         .selected_index(backdrop_index)
                         .child(Tab::new().label("Mica"))
                         .child(Tab::new().label("Mica Alt"))
@@ -363,8 +365,8 @@ pub fn render_settings(
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_base()
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(fg)
                                                     .child(game.name.clone()),
                                             )
@@ -388,7 +390,7 @@ pub fn render_settings(
                                             .min_w_0()
                                             .truncate()
                                             .font_family(mono_family.clone())
-                                            .text_xs()
+                                            .text_size(rems(0.85))
                                             .text_color(muted_fg)
                                             .child(path_text),
                                     ),
@@ -482,14 +484,14 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Catalog URL"),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(rems(0.9))
                                         .text_color(muted_fg)
                                         .child("Remote HTTPS mod catalog endpoint"),
                                 ),
@@ -547,9 +549,9 @@ pub fn render_settings(
                         .child(
                             div()
                                 .font_family(mono_family.clone())
-                                .text_xs()
+                                .text_size(rems(0.85))
                                 .text_color(muted_fg)
-                                .child(format!("{game_count} games · {mod_count} mods")),
+                                .child(counts_label),
                         )
                         .child(
                             div()
@@ -668,12 +670,12 @@ pub fn render_settings(
                         .child(
                             div()
                                 .font_family(mono_family)
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child(format!("Rainstaller v{APP_VERSION}")),
                         )
-                        .child(div().text_xs().text_color(muted_fg).child(
+                        .child(div().text_size(rems(0.9)).text_color(muted_fg).child(
                             "Zero-vault Managed Toggle engine — disabled mods and original backups live in <game>/.rainstaller/.",
                         )),
                 ),
@@ -697,8 +699,8 @@ pub fn render_settings(
                         ))
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child("Keyboard shortcuts"),
                         ),
@@ -733,21 +735,22 @@ pub fn render_settings(
                 .max_w(px(780.0))
                 .mx_auto()
                 .px_7()
-                .py_6()
+                .pt_6()
+                .pb_12()
                 .gap_6()
                 .child(
                     v_flex()
                         .gap_1()
                         .child(
                             div()
-                                .text_xl()
+                                .text_size(rems(1.64))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child("Settings"),
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(rems(0.92))
                                 .text_color(muted_fg)
                                 .child("Configure appearance, game folders, and catalog source."),
                         ),
