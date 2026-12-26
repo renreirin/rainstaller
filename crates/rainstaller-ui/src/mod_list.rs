@@ -3,8 +3,9 @@ use std::sync::Arc;
 use gpui_kit::{
     AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle,
+    UniformListScrollHandle, Window,
     assets::IconName,
+    base::transition,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
@@ -33,6 +34,7 @@ struct RowSnapshot {
     item: MergedModItem,
     op: Option<ModOpState>,
     selected: bool,
+    hovered: bool,
     is_last: bool,
 }
 
@@ -208,9 +210,10 @@ pub fn render_mod_list(
     view: Entity<RainstallerWindow>,
     app: &AppModel,
     ops: &OpsModel,
+    hovered_mod_id: Option<&str>,
     list_scroll: &UniformListScrollHandle,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let palette = theme::shell_palette(cx);
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
@@ -457,10 +460,12 @@ pub fn render_mod_list(
                     .map(|(ix, item)| {
                         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
                         let selected = selected_id == Some(item.id.as_str());
+                        let hovered = hovered_mod_id == Some(item.id.as_str());
                         RowSnapshot {
                             item,
                             op,
                             selected,
+                            hovered,
                             is_last: ix + 1 == total,
                         }
                     })
@@ -478,11 +483,14 @@ pub fn render_mod_list(
                 .min_h_0()
                 .size_full()
                 .child(
-                    uniform_list("mod-list", count, move |range, _window, cx| {
+                    uniform_list("mod-list", count, move |range, window, cx| {
                         range
                             .filter_map(|ix| {
                                 let snap = list_rows.get(ix)?;
-                                Some(render_mod_row(list_view.clone(), snap, cx).into_any_element())
+                                Some(
+                                    render_mod_row(list_view.clone(), snap, window, cx)
+                                        .into_any_element(),
+                                )
                             })
                             .collect::<Vec<_>>()
                     })
@@ -522,9 +530,11 @@ pub fn render_mod_list(
 fn render_mod_row(
     view: Entity<RainstallerWindow>,
     snap: &RowSnapshot,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let palette = theme::shell_palette(cx);
+    let fast = theme::fast_transition(cx);
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
     let primary = cx.theme().primary;
@@ -538,6 +548,35 @@ fn render_mod_row(
     let is_downloading =
         has_progress || op.is_some_and(|op| op.stage.eq_ignore_ascii_case("downloading"));
     let is_installed = item.installed.is_some();
+
+    let sel_t = transition(
+        (SharedString::from(format!("row-sel-{}", item.id)), "sel"),
+        if snap.selected { 1.0_f32 } else { 0.0_f32 },
+        fast.clone(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let hov_t = transition(
+        (SharedString::from(format!("row-hov-{}", item.id)), "hov"),
+        if snap.hovered && !snap.selected {
+            1.0_f32
+        } else {
+            0.0_f32
+        },
+        fast.clone(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let prog_op = transition(
+        (SharedString::from(format!("row-prog-op-{}", item.id)), "op"),
+        if op.is_some() { 1.0_f32 } else { 0.0_f32 },
+        fast,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
 
     let (tile_bg, tile_border, tile_fg) = match item.status {
         ModStatus::MissingPayload if is_installed => (
@@ -579,20 +618,37 @@ fn render_mod_row(
     };
 
     let row_view = view.clone();
+    let hover_view = view.clone();
+    let hover_mod_id = item.id.clone();
     let row_mod_id = item.id.clone();
     let action_btn =
         render_contextual_action(view.clone(), item, is_busy, is_downloading, "row", false);
     let switch_game_id = item.game_id.clone();
     let switch_mod_id = item.id.clone();
     let switch_view = view;
-    let row_bg = if snap.selected {
-        palette.row_selected_bg
+    let row_bg = if sel_t >= hov_t && sel_t > 0.001 {
+        Hsla {
+            a: palette.row_selected_bg.a * sel_t,
+            ..palette.row_selected_bg
+        }
+    } else if hov_t > 0.001 {
+        Hsla {
+            a: palette.row_hover_bg.a * hov_t,
+            ..palette.row_hover_bg
+        }
     } else {
         transparent
     };
-    let row_hover_bg = palette.row_hover_bg;
+    let row_border = if sel_t > 0.001 {
+        Hsla {
+            a: palette.row_selected_border.a * sel_t,
+            ..palette.row_selected_border
+        }
+    } else {
+        transparent
+    };
 
-    let mut row = h_flex()
+    let row = h_flex()
         .id(SharedString::from(format!("mod-row-{}", item.id)))
         .w_full()
         .h(MOD_ROW_HEIGHT)
@@ -603,33 +659,38 @@ fn render_mod_row(
         .justify_between()
         .relative()
         .border_1()
+        .border_color(row_border)
         .bg(row_bg)
         .cursor_pointer()
+        .on_hover(move |is_hovered, _, cx| {
+            let hovered = *is_hovered;
+            let mod_id = hover_mod_id.clone();
+            hover_view.update(cx, |this, cx| {
+                if hovered {
+                    this.set_hovered_mod(Some(mod_id), None, cx);
+                } else {
+                    this.set_hovered_mod(None, Some(&mod_id), cx);
+                }
+            });
+        })
         .on_click(move |_, _, cx| {
             let mod_id = row_mod_id.clone();
             row_view.update(cx, |this, cx| {
                 this.select_mod(mod_id, cx);
             });
+        })
+        .when(!snap.is_last && sel_t < 0.99, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .bottom(px(-1.0))
+                    .left(px(62.0))
+                    .right(px(16.0))
+                    .h(px(1.0))
+                    .bg(palette.divider)
+                    .opacity(1.0 - sel_t),
+            )
         });
-
-    if snap.selected {
-        row = row.border_color(palette.row_selected_border);
-    } else {
-        row = row
-            .border_color(transparent)
-            .hover(move |style| style.bg(row_hover_bg))
-            .when(!snap.is_last, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom(px(-1.0))
-                        .left(px(62.0))
-                        .right(px(16.0))
-                        .h(px(1.0))
-                        .bg(palette.divider),
-                )
-            });
-    }
 
     row.child(
         h_flex()
@@ -790,13 +851,19 @@ fn render_mod_row(
     )
     .when_some(op, |this, op| {
         this.child(
-            div().absolute().bottom_0().left_0().right_0().child(
-                Progress::new(SharedString::from(format!("mod-prog-{}", item.id)))
-                    .with_size(Size::Size(px(3.0)))
-                    .color(primary)
-                    .value(op.percent as f32)
-                    .loading(!has_progress),
-            ),
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .opacity(prog_op)
+                .child(
+                    Progress::new(SharedString::from(format!("mod-prog-{}", item.id)))
+                        .with_size(Size::Size(px(3.0)))
+                        .color(primary)
+                        .value(op.percent as f32)
+                        .loading(!has_progress),
+                ),
         )
     })
 }

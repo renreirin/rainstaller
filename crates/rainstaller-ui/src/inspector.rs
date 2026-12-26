@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use gpui_kit::{
     App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
+    base::{Presence, transition},
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
@@ -28,15 +29,51 @@ pub const INSPECTOR_WIDTH: Pixels = px(380.0);
 
 pub fn render_inspector(
     view: Entity<RainstallerWindow>,
-    app: &AppModel,
-    ops: &OpsModel,
+    app_entity: &Entity<AppModel>,
+    ops_entity: &Entity<OpsModel>,
     files_open: bool,
-    cx: &App,
-) -> Option<impl IntoElement> {
-    if !app.inspector_open {
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<impl IntoElement + use<>> {
+    let want_open = {
+        let app = app_entity.read(cx);
+        app.inspector_open && app.selected_mod().is_some()
+    };
+    let presence = Presence::new("mod-inspector", want_open)
+        .transition(theme::normal_transition(cx))
+        .sample(window, cx);
+    if !presence.should_render() {
         return None;
     }
-    let item = app.selected_mod()?;
+    let progress = presence.progress.clamp(0.0, 1.0);
+
+    let (item, op, dep_lookup, verify_result) = {
+        let app = app_entity.read(cx);
+        let ops = ops_entity.read(cx);
+        let item = app.selected_mod()?;
+        let op = ops.op_for_game(&item.game_id, &item.id).cloned();
+        let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty() {
+            HashMap::new()
+        } else {
+            app.merged_mods(&item.game_id)
+                .into_iter()
+                .map(|m| (m.id.clone(), m))
+                .collect()
+        };
+        let verify_result = app.verify_result(&item.game_id, &item.id).cloned();
+        (item, op, dep_lookup, verify_result)
+    };
+    let op = op.as_ref();
+    let verify_result = verify_result.as_ref();
+    let prog_op = transition(
+        (SharedString::from(format!("insp-prog-op-{}", item.id)), "op"),
+        if op.is_some() { 1.0_f32 } else { 0.0_f32 },
+        theme::fast_transition(cx),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
     let palette = theme::shell_palette(cx);
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
@@ -46,7 +83,6 @@ pub fn render_inspector(
     let mono_family = cx.theme().mono_font_family.clone();
     let hover_bg = palette.row_hover_bg;
 
-    let op = ops.op_for_game(&item.game_id, &item.id);
     let is_busy = op.is_some();
     let has_progress = op.is_some_and(|op| op.progress.is_some());
     let is_downloading =
@@ -104,21 +140,11 @@ pub fn render_inspector(
         "No description provided.".to_string()
     };
 
-    let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty() {
-        HashMap::new()
-    } else {
-        app.merged_mods(&item.game_id)
-            .into_iter()
-            .map(|m| (m.id.clone(), m))
-            .collect()
-    };
-
     let files = item
         .installed
         .as_ref()
         .map(|i| i.files.as_slice())
         .unwrap_or(&[]);
-    let verify_result = app.verify_result(&item.game_id, &item.id);
     let files_toggle_view = view.clone();
 
     let header = v_flex()
@@ -323,6 +349,7 @@ pub fn render_inspector(
             this.child(
                 v_flex()
                     .gap_1p5()
+                    .opacity(prog_op)
                     .child(
                         Progress::new(SharedString::from(format!("insp-prog-{}", item.id)))
                             .with_size(Size::XSmall)
@@ -810,29 +837,38 @@ pub fn render_inspector(
     });
 
     Some(
-        v_flex()
-            .w(INSPECTOR_WIDTH)
-            .flex_shrink_0()
+        div()
             .h_full()
             .min_h_0()
-            .border_l_1()
-            .border_color(palette.divider)
-            .bg(palette.sheet_bg)
-            .child(header)
+            .flex_shrink_0()
+            .overflow_hidden()
+            .w(INSPECTOR_WIDTH * progress)
+            .opacity(progress)
             .child(
                 v_flex()
-                    .id("inspector-scroll")
-                    .flex_1()
+                    .w(INSPECTOR_WIDTH)
+                    .flex_shrink_0()
+                    .h_full()
                     .min_h_0()
-                    .px_4()
-                    .pb_5()
-                    .gap_3()
-                    .overflow_y_scrollbar()
-                    .child(status_card)
-                    .child(about_card)
-                    .when_some(deps_card, |this, el| this.child(el))
-                    .when_some(files_card, |this, el| this.child(el))
-                    .when_some(maintenance_card, |this, el| this.child(el)),
+                    .border_l_1()
+                    .border_color(palette.divider)
+                    .bg(palette.sheet_bg)
+                    .child(header)
+                    .child(
+                        v_flex()
+                            .id("inspector-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .px_4()
+                            .pb_5()
+                            .gap_3()
+                            .overflow_y_scrollbar()
+                            .child(status_card)
+                            .child(about_card)
+                            .when_some(deps_card, |this, el| this.child(el))
+                            .when_some(files_card, |this, el| this.child(el))
+                            .when_some(maintenance_card, |this, el| this.child(el)),
+                    ),
             ),
     )
 }

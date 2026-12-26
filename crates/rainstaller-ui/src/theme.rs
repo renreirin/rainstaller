@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use gpui_kit::{
     App, Global, Hsla, Pixels, Rgba, Window, WindowBackgroundAppearance,
-    component::{Theme, ThemeMode},
-    px, rgba,
+    base::{Easing, Spring, Transition},
+    component::{ActiveTheme as _, Theme, ThemeMode},
+    px, rems, rgba,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -453,10 +456,85 @@ pub fn apply_windows_backdrop(_hwnd_val: isize, _mode: BackdropMode, _is_dark: b
     BackdropMode::Solid
 }
 
+/// Native Win11 motion timing: crisp 120–160ms ease-out with zero bounce/overshoot.
+pub const MOTION_FAST_MS: u64 = 120;
+pub const MOTION_NORMAL_MS: u64 = 150;
+pub const MOTION_SLOW_MS: u64 = 160;
+pub const MOTION_SPRING_MS: u64 = 140;
+
+/// Returns `true` when Windows disables client-area animations (reduced motion).
+#[cfg(windows)]
+pub fn system_prefers_reduced_motion() -> bool {
+    use std::ffi::c_void;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+
+    let mut enabled: u32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut u32).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    ok && enabled == 0
+}
+
+#[cfg(not(windows))]
+pub fn system_prefers_reduced_motion() -> bool {
+    false
+}
+
+/// Returns `true` when motion should snap immediately (toggle off or OS reduced motion).
+pub fn effective_reduce_motion(animations_enabled: bool) -> bool {
+    !animations_enabled || system_prefers_reduced_motion()
+}
+
+fn configure_motion_tokens(theme: &mut Theme) {
+    let ease_out =
+        Easing::cubic_bezier(0.16, 1.0, 0.3, 1.0).expect("static ease-out curve is valid");
+    let ease_exit =
+        Easing::cubic_bezier(0.25, 0.0, 0.25, 1.0).expect("static ease-exit curve is valid");
+    theme.motion.duration_fast = Duration::from_millis(MOTION_FAST_MS);
+    theme.motion.duration_normal = Duration::from_millis(MOTION_NORMAL_MS);
+    theme.motion.duration_slow = Duration::from_millis(MOTION_SLOW_MS);
+    theme.motion.easing_enter = ease_out.clone();
+    theme.motion.easing_exit = ease_exit;
+    theme.motion.easing_move = ease_out;
+    // Critically damped (1.0) = zero bounce / overshoot on Switch thumb and controls.
+    theme.motion.spring_control = Spring::new(Duration::from_millis(MOTION_SPRING_MS)).with_damping(1.0);
+    theme.motion.spring_move = Spring::new(Duration::from_millis(MOTION_SPRING_MS))
+        .with_damping(1.0)
+        .with_epsilon(0.1);
+    theme.motion.distance_short = rems(0.25);
+}
+
+/// Apply the app's native 120–160ms ease-out motion policy and reduced-motion flag.
+pub fn apply_motion_policy(animations_enabled: bool, cx: &mut App) {
+    cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
+    Theme::update(cx, configure_motion_tokens);
+}
+
+/// Crisp 120ms ease-out transition for pills, row hover/selection, and fades.
+pub fn fast_transition(cx: &App) -> Transition {
+    let motion = cx.theme().motion_tokens();
+    Transition::new(motion.duration_fast).easing(motion.easing_move.clone())
+}
+
+/// Crisp 150ms ease-out transition for inspector and dialog open/close.
+pub fn normal_transition(cx: &App) -> Transition {
+    let motion = cx.theme().motion_tokens();
+    Transition::new(motion.duration_normal).easing(motion.easing_enter.clone())
+}
+
 /// Apply resolved theme preference, backdrop, Windows accent, and Win11 Fluent tokens to GPUI Kit.
 pub fn apply_fluent_theme(
     pref: ThemePreference,
     backdrop: BackdropMode,
+    animations_enabled: bool,
     cx: &mut App,
 ) -> ShellPalette {
     let (system_is_dark, accent_argb) = read_windows_appearance();
@@ -597,8 +675,10 @@ pub fn apply_fluent_theme(
         theme.colors.danger = palette.badge_danger_fg;
         theme.colors.danger_foreground = danger_fg;
         theme.colors.info = accent;
+        configure_motion_tokens(theme);
     });
 
+    cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
     cx.set_global(palette);
     palette
 }
@@ -677,5 +757,14 @@ mod tests {
         assert_ne!(dark_solid.badge_success_fg, light_solid.badge_success_fg);
         assert_ne!(dark_solid.badge_warning_fg, light_solid.badge_warning_fg);
         assert_ne!(dark_solid.badge_danger_fg, light_solid.badge_danger_fg);
+    }
+
+    #[test]
+    fn effective_reduce_motion_honors_toggle_and_bounds() {
+        assert!(effective_reduce_motion(false));
+        assert!((120..=160).contains(&MOTION_FAST_MS));
+        assert!((120..=160).contains(&MOTION_NORMAL_MS));
+        assert!((120..=160).contains(&MOTION_SLOW_MS));
+        assert!((120..=160).contains(&MOTION_SPRING_MS));
     }
 }

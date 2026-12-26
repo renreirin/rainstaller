@@ -11,6 +11,7 @@ use gpui_kit::{
         input::{Input, InputState},
         kbd::Kbd,
         scroll::ScrollableElement as _,
+        switch::Switch,
         tab::{Tab, TabBar},
         v_flex,
     },
@@ -127,9 +128,11 @@ pub fn render_settings(
 
     let theme_view = view.clone();
     let backdrop_view = view.clone();
+    let anim_view = view.clone();
     let save_view = view.clone();
     let reset_url_view = view.clone();
     let refresh_view = view.clone();
+    let os_reduced = theme::system_prefers_reduced_motion();
 
     let appearance_card = v_flex()
         .rounded(theme::RADIUS_CARD)
@@ -256,6 +259,66 @@ pub fn render_settings(
                             };
                             backdrop_view.update(cx, |this, cx| {
                                 this.set_backdrop_mode(mode, window, cx);
+                            });
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .px_4()
+                .py_3p5()
+                .border_t_1()
+                .border_color(palette.divider)
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .items_center()
+                        .child(icon_tile(
+                            IconName::Sparkles,
+                            muted_fg,
+                            palette.surface_subtle,
+                            palette.divider,
+                        ))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child("Animations"),
+                                )
+                                .child(
+                                    div().text_size(rems(0.9)).text_color(muted_fg).child(
+                                        "Subtle ease-out transitions for navigation, toggles, and panels",
+                                    ),
+                                )
+                                .when(os_reduced, |this| {
+                                    this.child(
+                                        div()
+                                            .text_size(rems(0.84))
+                                            .text_color(warning)
+                                            .child("Paused while Windows animation effects are off"),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-animations")
+                        .checked(app.animations_enabled)
+                        .color(cx.theme().primary)
+                        .accessibility_label("Toggle animations")
+                        .on_change(move |checked, _, cx| {
+                            let enabled = *checked;
+                            anim_view.update(cx, |this, cx| {
+                                this.set_animations_enabled(enabled, cx);
                             });
                         }),
                 ),

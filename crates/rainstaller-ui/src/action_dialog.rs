@@ -10,7 +10,7 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
-        dialog::{DialogFooter, DialogId},
+        dialog::{DialogEntrance, DialogFooter, DialogId},
         h_flex,
         scroll::ScrollableElement as _,
         v_flex,
@@ -95,6 +95,7 @@ pub fn open_pending_dialog(
         let base = dialog
             .width(px(460.0))
             .centered()
+            .entrance(DialogEntrance::FadeSlide)
             .overlay_closable(true)
             .keyboard(true)
             .on_close(move |_, _, cx| {

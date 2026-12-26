@@ -48,6 +48,7 @@ pub struct RainstallerWindow {
     pub focus_handle: FocusHandle,
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
+    hovered_mod_id: Option<String>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
     _event_task: Task<()>,
@@ -85,6 +86,7 @@ fn apply_appearance_to_window(
     window: &mut Window,
     theme_pref: ThemePreference,
     requested_backdrop: BackdropMode,
+    animations_enabled: bool,
     cx: &mut App,
 ) -> BackdropMode {
     let (system_is_dark, _) = theme::read_windows_appearance();
@@ -93,7 +95,7 @@ fn apply_appearance_to_window(
         .map(|hwnd| theme::apply_windows_backdrop(hwnd, requested_backdrop, is_dark))
         .unwrap_or(BackdropMode::Solid);
     window.set_background_appearance(effective.window_background());
-    theme::apply_fluent_theme(theme_pref, effective, cx);
+    theme::apply_fluent_theme(theme_pref, effective, animations_enabled, cx);
     effective
 }
 
@@ -102,7 +104,7 @@ impl RainstallerWindow {
         let initial_pref = ThemePreference::System;
         let initial_backdrop = BackdropMode::Mica;
         let effective_backdrop =
-            apply_appearance_to_window(window, initial_pref, initial_backdrop, cx);
+            apply_appearance_to_window(window, initial_pref, initial_backdrop, true, cx);
 
         let app = cx.new(|_| {
             let mut model = AppModel::new(engine.clone());
@@ -206,6 +208,7 @@ impl RainstallerWindow {
             focus_handle,
             inspector_files_open: false,
             active_dialog_id: None,
+            hovered_mod_id: None,
             window_handle,
             _subscriptions: subscriptions,
             _event_task: event_task,
@@ -260,7 +263,7 @@ impl RainstallerWindow {
             };
             let _ = this.update(cx, |this, cx| {
                 let mut sync_url: Option<String> = None;
-                let mut sync_theme: Option<(ThemePreference, BackdropMode)> = None;
+                let mut sync_theme: Option<(ThemePreference, BackdropMode, bool)> = None;
                 let handle = this.window_handle;
 
                 this.app.update(cx, |app, cx| {
@@ -269,9 +272,11 @@ impl RainstallerWindow {
 
                     if let Ok(cfg) = settings {
                         let pref = ThemePreference::from(cfg.theme);
+                        let anim = cfg.animations;
                         sync_url = Some(cfg.catalog_url.clone());
-                        sync_theme = Some((pref, app.requested_backdrop));
+                        sync_theme = Some((pref, app.requested_backdrop, anim));
                         app.theme_pref = pref;
+                        app.animations_enabled = anim;
                         app.config = cfg;
                     }
 
@@ -318,9 +323,9 @@ impl RainstallerWindow {
                                 input.set_value(url, window, cx);
                             });
                         }
-                        if let Some((pref, req_backdrop)) = sync_theme {
+                        if let Some((pref, req_backdrop, anim)) = sync_theme {
                             let effective =
-                                apply_appearance_to_window(window, pref, req_backdrop, cx);
+                                apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
                             app_entity.update(cx, |app, cx| {
                                 app.effective_backdrop = effective;
                                 cx.notify();
@@ -336,15 +341,75 @@ impl RainstallerWindow {
     }
 
     pub fn sync_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (pref, req_backdrop) = {
+        let (pref, req_backdrop, anim) = {
             let app = self.app.read(cx);
-            (app.theme_pref, app.requested_backdrop)
+            (app.theme_pref, app.requested_backdrop, app.animations_enabled)
         };
-        let effective = apply_appearance_to_window(window, pref, req_backdrop, cx);
+        let effective = apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
         self.app.update(cx, |app, cx| {
             app.effective_backdrop = effective;
             cx.notify();
         });
+    }
+
+    pub fn set_hovered_mod(
+        &mut self,
+        mod_id: Option<String>,
+        leaving_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match (mod_id, leaving_id) {
+            (Some(id), _) => Some(id),
+            (None, Some(id)) => {
+                if self.hovered_mod_id.as_deref() == Some(id) {
+                    None
+                } else {
+                    return;
+                }
+            }
+            (None, None) => None,
+        };
+        if self.hovered_mod_id != next {
+            self.hovered_mod_id = next;
+            cx.notify();
+        }
+    }
+
+    pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.animations_enabled = enabled;
+            cx.notify();
+        });
+        theme::apply_motion_policy(enabled, cx);
+
+        let engine = self.engine(cx);
+        let handle = self.window_handle;
+        let patch = ConfigPatch {
+            animations: Some(enabled),
+            ..ConfigPatch::default()
+        };
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(cfg) => {
+                    this.app.update(cx, |app, cx| {
+                        app.config = cfg;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    push_toast(
+                        handle,
+                        Notification::error(err.to_string()).title("Failed to save preference"),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -1623,22 +1688,37 @@ impl RainstallerWindow {
             )
     }
 
-    fn render_game_workspace(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_game_workspace(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let view = cx.entity();
-        let app = self.app.read(cx);
-        let ops = self.ops.read(cx);
-        let active_game_id = app.active_game().map(|g| g.id.clone());
-        let counts = active_game_id
-            .as_deref()
-            .map(|id| app.counts_for_game(id))
-            .unwrap_or_default();
+        let hovered = self.hovered_mod_id.as_deref();
+        let (header_el, toolbar_el, list_el) = {
+            let app = self.app.read(cx);
+            let ops = self.ops.read(cx);
+            let active_game_id = app.active_game().map(|g| g.id.clone());
+            let counts = active_game_id
+                .as_deref()
+                .map(|id| app.counts_for_game(id))
+                .unwrap_or_default();
 
-        let header_el = game_header::render_game_header(view.clone(), app, cx);
-        let toolbar_el =
-            mod_toolbar::render_mod_toolbar(view.clone(), app, &self.search_input, counts, cx);
-        let list_el = mod_list::render_mod_list(view.clone(), app, ops, &self.list_scroll, cx);
-        let inspector_el =
-            inspector::render_inspector(view, app, ops, self.inspector_files_open, cx);
+            let header_el = game_header::render_game_header(view.clone(), app, cx);
+            let toolbar_el =
+                mod_toolbar::render_mod_toolbar(view.clone(), app, &self.search_input, counts, cx);
+            let list_el =
+                mod_list::render_mod_list(view.clone(), app, ops, hovered, &self.list_scroll, cx);
+            (header_el, toolbar_el, list_el)
+        };
+        let inspector_el = inspector::render_inspector(
+            view,
+            &self.app,
+            &self.ops,
+            self.inspector_files_open,
+            window,
+            cx,
+        );
 
         h_flex()
             .flex_1()
@@ -1673,18 +1753,14 @@ impl RainstallerWindow {
 }
 
 impl Render for RainstallerWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::shell_palette(cx);
         let view = cx.entity();
         let active_view = self.app.read(cx).active_view;
-        let sidebar_el = {
-            let app = self.app.read(cx);
-            let ops = self.ops.read(cx);
-            sidebar::render_sidebar(view, app, ops, cx)
-        };
+        let sidebar_el = sidebar::render_sidebar(view, &self.app, &self.ops, window, cx);
 
         let content_body = match active_view {
-            WorkspaceView::Game => self.render_game_workspace(cx).into_any_element(),
+            WorkspaceView::Game => self.render_game_workspace(window, cx).into_any_element(),
             WorkspaceView::Settings => self.render_settings_workspace(cx).into_any_element(),
         };
 

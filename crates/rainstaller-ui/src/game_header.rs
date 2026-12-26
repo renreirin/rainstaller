@@ -24,7 +24,7 @@ pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app: &AppModel,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let palette = theme::shell_palette(cx);
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;

@@ -21,7 +21,7 @@ pub fn render_mod_toolbar(
     search_input: &Entity<InputState>,
     counts: GameCounts,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let selected_index = match app.filter {
         ModFilter::All => 0,
         ModFilter::Installed => 1,
