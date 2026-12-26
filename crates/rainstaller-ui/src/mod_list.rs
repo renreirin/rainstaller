@@ -385,7 +385,7 @@ pub fn render_mod_list(
         filtered
             .into_iter()
             .map(|item| {
-                let op = ops.op_for(&item.id).cloned();
+                let op = ops.op_for_game(&item.game_id, &item.id).cloned();
                 let selected = selected_id == Some(item.id.as_str());
                 RowSnapshot { item, op, selected }
             })

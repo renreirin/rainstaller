@@ -684,8 +684,15 @@ impl OpsModel {
         self.busy_mods.contains_key(mod_id)
     }
 
+    #[cfg(test)]
     pub fn op_for(&self, mod_id: &str) -> Option<&ModOpState> {
         self.busy_mods.get(mod_id)
+    }
+
+    pub fn op_for_game(&self, game_id: &str, mod_id: &str) -> Option<&ModOpState> {
+        self.busy_mods
+            .get(mod_id)
+            .filter(|op| op.game_id.is_empty() || op.game_id == game_id)
     }
 
     pub fn active_summary(&self) -> (usize, Option<f64>) {
@@ -1002,6 +1009,34 @@ mod tests {
         assert_eq!(ops.active_summary(), (0, None));
         assert!(!ops.is_busy("mod-1"));
         assert!(!ops.is_busy("mod-2"));
+    }
+
+    #[test]
+    fn ops_model_op_for_game_scopes_to_game_id_or_empty() {
+        let mut ops = OpsModel::new();
+        let _tok = ops.begin_op("gtfo".into(), "shared-mod".into(), "installing", "Working");
+        assert!(ops.op_for_game("gtfo", "shared-mod").is_some());
+        assert!(ops.op_for_game("ror2", "shared-mod").is_none());
+
+        // When multiple games have active ops, an unmatched download progress event has empty game_id.
+        ops.begin_game_op("ror2");
+        ops.apply_download_progress(DownloadProgress {
+            mod_id: "ambiguous-dep".into(),
+            bytes_downloaded: 10,
+            total_bytes: 100,
+            percent: 10.0,
+            speed_bytes_per_sec: 10.0,
+            eta_seconds: 9.0,
+        });
+        assert_eq!(
+            ops.op_for("ambiguous-dep").expect("ambiguous-dep").game_id,
+            ""
+        );
+        assert!(ops.op_for_game("gtfo", "ambiguous-dep").is_some());
+        assert!(ops.op_for_game("ror2", "ambiguous-dep").is_some());
+
+        ops.finish_op("shared-mod");
+        ops.finish_game_op("ror2");
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub fn render_inspector(
     let mono_family = cx.theme().mono_font_family.clone();
     let hover_bg = palette.row_hover_bg;
 
-    let op = ops.op_for(&item.id);
+    let op = ops.op_for_game(&item.game_id, &item.id);
     let is_busy = op.is_some();
     let has_progress = op.is_some_and(|op| op.progress.is_some());
     let is_downloading =

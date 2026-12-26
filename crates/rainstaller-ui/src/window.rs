@@ -116,9 +116,17 @@ impl RainstallerWindow {
         let catalog_url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
         let list_scroll = UniformListScrollHandle::new();
         let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
         let window_handle = window.window_handle();
 
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            if let Some(target) = window.focus_lost_restore_target(cx) {
+                target.focus(window, cx);
+            } else if !window.has_active_dialog(cx) {
+                this.focus_handle.focus(window, cx);
+            }
+        }));
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_in(&app, window, |this, app, window, cx| {
             let needs_sync =
@@ -363,6 +371,10 @@ impl RainstallerWindow {
     }
 
     pub fn select_mod(&mut self, mod_id: String, cx: &mut Context<Self>) {
+        let changed = self.app.read(cx).selected_mod_id.as_deref() != Some(mod_id.as_str());
+        if changed {
+            self.inspector_files_open = false;
+        }
         self.app.update(cx, |app, cx| {
             app.selected_mod_id = Some(mod_id);
             app.inspector_open = true;
@@ -410,6 +422,9 @@ impl RainstallerWindow {
     }
 
     pub fn refresh_catalog(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.app.read(cx).catalog_loading {
+            return;
+        }
         let engine = self.engine(cx);
         let game_folders = self.app.read(cx).config.game_folders.clone();
         self.app.update(cx, |app, cx| {
@@ -489,8 +504,11 @@ impl RainstallerWindow {
     }
 
     pub fn select_game(&mut self, game_id: String, cx: &mut Context<Self>) {
+        let changed = self.app.read(cx).selected_game_id.as_deref() != Some(game_id.as_str());
+        if changed {
+            self.inspector_files_open = false;
+        }
         self.app.update(cx, |app, cx| {
-            let changed = app.selected_game_id.as_deref() != Some(game_id.as_str());
             app.active_view = WorkspaceView::Game;
             app.selected_game_id = Some(game_id.clone());
             if changed {
@@ -639,6 +657,10 @@ impl RainstallerWindow {
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine(cx);
+        self.ops.update(cx, |ops, cx| {
+            ops.begin_game_op(&game_id);
+            cx.notify();
+        });
         let gid = game_id.clone();
         let target_for_intent = target_path.clone();
         let rx = bridge::spawn_tokio(async move {
@@ -683,37 +705,55 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| match res {
-                Ok((cfg, (folder, state, _err))) => {
-                    this.app.update(cx, |app, cx| {
-                        app.pending_dialog = None;
-                        if let Some(cfg) = cfg {
-                            app.config = cfg;
-                        }
-                        app.game_folders.insert(game_id.clone(), folder);
-                        if let Some(gs) = state {
-                            app.game_states.insert(game_id.clone(), gs);
-                        }
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_game_op(&game_id);
                         cx.notify();
                     });
-                }
-                Err(err) => {
-                    this.app.update(cx, |app, cx| {
-                        if app.pending_dialog.take().is_some() {
-                            cx.notify();
-                        }
-                    });
-                    this.handle_app_error(
-                        &game_id,
-                        None,
-                        err,
-                        ErrorIntent::FolderSwitch {
-                            target_path: target_for_intent,
-                        },
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Folder switch task terminated unexpectedly.")
+                            .title("Folder change failed"),
                         cx,
                     );
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.ops.update(cx, |ops, cx| {
+                    ops.finish_game_op(&game_id);
+                    cx.notify();
+                });
+                match res {
+                    Ok((cfg, (folder, state, _err))) => {
+                        this.app.update(cx, |app, cx| {
+                            app.pending_dialog = None;
+                            if let Some(cfg) = cfg {
+                                app.config = cfg;
+                            }
+                            app.game_folders.insert(game_id.clone(), folder);
+                            if let Some(gs) = state {
+                                app.game_states.insert(game_id.clone(), gs);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        this.app.update(cx, |app, cx| {
+                            if app.pending_dialog.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                        this.handle_app_error(
+                            &game_id,
+                            None,
+                            err,
+                            ErrorIntent::FolderSwitch {
+                                target_path: target_for_intent,
+                            },
+                            cx,
+                        );
+                    }
                 }
             });
         })
@@ -892,6 +932,11 @@ impl RainstallerWindow {
                 });
                 match res {
                     Ok(()) => {
+                        let key = AppModel::verify_result_key(&game_id, &mod_id);
+                        this.app.update(cx, |app, cx| {
+                            app.verify_results.remove(&key);
+                            cx.notify();
+                        });
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
@@ -953,6 +998,20 @@ impl RainstallerWindow {
                 let handle = this.window_handle;
                 match res {
                     Ok(summary) => {
+                        if !summary.updated.is_empty() {
+                            this.app.update(cx, |app, cx| {
+                                let mut removed = false;
+                                for id in &summary.updated {
+                                    let key = AppModel::verify_result_key(&game_id, id);
+                                    if app.verify_results.remove(&key).is_some() {
+                                        removed = true;
+                                    }
+                                }
+                                if removed {
+                                    cx.notify();
+                                }
+                            });
+                        }
                         if summary.failed.is_empty() {
                             let count = summary.updated.len();
                             if count > 0 {
@@ -1083,16 +1142,29 @@ impl RainstallerWindow {
                     cx.notify();
                 });
                 match res {
-                    Ok(_) => {
-                        let key = AppModel::verify_result_key(&game_id, &mod_id);
-                        this.app.update(cx, |app, cx| {
-                            app.verify_results.remove(&key);
-                            if app.selected_mod_id.as_deref() == Some(mod_id.as_str()) {
+                    Ok(removed_ids) => {
+                        let selected_removed = this.app.update(cx, |app, cx| {
+                            let mut removed_selected =
+                                app.selected_mod_id.as_deref() == Some(mod_id.as_str());
+                            let root_key = AppModel::verify_result_key(&game_id, &mod_id);
+                            app.verify_results.remove(&root_key);
+                            for removed_id in &removed_ids {
+                                let key = AppModel::verify_result_key(&game_id, removed_id);
+                                app.verify_results.remove(&key);
+                                if app.selected_mod_id.as_deref() == Some(removed_id.as_str()) {
+                                    removed_selected = true;
+                                }
+                            }
+                            if removed_selected {
                                 app.selected_mod_id = None;
                                 app.inspector_open = false;
                             }
                             cx.notify();
+                            removed_selected
                         });
+                        if selected_removed {
+                            this.inspector_files_open = false;
+                        }
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
@@ -1649,9 +1721,13 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                let (has_pending, inspector_open) = {
+                let (has_pending, inspector_open, in_game_view) = {
                     let app = this.app.read(cx);
-                    (app.pending_dialog.is_some(), app.inspector_open)
+                    (
+                        app.pending_dialog.is_some(),
+                        app.inspector_open,
+                        app.active_view == WorkspaceView::Game,
+                    )
                 };
                 if has_pending {
                     this.app.update(cx, |app, cx| {
@@ -1660,7 +1736,7 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                if inspector_open {
+                if in_game_view && inspector_open {
                     this.app.update(cx, |app, cx| {
                         app.inspector_open = false;
                         cx.notify();
