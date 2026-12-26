@@ -1,0 +1,372 @@
+use std::path::Path;
+
+use gpui_kit::{
+    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, assets::IconName,
+    component::{
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
+    div, prelude::FluentBuilder as _,
+};
+use rainstaller_core::CatalogSource;
+
+use crate::{
+    state::{self, AppModel},
+    theme,
+    window::RainstallerWindow,
+};
+
+pub fn render_game_header(
+    view: Entity<RainstallerWindow>,
+    app: &AppModel,
+    cx: &App,
+) -> impl IntoElement {
+    let palette = theme::shell_palette(cx);
+    let border_color = cx.theme().border;
+    let fg = cx.theme().foreground;
+    let muted_fg = cx.theme().muted_foreground;
+    let success = cx.theme().success;
+    let warning = cx.theme().warning;
+    let mono_family = cx.theme().mono_font_family.clone();
+    let radius = cx.theme().radius;
+    let hover_bg = palette.row_hover_bg;
+
+    let active_game = app.active_game();
+    let game_id = active_game.map(|g| g.id.clone());
+    let title = active_game
+        .map(|g| g.name.clone())
+        .unwrap_or_else(|| "Rainstaller".to_string());
+    let counts = game_id
+        .as_deref()
+        .map(|id| app.counts_for_game(id))
+        .unwrap_or_default();
+    let folder = game_id
+        .as_deref()
+        .map(|id| app.folder_info(id))
+        .unwrap_or_default();
+    let active_path = folder.active_path().map(Path::to_path_buf);
+    let is_verified = active_path.is_some() && folder.is_verified();
+
+    let refresh_view = view.clone();
+    let update_all_view = view.clone();
+    let update_all_game_id = game_id.clone();
+
+    let header_row = h_flex()
+        .px_5()
+        .py_3()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .border_b_1()
+        .border_color(border_color)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(title),
+                        )
+                        .when(active_game.is_some(), |this| {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(radius)
+                                    .bg(palette.surface_subtle)
+                                    .border_1()
+                                    .border_color(border_color)
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(format!("{}/{} enabled", counts.enabled, counts.all)),
+                            )
+                        }),
+                )
+                .when_some(game_id.clone(), |this, gid| {
+                    let chip_view = view.clone();
+                    let pick_view = view.clone();
+                    let chip_gid = gid.clone();
+                    let pick_gid = gid.clone();
+                    let path_for_click = active_path.clone();
+                    let has_path = active_path.is_some();
+                    let path_label = active_path
+                        .as_deref()
+                        .map(state::compact_path)
+                        .unwrap_or_else(|| "Select game folder".to_string());
+
+                    this.child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .id(SharedString::from(format!("folder-chip-{gid}")))
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(radius)
+                                    .bg(palette.surface_subtle)
+                                    .border_1()
+                                    .border_color(border_color)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(hover_bg))
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(path) = path_for_click.clone() {
+                                            chip_view.update(cx, |this, cx| {
+                                                this.open_folder(path, cx);
+                                            });
+                                        } else {
+                                            let gid = chip_gid.clone();
+                                            chip_view.update(cx, |this, cx| {
+                                                this.pick_game_folder(gid, window, cx);
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        Icon::new(if is_verified {
+                                            IconName::FolderCheck
+                                        } else {
+                                            IconName::TriangleAlert
+                                        })
+                                        .xsmall()
+                                        .text_color(if is_verified { success } else { warning }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono_family.clone())
+                                            .text_xs()
+                                            .text_color(if has_path { muted_fg } else { fg })
+                                            .child(path_label),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("folder-pick-{gid}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(if has_path {
+                                        IconName::Pencil
+                                    } else {
+                                        IconName::FolderOpen
+                                    })
+                                    .tooltip(if has_path {
+                                        "Change game folder"
+                                    } else {
+                                        "Choose game folder"
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        let gid = pick_gid.clone();
+                                        pick_view.update(cx, |this, cx| {
+                                            this.pick_game_folder(gid, window, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                }),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .flex_shrink_0()
+                .child(
+                    Button::new("refresh-catalog")
+                        .outline()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .label("Refresh")
+                        .loading(app.catalog_loading)
+                        .tooltip("Refresh catalog (Ctrl+R)")
+                        .on_click(move |_, _, cx| {
+                            refresh_view.update(cx, |this, cx| {
+                                this.refresh_catalog(true, cx);
+                            });
+                        }),
+                )
+                .when(counts.updates > 0, |this| {
+                    let update_gid = update_all_game_id.clone();
+                    this.child(
+                        Button::new("update-all")
+                            .primary()
+                            .small()
+                            .icon(IconName::ArrowDownToLine)
+                            .label(format!("Update All ({})", counts.updates))
+                            .disabled(app.updating_all)
+                            .on_click(move |_, _, cx| {
+                                if let Some(gid) = update_gid.clone() {
+                                    update_all_view.update(cx, |this, cx| {
+                                        this.update_all(gid, cx);
+                                    });
+                                }
+                            }),
+                    )
+                }),
+        );
+
+    let status_strip = if let Some(err) = app.catalog_error.as_deref() {
+        let retry_view = view.clone();
+        Some(
+            h_flex()
+                .px_5()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .bg(palette.badge_danger_bg)
+                .border_b_1()
+                .border_color(border_color)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .text_color(palette.badge_danger_fg),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(palette.badge_danger_fg)
+                                .child(format!("Catalog error: {err}")),
+                        ),
+                )
+                .child(
+                    Button::new("retry-catalog-error")
+                        .outline()
+                        .xsmall()
+                        .label("Retry")
+                        .on_click(move |_, _, cx| {
+                            retry_view.update(cx, |this, cx| {
+                                this.refresh_catalog(true, cx);
+                            });
+                        }),
+                ),
+        )
+    } else if app.catalog_source == CatalogSource::Cache
+        && let Some(err) = app.offline_error.as_deref()
+    {
+        let retry_view = view.clone();
+        Some(
+            h_flex()
+                .px_5()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .bg(palette.badge_warning_bg)
+                .border_b_1()
+                .border_color(border_color)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::WifiOff)
+                                .xsmall()
+                                .text_color(palette.badge_warning_fg),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(palette.badge_warning_fg)
+                                .child(format!("Showing cached catalog (offline): {err}")),
+                        ),
+                )
+                .child(
+                    Button::new("retry-catalog-offline")
+                        .outline()
+                        .xsmall()
+                        .label("Retry")
+                        .on_click(move |_, _, cx| {
+                            retry_view.update(cx, |this, cx| {
+                                this.refresh_catalog(true, cx);
+                            });
+                        }),
+                ),
+        )
+    } else if let Some(gid) = game_id
+        && !is_verified
+    {
+        let pick_view = view;
+        Some(
+            h_flex()
+                .px_5()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .bg(palette.badge_warning_bg)
+                .border_b_1()
+                .border_color(border_color)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .text_color(palette.badge_warning_fg),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(palette.badge_warning_fg)
+                                .child(
+                                    "Game folder not verified. Choose the game installation folder before installing mods.",
+                                ),
+                        ),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("strip-pick-folder-{gid}")))
+                        .outline()
+                        .xsmall()
+                        .label("Choose folder…")
+                        .on_click(move |_, window, cx| {
+                            let gid = gid.clone();
+                            pick_view.update(cx, |this, cx| {
+                                this.pick_game_folder(gid, window, cx);
+                            });
+                        }),
+                ),
+        )
+    } else {
+        None
+    };
+
+    v_flex()
+        .w_full()
+        .flex_shrink_0()
+        .child(header_row)
+        .when_some(status_strip, |this, strip| this.child(strip))
+}

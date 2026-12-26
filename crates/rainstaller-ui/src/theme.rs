@@ -23,14 +23,6 @@ impl BackdropMode {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::Mica => Self::MicaAlt,
-            Self::MicaAlt => Self::Solid,
-            Self::Solid => Self::Mica,
-        }
-    }
-
     pub fn window_background(self) -> WindowBackgroundAppearance {
         match self {
             Self::Mica => WindowBackgroundAppearance::MicaBackdrop,
@@ -97,7 +89,7 @@ impl ThemePreference {
 
 /// Win11 Fluent palette tokens for the Mica shell, elevated sheet, cards, rows, and badges.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // Fields consumed across Tasks 10-11.
+#[allow(dead_code)] // Remaining fields (e.g. badge_neutral_*) consumed in Task 11.
 pub struct ShellPalette {
     pub is_dark: bool,
     pub chrome_bg: Hsla,
@@ -198,7 +190,6 @@ impl ShellPalette {
 }
 
 /// Read the active `ShellPalette` global, falling back to a solid Fluent palette if unset.
-#[allow(dead_code)] // Consumed across Tasks 10-11.
 pub fn shell_palette(cx: &App) -> ShellPalette {
     cx.try_global::<ShellPalette>().copied().unwrap_or_else(|| {
         let is_dark = cx
@@ -491,15 +482,6 @@ pub fn apply_fluent_theme(
 
     cx.set_global(palette);
     palette
-}
-
-/// Thin compatibility wrapper kept for `spike_view` until Task 10 replaces it.
-pub fn apply_spike_theme(
-    pref: ThemePreference,
-    backdrop: BackdropMode,
-    cx: &mut App,
-) -> ShellPalette {
-    apply_fluent_theme(pref, backdrop, cx)
 }
 
 #[cfg(test)]

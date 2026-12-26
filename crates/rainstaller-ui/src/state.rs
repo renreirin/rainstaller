@@ -78,6 +78,7 @@ impl GameFolderInfo {
         }
     }
 
+    #[allow(dead_code)] // Consumed in Task 11 (settings.rs).
     pub fn is_override(&self) -> bool {
         self.override_path.is_some()
     }
@@ -91,6 +92,7 @@ pub struct GameCounts {
     pub updates: usize,
 }
 
+#[allow(dead_code)] // Fields consumed in Task 11 (mod_list.rs / inspector.rs).
 #[derive(Clone, Debug)]
 pub struct MergedModItem {
     pub id: String,
@@ -113,6 +115,7 @@ pub struct MergedModItem {
     pub unsupported_strategy: bool,
 }
 
+#[allow(dead_code)] // Variants and fields consumed in Task 11 (dialogs.rs).
 #[derive(Clone, Debug)]
 pub enum PendingDialog {
     DependentDisable {
@@ -189,6 +192,7 @@ pub struct AppModel {
     pub filter: ModFilter,
     pub search_query: String,
     pub sidebar_collapsed: bool,
+    #[allow(dead_code)] // Read in Task 11 (inspector.rs).
     pub verify_results: BTreeMap<String, VerifyResult>,
     pub pending_dialog: Option<PendingDialog>,
     pub updating_all: bool,
@@ -365,6 +369,7 @@ impl AppModel {
         counts
     }
 
+    #[allow(dead_code)] // Consumed in Task 11 (inspector.rs).
     pub fn selected_mod(&self) -> Option<MergedModItem> {
         let game_id = self.selected_game_id.as_deref()?;
         let mod_id = self.selected_mod_id.as_deref()?;
@@ -391,10 +396,12 @@ impl AppModel {
         mod_id.to_string()
     }
 
+    #[allow(dead_code)] // Consumed in Task 11 (inspector.rs).
     pub fn verify_result_key(game_id: &str, mod_id: &str) -> String {
         format!("{game_id}::{mod_id}")
     }
 
+    #[allow(dead_code)] // Consumed in Task 11 (inspector.rs).
     pub fn verify_result(&self, game_id: &str, mod_id: &str) -> Option<&VerifyResult> {
         self.verify_results
             .get(&Self::verify_result_key(game_id, mod_id))
@@ -409,6 +416,7 @@ fn role_rank(role: Option<&str>) -> u8 {
     }
 }
 
+#[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -425,6 +433,7 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+#[allow(dead_code)] // Consumed in Task 11 (mod_list.rs).
 pub fn format_speed(bytes_per_sec: f64) -> String {
     if !bytes_per_sec.is_finite() || bytes_per_sec <= 0.0 {
         "—".to_string()
@@ -433,6 +442,7 @@ pub fn format_speed(bytes_per_sec: f64) -> String {
     }
 }
 
+#[allow(dead_code)] // Consumed in Task 11 (mod_list.rs).
 pub fn format_eta(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return "—".to_string();
@@ -447,6 +457,7 @@ pub fn format_eta(seconds: f64) -> String {
     }
 }
 
+#[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
 pub fn format_version(version: &str) -> String {
     let trimmed = version.trim();
     if trimmed.is_empty() {
@@ -458,6 +469,7 @@ pub fn format_version(version: &str) -> String {
     }
 }
 
+#[allow(dead_code)] // Consumed in Task 11 (mod_list.rs).
 pub fn format_stage(stage: &str) -> String {
     let trimmed = stage.trim();
     match trimmed.to_ascii_lowercase().as_str() {
@@ -508,6 +520,7 @@ pub fn compact_path(path: &Path) -> String {
     format!("{head}...{tail}")
 }
 
+#[allow(dead_code)] // Consumed in Task 11 (mod_list.rs).
 #[derive(Clone, Debug)]
 pub struct ModOpState {
     pub game_id: String,
@@ -529,6 +542,7 @@ impl OpsModel {
         Self::default()
     }
 
+    #[allow(dead_code)] // Consumed by live action methods wired in Task 11.
     pub fn begin_op(
         &mut self,
         game_id: String,
@@ -559,6 +573,7 @@ impl OpsModel {
         self.tokens.remove(mod_id);
     }
 
+    #[allow(dead_code)] // Consumed by cancel_mod_op wired in Task 11.
     pub fn cancel_local(&self, mod_id: &str) -> bool {
         if let Some(token) = self.tokens.get(mod_id) {
             token.cancel();
@@ -620,10 +635,12 @@ impl OpsModel {
         }
     }
 
+    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
     pub fn is_busy(&self, mod_id: &str) -> bool {
         self.busy_mods.contains_key(mod_id)
     }
 
+    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
     pub fn op_for(&self, mod_id: &str) -> Option<&ModOpState> {
         self.busy_mods.get(mod_id)
     }

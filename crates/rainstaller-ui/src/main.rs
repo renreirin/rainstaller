@@ -1,24 +1,79 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[allow(dead_code)] // Consumed by RainstallerWindow in Tasks 10-11.
 mod bridge;
-mod spike_view;
-#[allow(dead_code)] // Consumed by RainstallerWindow in Tasks 10-11.
+mod game_header;
+mod mod_toolbar;
+mod sidebar;
 mod state;
 mod theme;
+mod window;
+
+use std::borrow::Cow;
 
 use gpui_kit::{
-    AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, component::TitleBar, px,
-    size,
+    AppContext as _, AssetSource, Bounds, Result, SharedString, TaskExt as _, WindowBounds,
+    WindowOptions, component::TitleBar, px, size,
 };
+use rainstaller_core::CoreEngine;
 
-use crate::spike_view::SpikeView;
 use crate::theme::BackdropMode;
+use crate::window::RainstallerWindow;
+
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        ArrowDownToLine,
+        Download,
+        Droplets,
+        FolderCheck,
+        Gamepad2,
+        Layers,
+        Monitor,
+        Package,
+        Pencil,
+        RotateCcw,
+        ShieldCheck,
+        Trash,
+        WifiOff,
+        Wrench,
+    ]
+);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Ok(Some(bytes)) = ExtraIcons.load(path) {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut items = ExtraIcons.list(path)?;
+        for item in gpui_kit::assets::Assets.list(path)? {
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+}
 
 fn main() -> anyhow::Result<()> {
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(AppAssets);
     app.run(|cx| {
         gpui_kit::init(cx);
+        state::bind_app_keys(cx);
+
+        let engine = match CoreEngine::new_default() {
+            Ok(engine) => engine,
+            Err(err) => {
+                eprintln!("Rainstaller failed to initialize core engine: {err}");
+                cx.quit();
+                return;
+            }
+        };
 
         let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
         let options = WindowOptions {
@@ -29,8 +84,8 @@ fn main() -> anyhow::Result<()> {
             ..TitleBar::window_options()
         };
 
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| SpikeView::new(window, cx))
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| RainstallerWindow::new(engine, window, cx))
         })
         .detach_and_log_err(cx);
     });
