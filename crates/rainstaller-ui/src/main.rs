@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod action_dialog;
 mod bridge;
 mod game_header;
+mod inspector;
+mod mod_list;
 mod mod_toolbar;
+mod settings;
 mod sidebar;
 mod state;
 mod theme;

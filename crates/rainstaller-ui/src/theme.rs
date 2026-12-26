@@ -89,7 +89,6 @@ impl ThemePreference {
 
 /// Win11 Fluent palette tokens for the Mica shell, elevated sheet, cards, rows, and badges.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // Remaining fields (e.g. badge_neutral_*) consumed in Task 11.
 pub struct ShellPalette {
     pub is_dark: bool,
     pub chrome_bg: Hsla,

@@ -3,15 +3,14 @@ use std::path::PathBuf;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
+    PathPromptOptions, Render, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
-        button::{Button, ButtonVariants as _},
         dialog::DialogId,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         notification::Notification,
         v_flex,
     },
@@ -23,7 +22,7 @@ use rainstaller_core::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    bridge, game_header, mod_toolbar, sidebar,
+    action_dialog, bridge, game_header, inspector, mod_list, mod_toolbar, settings, sidebar,
     state::{
         APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo, ModFilter,
         OpenSettings, OpsModel, PendingDialog, RefreshCatalog, ToggleSidebar, WorkspaceView,
@@ -31,7 +30,6 @@ use crate::{
     theme::{self, BackdropMode, ThemePreference},
 };
 
-#[allow(dead_code)] // Disable/Uninstall/Enable variants constructed by Task 11 handlers.
 #[derive(Clone, Debug)]
 enum ErrorIntent {
     General,
@@ -46,10 +44,8 @@ pub struct RainstallerWindow {
     pub ops: Entity<OpsModel>,
     pub search_input: Entity<InputState>,
     pub catalog_url_input: Entity<InputState>,
-    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs).
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
-    #[allow(dead_code)] // Consumed in Task 11 (inspector.rs).
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
     window_handle: AnyWindowHandle,
@@ -124,6 +120,16 @@ impl RainstallerWindow {
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_in(&app, window, |this, app, window, cx| {
+            let needs_sync =
+                app.read(cx).pending_dialog.is_some() != this.active_dialog_id.is_some();
+            if needs_sync {
+                let entity = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    action_dialog::sync_pending_dialog(entity, window, cx);
+                });
+            }
+        }));
         subscriptions.push(cx.observe(&ops, |_, _, cx| cx.notify()));
         subscriptions.push(cx.subscribe_in(
             &search_input,
@@ -356,6 +362,49 @@ impl RainstallerWindow {
         });
     }
 
+    pub fn select_mod(&mut self, mod_id: String, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.selected_mod_id = Some(mod_id);
+            app.inspector_open = true;
+            cx.notify();
+        });
+    }
+
+    pub fn close_inspector(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.inspector_open {
+                app.inspector_open = false;
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn toggle_inspector_files(&mut self, cx: &mut Context<Self>) {
+        self.inspector_files_open = !self.inspector_files_open;
+        cx.notify();
+    }
+
+    pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.filter = ModFilter::All;
+            app.search_query.clear();
+            cx.notify();
+        });
+        if !self.search_input.read(cx).value().is_empty() {
+            self.search_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
+    }
+
+    pub fn dismiss_pending_dialog(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.pending_dialog.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
+
     fn engine(&self, cx: &App) -> CoreEngine {
         self.app.read(cx).engine.clone()
     }
@@ -583,7 +632,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (dialogs.rs).
     pub fn confirm_folder_switch(
         &mut self,
         game_id: String,
@@ -652,6 +700,11 @@ impl RainstallerWindow {
                     });
                 }
                 Err(err) => {
+                    this.app.update(cx, |app, cx| {
+                        if app.pending_dialog.take().is_some() {
+                            cx.notify();
+                        }
+                    });
                     this.handle_app_error(
                         &game_id,
                         None,
@@ -686,7 +739,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
     pub fn install_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
@@ -742,7 +794,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs / dialogs.rs).
     pub fn toggle_mod(
         &mut self,
         game_id: String,
@@ -807,7 +858,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
     pub fn update_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
@@ -941,7 +991,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs / inspector.rs).
     pub fn request_uninstall_mod(
         &mut self,
         game_id: String,
@@ -985,7 +1034,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (dialogs.rs).
     pub fn confirm_uninstall_mod(
         &mut self,
         game_id: String,
@@ -1064,7 +1112,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (inspector.rs).
     pub fn verify_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
@@ -1125,7 +1172,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (inspector.rs).
     pub fn repair_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
@@ -1176,7 +1222,6 @@ impl RainstallerWindow {
         .detach();
     }
 
-    #[allow(dead_code)] // Consumed in Task 11 (mod_list.rs).
     pub fn cancel_mod_op(&mut self, mod_id: String, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
         engine.cancel_operation(&mod_id);
@@ -1509,244 +1554,43 @@ impl RainstallerWindow {
     fn render_game_workspace(&self, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let app = self.app.read(cx);
+        let ops = self.ops.read(cx);
         let active_game_id = app.active_game().map(|g| g.id.clone());
         let counts = active_game_id
             .as_deref()
             .map(|id| app.counts_for_game(id))
             .unwrap_or_default();
-        let filtered_len = active_game_id
-            .as_deref()
-            .map(|id| app.filtered_mods(id).len())
-            .unwrap_or(0);
-        let search_query = app.search_query.trim().to_string();
-        let catalog_loading = app.catalog_loading;
-        let palette = theme::shell_palette(cx);
-        let muted_fg = cx.theme().muted_foreground;
-        let fg = cx.theme().foreground;
-        let border_color = cx.theme().border;
-        let radius = cx.theme().radius;
 
-        let summary_text = if catalog_loading && counts.all == 0 {
-            "Loading catalog…".to_string()
-        } else if active_game_id.is_none() {
-            "No game selected yet.".to_string()
-        } else if filtered_len == 0 && !search_query.is_empty() {
-            format!("No mods match \"{search_query}\".")
-        } else {
-            format!("{filtered_len} of {} mods shown", counts.all)
-        };
+        let header_el = game_header::render_game_header(view.clone(), app, cx);
+        let toolbar_el =
+            mod_toolbar::render_mod_toolbar(view.clone(), app, &self.search_input, counts, cx);
+        let list_el = mod_list::render_mod_list(view.clone(), app, ops, &self.list_scroll, cx);
+        let inspector_el =
+            inspector::render_inspector(view, app, ops, self.inspector_files_open, cx);
 
         v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
-            .child(game_header::render_game_header(view.clone(), app, cx))
-            .child(mod_toolbar::render_mod_toolbar(
-                view,
-                app,
-                &self.search_input,
-                counts,
-                cx,
-            ))
+            .child(header_el)
+            .child(toolbar_el)
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .p_5()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        v_flex()
-                            .gap_1p5()
-                            .px_5()
-                            .py_4()
-                            .items_center()
-                            .rounded(radius)
-                            .bg(palette.surface_card)
-                            .border_1()
-                            .border_color(border_color)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(summary_text),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child("Mod list view will be mounted here in Task 11."),
-                            ),
-                    ),
+                    .w_full()
+                    .items_stretch()
+                    .child(list_el)
+                    .when_some(inspector_el, |this, el| this.child(el)),
             )
     }
 
     fn render_settings_workspace(&self, cx: &Context<Self>) -> impl IntoElement {
-        let palette = theme::shell_palette(cx);
+        let view = cx.entity();
         let app = self.app.read(cx);
-        let current_pref = app.theme_pref;
-        let requested = app.requested_backdrop;
-        let effective = app.effective_backdrop;
-        let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
-        let border_color = cx.theme().border;
-        let radius = cx.theme().radius;
-        let save_view = cx.entity();
-
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .child(
-                h_flex()
-                    .px_5()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(border_color)
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child("Settings"),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .p_5()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .gap_3()
-                            .p_4()
-                            .rounded(radius)
-                            .bg(palette.surface_card)
-                            .border_1()
-                            .border_color(border_color)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child("Appearance"),
-                            )
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_4()
-                                    .child(div().text_sm().text_color(muted_fg).child("Theme"))
-                                    .child(h_flex().gap_1().children(
-                                        [
-                                            ThemePreference::System,
-                                            ThemePreference::Light,
-                                            ThemePreference::Dark,
-                                        ]
-                                        .into_iter()
-                                        .map(|pref| {
-                                            let active = pref == current_pref;
-                                            let view = cx.entity();
-                                            let btn = Button::new(SharedString::from(format!(
-                                                "settings-theme-{}",
-                                                pref.label()
-                                            )))
-                                            .small()
-                                            .label(pref.label())
-                                            .on_click(move |_, window, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    this.set_theme_preference(pref, window, cx);
-                                                });
-                                            });
-                                            if active { btn.primary() } else { btn.outline() }
-                                        }),
-                                    )),
-                            )
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_4()
-                                    .child(
-                                        div().text_sm().text_color(muted_fg).child(
-                                            if effective == requested {
-                                                "Backdrop".to_string()
-                                            } else {
-                                                format!("Backdrop ({} fallback)", effective.label())
-                                            },
-                                        ),
-                                    )
-                                    .child(h_flex().gap_1().children(
-                                        [
-                                            BackdropMode::Mica,
-                                            BackdropMode::MicaAlt,
-                                            BackdropMode::Solid,
-                                        ]
-                                        .into_iter()
-                                        .map(|mode| {
-                                            let active = mode == requested;
-                                            let view = cx.entity();
-                                            let btn = Button::new(SharedString::from(format!(
-                                                "settings-backdrop-{}",
-                                                mode.label()
-                                            )))
-                                            .small()
-                                            .label(mode.label())
-                                            .on_click(move |_, window, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    this.set_backdrop_mode(mode, window, cx);
-                                                });
-                                            });
-                                            if active { btn.primary() } else { btn.outline() }
-                                        }),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_3()
-                            .p_4()
-                            .rounded(radius)
-                            .bg(palette.surface_card)
-                            .border_1()
-                            .border_color(border_color)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child("Catalog"),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.catalog_url_input).small()))
-                                    .child(
-                                        Button::new("save-catalog-url")
-                                            .primary()
-                                            .small()
-                                            .label("Save")
-                                            .on_click(move |_, _, cx| {
-                                                save_view.update(cx, |this, cx| {
-                                                    let url = this
-                                                        .catalog_url_input
-                                                        .read(cx)
-                                                        .value()
-                                                        .to_string();
-                                                    this.save_catalog_url(url, cx);
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    ),
-            )
+        settings::render_settings(view, app, &self.catalog_url_input, cx)
     }
 }
 
@@ -1805,16 +1649,31 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                let had_pending_or_inspector = {
+                let (has_pending, inspector_open) = {
                     let app = this.app.read(cx);
-                    app.pending_dialog.is_some() || app.inspector_open
+                    (app.pending_dialog.is_some(), app.inspector_open)
                 };
-                if had_pending_or_inspector {
+                if has_pending || inspector_open {
                     this.app.update(cx, |app, cx| {
                         app.pending_dialog = None;
                         app.inspector_open = false;
                         cx.notify();
                     });
+                    return;
+                }
+                if this.search_input.focus_handle(cx).is_focused(window) {
+                    if !this.search_input.read(cx).value().is_empty() {
+                        this.search_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
+                    this.app.update(cx, |app, cx| {
+                        if !app.search_query.is_empty() {
+                            app.search_query.clear();
+                            cx.notify();
+                        }
+                    });
+                    this.focus_handle.focus(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {

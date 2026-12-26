@@ -1,0 +1,662 @@
+use std::sync::Arc;
+
+use gpui_kit::{
+    AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle,
+    assets::IconName,
+    component::{
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        progress::Progress,
+        scroll::ScrollableElement as _,
+        skeleton::Skeleton,
+        switch::Switch,
+        v_flex,
+    },
+    div, prelude::FluentBuilder as _, px, uniform_list,
+};
+use rainstaller_core::ModStatus;
+
+use crate::{
+    state::{self, AppModel, MergedModItem, ModFilter, ModOpState, OpsModel},
+    theme,
+    window::RainstallerWindow,
+};
+
+pub const MOD_ROW_HEIGHT: Pixels = px(68.0);
+
+const SKELETON_ROW_COUNT: usize = 5;
+
+struct RowSnapshot {
+    item: MergedModItem,
+    op: Option<ModOpState>,
+    selected: bool,
+}
+
+pub(crate) fn pill(
+    label: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded(cx.theme().radius)
+        .bg(bg)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .child(label.into())
+}
+
+pub(crate) fn mono_pill(
+    label: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded(cx.theme().radius)
+        .bg(bg)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .child(label.into())
+}
+
+pub(crate) fn role_label(role: Option<&str>) -> Option<&'static str> {
+    match role.map(|r| r.to_ascii_lowercase()).as_deref() {
+        Some("framework") => Some("Framework"),
+        Some("library") => Some("Library"),
+        _ => None,
+    }
+}
+
+pub(crate) fn op_readout(op: &ModOpState) -> String {
+    if let Some(progress) = &op.progress {
+        let pct = op.percent.round().clamp(0.0, 100.0) as u32;
+        format!(
+            "{pct}% · {} · {}",
+            state::format_speed(progress.speed_bytes_per_sec),
+            state::format_eta(progress.eta_seconds)
+        )
+    } else if !op.message.trim().is_empty() {
+        op.message.clone()
+    } else {
+        state::format_stage(&op.stage)
+    }
+}
+
+pub(crate) fn render_contextual_action(
+    view: Entity<RainstallerWindow>,
+    item: &MergedModItem,
+    is_busy: bool,
+    is_downloading: bool,
+    id_prefix: &str,
+) -> Option<AnyElement> {
+    let game_id = item.game_id.clone();
+    let mod_id = item.id.clone();
+
+    if is_busy && is_downloading {
+        let cancel_view = view;
+        return Some(
+            Button::new(SharedString::from(format!("{id_prefix}-cancel-{mod_id}")))
+                .ghost()
+                .xsmall()
+                .label("Cancel")
+                .on_click(move |_, _, cx| {
+                    let mod_id = mod_id.clone();
+                    cancel_view.update(cx, |this, cx| {
+                        this.cancel_mod_op(mod_id, cx);
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+
+    if item.installed.is_none() {
+        let install_view = view;
+        return Some(
+            Button::new(SharedString::from(format!("{id_prefix}-install-{mod_id}")))
+                .primary()
+                .xsmall()
+                .label("Install")
+                .disabled(item.unsupported_strategy || is_busy)
+                .on_click(move |_, _, cx| {
+                    let game_id = game_id.clone();
+                    let mod_id = mod_id.clone();
+                    install_view.update(cx, |this, cx| {
+                        this.install_mod(game_id, mod_id, cx);
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+
+    if item.has_update && !item.unsupported_strategy {
+        let update_view = view;
+        return Some(
+            Button::new(SharedString::from(format!("{id_prefix}-update-{mod_id}")))
+                .outline()
+                .xsmall()
+                .label("Update")
+                .disabled(is_busy)
+                .on_click(move |_, _, cx| {
+                    let game_id = game_id.clone();
+                    let mod_id = mod_id.clone();
+                    update_view.update(cx, |this, cx| {
+                        this.update_mod(game_id, mod_id, cx);
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+
+    if matches!(item.status, ModStatus::Drifted | ModStatus::MissingPayload) {
+        let repair_view = view;
+        return Some(
+            Button::new(SharedString::from(format!("{id_prefix}-repair-{mod_id}")))
+                .outline()
+                .xsmall()
+                .label("Repair")
+                .disabled(is_busy)
+                .on_click(move |_, _, cx| {
+                    let game_id = game_id.clone();
+                    let mod_id = mod_id.clone();
+                    repair_view.update(cx, |this, cx| {
+                        this.repair_mod(game_id, mod_id, cx);
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+
+    None
+}
+
+pub fn render_mod_list(
+    view: Entity<RainstallerWindow>,
+    app: &AppModel,
+    ops: &OpsModel,
+    list_scroll: &UniformListScrollHandle,
+    cx: &App,
+) -> impl IntoElement {
+    let border_color = cx.theme().border;
+    let fg = cx.theme().foreground;
+    let muted_fg = cx.theme().muted_foreground;
+    let radius = cx.theme().radius;
+
+    if app.catalog_loading && app.catalog.is_none() {
+        return v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .children((0..SKELETON_ROW_COUNT).map(|ix| {
+                h_flex()
+                    .w_full()
+                    .h(MOD_ROW_HEIGHT)
+                    .px_5()
+                    .py_3()
+                    .gap_4()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(border_color)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .items_center()
+                            .child(Skeleton::new().size_2().rounded_full().flex_shrink_0())
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(
+                                        Skeleton::new()
+                                            .h_3p5()
+                                            .w(px(if ix % 2 == 0 { 180.0 } else { 220.0 }))
+                                            .rounded(radius),
+                                    )
+                                    .child(
+                                        Skeleton::new()
+                                            .h_3()
+                                            .w(px(if ix % 2 == 0 { 300.0 } else { 240.0 }))
+                                            .rounded(radius)
+                                            .secondary(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(Skeleton::new().h_3().w(px(48.0)).rounded(radius).secondary())
+                            .child(Skeleton::new().h_6().w(px(56.0)).rounded(radius)),
+                    )
+            }))
+            .into_any_element();
+    }
+
+    if app.catalog.is_none() && !app.catalog_loading {
+        let error_msg = app
+            .catalog_error
+            .clone()
+            .or_else(|| app.offline_error.clone());
+        let retry_view = view;
+        return v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .p_6()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(IconName::WifiOff).large().text_color(muted_fg))
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child("Catalog unavailable"),
+            )
+            .when_some(error_msg, |this, err| {
+                this.child(
+                    div()
+                        .max_w(px(420.0))
+                        .text_center()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(err),
+                )
+            })
+            .child(
+                Button::new("retry-catalog")
+                    .primary()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label("Retry")
+                    .on_click(move |_, _, cx| {
+                        retry_view.update(cx, |this, cx| {
+                            this.refresh_catalog(true, cx);
+                        });
+                    }),
+            )
+            .into_any_element();
+    }
+
+    let active_game_id = app.active_game().map(|g| g.id.as_str());
+    let all_count = active_game_id
+        .map(|gid| app.counts_for_game(gid).all)
+        .unwrap_or(0);
+    let filtered = active_game_id
+        .map(|gid| app.filtered_mods(gid))
+        .unwrap_or_default();
+
+    if all_count == 0 {
+        return v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .p_6()
+            .gap_2()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(IconName::Package).large().text_color(muted_fg))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child("No mods listed for this game yet."),
+            )
+            .into_any_element();
+    }
+
+    if filtered.is_empty() {
+        let on_updates = app.filter == ModFilter::Updates;
+        let clear_view = view;
+        return v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .p_6()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(if on_updates {
+                    IconName::CircleCheck
+                } else {
+                    IconName::Search
+                })
+                .large()
+                .text_color(muted_fg),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(if on_updates {
+                        "All mods are up to date"
+                    } else {
+                        "No mods match your filter"
+                    }),
+            )
+            .when(!on_updates, |this| {
+                this.child(
+                    Button::new("clear-filters")
+                        .outline()
+                        .small()
+                        .label("Clear filters")
+                        .on_click(move |_, window, cx| {
+                            clear_view.update(cx, |this, cx| {
+                                this.clear_filters(window, cx);
+                            });
+                        }),
+                )
+            })
+            .into_any_element();
+    }
+
+    let selected_id = if app.inspector_open {
+        app.selected_mod_id.as_deref()
+    } else {
+        None
+    };
+
+    let rows: Arc<Vec<RowSnapshot>> = Arc::new(
+        filtered
+            .into_iter()
+            .map(|item| {
+                let op = ops.op_for(&item.id).cloned();
+                let selected = selected_id == Some(item.id.as_str());
+                RowSnapshot { item, op, selected }
+            })
+            .collect(),
+    );
+
+    let count = rows.len();
+    let list_rows = Arc::clone(&rows);
+    let list_view = view;
+
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .size_full()
+        .child(
+            uniform_list("mod-list", count, move |range, _window, cx| {
+                range
+                    .filter_map(|ix| {
+                        let snap = list_rows.get(ix)?;
+                        Some(render_mod_row(list_view.clone(), snap, cx).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .track_scroll(list_scroll)
+            .size_full(),
+        )
+        .vertical_scrollbar(list_scroll)
+        .into_any_element()
+}
+
+fn render_mod_row(
+    view: Entity<RainstallerWindow>,
+    snap: &RowSnapshot,
+    cx: &App,
+) -> impl IntoElement {
+    let palette = theme::shell_palette(cx);
+    let fg = cx.theme().foreground;
+    let muted_fg = cx.theme().muted_foreground;
+    let primary = cx.theme().primary;
+    let success = cx.theme().success;
+    let warning = cx.theme().warning;
+    let danger = cx.theme().danger;
+    let border_color = cx.theme().border;
+    let mono_family = cx.theme().mono_font_family.clone();
+    let transparent = Hsla::transparent_black();
+
+    let item = &snap.item;
+    let op = snap.op.as_ref();
+    let is_busy = op.is_some();
+    let is_downloading = op.is_some_and(|op| op.progress.is_some());
+    let is_installed = item.installed.is_some();
+
+    let dot_color = match item.status {
+        ModStatus::MissingPayload if is_installed => danger,
+        ModStatus::Drifted if is_installed => warning,
+        _ if item.enabled => success,
+        _ => muted_fg,
+    };
+
+    let (line2_text, line2_mono, line2_color) = if let Some(op) = op {
+        (op_readout(op), true, primary)
+    } else if item.unlisted {
+        (
+            "Removed from catalog · managed locally".to_string(),
+            false,
+            muted_fg,
+        )
+    } else {
+        (item.summary.clone(), false, muted_fg)
+    };
+
+    let meta_text = if is_installed {
+        state::format_version(item.installed_version.as_deref().unwrap_or(&item.version))
+    } else if let Some(size) = item.download_size {
+        state::format_bytes(size)
+    } else {
+        state::format_version(&item.version)
+    };
+
+    let row_view = view.clone();
+    let row_mod_id = item.id.clone();
+    let action_btn = render_contextual_action(view.clone(), item, is_busy, is_downloading, "row");
+    let switch_game_id = item.game_id.clone();
+    let switch_mod_id = item.id.clone();
+    let switch_view = view;
+    let row_bg = if snap.selected {
+        palette.row_selected_bg
+    } else {
+        transparent
+    };
+    let row_hover_bg = palette.row_hover_bg;
+
+    let mut row = h_flex()
+        .id(SharedString::from(format!("mod-row-{}", item.id)))
+        .w_full()
+        .h(MOD_ROW_HEIGHT)
+        .px_5()
+        .py_3()
+        .gap_4()
+        .items_center()
+        .justify_between()
+        .relative()
+        .border_1()
+        .bg(row_bg)
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            let mod_id = row_mod_id.clone();
+            row_view.update(cx, |this, cx| {
+                this.select_mod(mod_id, cx);
+            });
+        });
+
+    if snap.selected {
+        row = row.border_color(palette.row_selected_border);
+    } else {
+        row = row
+            .border_color(transparent)
+            .hover(move |style| style.bg(row_hover_bg))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .bg(border_color),
+            );
+    }
+
+    row.child(
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_3()
+            .items_center()
+            .child(div().size_2().rounded_full().flex_shrink_0().bg(dot_color))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(item.name.clone()),
+                            )
+                            .when_some(role_label(item.role.as_deref()), |this, label| {
+                                this.child(pill(
+                                    label,
+                                    palette.badge_neutral_bg,
+                                    palette.badge_neutral_fg,
+                                    cx,
+                                ))
+                            })
+                            .when(is_installed && item.has_update, |this| {
+                                let from = state::format_version(
+                                    item.installed_version.as_deref().unwrap_or(""),
+                                );
+                                let to = state::format_version(&item.version);
+                                this.child(mono_pill(
+                                    format!("Update {from} → {to}"),
+                                    palette.badge_warning_bg,
+                                    palette.badge_warning_fg,
+                                    cx,
+                                ))
+                            })
+                            .when(is_installed && item.status == ModStatus::Drifted, |this| {
+                                this.child(pill(
+                                    "Drifted",
+                                    palette.badge_warning_bg,
+                                    palette.badge_warning_fg,
+                                    cx,
+                                ))
+                            })
+                            .when(
+                                is_installed && item.status == ModStatus::MissingPayload,
+                                |this| {
+                                    this.child(pill(
+                                        "Missing payload",
+                                        palette.badge_danger_bg,
+                                        palette.badge_danger_fg,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(item.unlisted, |this| {
+                                this.child(pill(
+                                    "Unlisted",
+                                    palette.badge_warning_bg,
+                                    palette.badge_warning_fg,
+                                    cx,
+                                ))
+                            })
+                            .when(item.unsupported_strategy, |this| {
+                                this.child(pill(
+                                    "Unsupported",
+                                    palette.badge_warning_bg,
+                                    palette.badge_warning_fg,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(line2_color)
+                            .when(line2_mono, |this| this.font_family(mono_family.clone()))
+                            .child(line2_text),
+                    ),
+            ),
+    )
+    .child(
+        h_flex()
+            .id(SharedString::from(format!("mod-controls-{}", item.id)))
+            .gap_3()
+            .items_center()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .font_family(mono_family)
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(meta_text),
+            )
+            .when_some(action_btn, |this, btn| this.child(btn))
+            .when(is_installed, |this| {
+                this.child(
+                    Switch::new(SharedString::from(format!("sw-{}", item.id)))
+                        .checked(item.enabled)
+                        .color(primary)
+                        .disabled(is_busy || (item.unsupported_strategy && !item.enabled))
+                        .accessibility_label(format!("Toggle {}", item.name))
+                        .on_change(move |checked, _, cx| {
+                            let game_id = switch_game_id.clone();
+                            let mod_id = switch_mod_id.clone();
+                            let enable = *checked;
+                            switch_view.update(cx, |this, cx| {
+                                this.toggle_mod(game_id, mod_id, enable, false, cx);
+                            });
+                        }),
+                )
+            })
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .xsmall()
+                    .text_color(muted_fg),
+            ),
+    )
+    .when_some(op, |this, op| {
+        this.child(
+            div().absolute().bottom_0().left_0().right_0().child(
+                Progress::new(SharedString::from(format!("mod-prog-{}", item.id)))
+                    .with_size(Size::Size(px(3.0)))
+                    .color(primary)
+                    .value(op.percent as f32)
+                    .loading(!is_downloading),
+            ),
+        )
+    })
+}
