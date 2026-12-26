@@ -38,10 +38,16 @@ pub struct Config {
     pub schema_version: u32,
     #[serde(default)]
     pub theme: Theme,
+    #[serde(default = "default_true")]
+    pub animations: bool,
     #[serde(default = "default_catalog_url")]
     pub catalog_url: String,
     #[serde(default)]
     pub game_folders: BTreeMap<String, PathBuf>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_catalog_url() -> String {
@@ -53,6 +59,7 @@ impl Default for Config {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
             theme: Theme::default(),
+            animations: true,
             catalog_url: DEFAULT_CATALOG_URL.to_string(),
             game_folders: BTreeMap::new(),
         }
@@ -62,6 +69,7 @@ impl Default for Config {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigPatch {
     pub theme: Option<Theme>,
+    pub animations: Option<bool>,
     pub catalog_url: Option<String>,
     pub game_folders: Option<BTreeMap<String, Option<PathBuf>>>,
 }
@@ -257,6 +265,9 @@ impl ConfigStore {
             if let Some(theme) = patch.theme {
                 cfg.theme = theme;
             }
+            if let Some(animations) = patch.animations {
+                cfg.animations = animations;
+            }
             if let Some(catalog_url) = patch.catalog_url {
                 cfg.catalog_url = catalog_url;
             }
@@ -309,6 +320,7 @@ mod tests {
 
         let mut cfg = Config {
             theme: Theme::Light,
+            animations: false,
             catalog_url: "https://example.com/catalog.json".into(),
             ..Config::default()
         };
@@ -342,12 +354,14 @@ mod tests {
         let cfg = store
             .update(ConfigPatch {
                 theme: Some(Theme::System),
+                animations: Some(false),
                 catalog_url: Some("   ".into()),
                 game_folders: Some(folders),
             })
             .await
             .expect("initial patch");
         assert_eq!(cfg.theme, Theme::System);
+        assert!(!cfg.animations);
         assert_eq!(cfg.catalog_url, DEFAULT_CATALOG_URL);
         assert_eq!(cfg.game_folders.len(), 2);
 
@@ -362,6 +376,7 @@ mod tests {
             .await
             .expect("removal patch");
         assert_eq!(cfg2.theme, Theme::System);
+        assert!(!cfg2.animations);
         assert!(cfg2.game_folders.is_empty());
     }
 
@@ -412,6 +427,7 @@ mod tests {
         assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(cfg.catalog_url, DEFAULT_CATALOG_URL);
         assert_eq!(cfg.theme, Theme::Dark);
+        assert!(cfg.animations);
     }
 
     #[test]
