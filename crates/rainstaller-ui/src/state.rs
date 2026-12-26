@@ -531,15 +531,44 @@ pub struct ModOpState {
     pub progress: Option<DownloadProgress>,
 }
 
+fn clamp_percent(percent: f64) -> f64 {
+    if percent.is_finite() {
+        percent.clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
 #[derive(Default)]
 pub struct OpsModel {
     busy_mods: BTreeMap<String, ModOpState>,
-    tokens: BTreeMap<String, CancellationToken>,
+    tokens: BTreeMap<String, (CancellationToken, String)>,
+    active_game_ops: BTreeMap<String, usize>,
 }
 
 impl OpsModel {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn decrement_game_op(&mut self, game_id: &str) {
+        if let Some(count) = self.active_game_ops.get_mut(game_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.active_game_ops.remove(game_id);
+            }
+        }
+    }
+
+    fn prune_inactive_ops(&mut self) {
+        let has_any_active = !self.active_game_ops.is_empty();
+        self.busy_mods.retain(|_, op| {
+            if op.game_id.is_empty() {
+                has_any_active
+            } else {
+                self.active_game_ops.contains_key(&op.game_id)
+            }
+        });
     }
 
     #[allow(dead_code)] // Consumed by live action methods wired in Task 11.
@@ -551,9 +580,14 @@ impl OpsModel {
         message: &str,
     ) -> CancellationToken {
         let token = CancellationToken::new();
-        if let Some(prev) = self.tokens.insert(mod_id.clone(), token.clone()) {
-            prev.cancel();
+        if let Some((prev_tok, prev_gid)) = self
+            .tokens
+            .insert(mod_id.clone(), (token.clone(), game_id.clone()))
+        {
+            prev_tok.cancel();
+            self.decrement_game_op(&prev_gid);
         }
+        *self.active_game_ops.entry(game_id.clone()).or_insert(0) += 1;
         self.busy_mods.insert(
             mod_id.clone(),
             ModOpState {
@@ -568,14 +602,26 @@ impl OpsModel {
         token
     }
 
+    pub fn begin_game_op(&mut self, game_id: &str) {
+        *self.active_game_ops.entry(game_id.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn finish_game_op(&mut self, game_id: &str) {
+        self.decrement_game_op(game_id);
+        self.prune_inactive_ops();
+    }
+
     pub fn finish_op(&mut self, mod_id: &str) {
         self.busy_mods.remove(mod_id);
-        self.tokens.remove(mod_id);
+        if let Some((_, game_id)) = self.tokens.remove(mod_id) {
+            self.decrement_game_op(&game_id);
+            self.prune_inactive_ops();
+        }
     }
 
     #[allow(dead_code)] // Consumed by cancel_mod_op wired in Task 11.
     pub fn cancel_local(&self, mod_id: &str) -> bool {
-        if let Some(token) = self.tokens.get(mod_id) {
+        if let Some((token, _)) = self.tokens.get(mod_id) {
             token.cancel();
             true
         } else {
@@ -584,19 +630,33 @@ impl OpsModel {
     }
 
     pub fn apply_download_progress(&mut self, progress: DownloadProgress) {
-        let percent = progress.percent.clamp(0.0, 100.0);
+        let percent = clamp_percent(progress.percent);
         let mod_id = progress.mod_id.clone();
-        let entry = self.busy_mods.entry(mod_id.clone()).or_insert_with(|| ModOpState {
-            game_id: String::new(),
-            mod_id,
-            stage: "downloading".to_string(),
-            percent,
-            message: String::new(),
-            progress: None,
-        });
-        entry.stage = "downloading".to_string();
-        entry.percent = percent;
-        entry.progress = Some(progress);
+        if let Some(entry) = self.busy_mods.get_mut(&mod_id) {
+            entry.stage = "downloading".to_string();
+            entry.percent = percent;
+            entry.progress = Some(progress);
+            return;
+        }
+        if self.active_game_ops.is_empty() {
+            return;
+        }
+        let inferred_game_id = if self.active_game_ops.len() == 1 {
+            self.active_game_ops.keys().next().cloned().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.busy_mods.insert(
+            mod_id.clone(),
+            ModOpState {
+                game_id: inferred_game_id,
+                mod_id,
+                stage: "downloading".to_string(),
+                percent,
+                message: String::new(),
+                progress: Some(progress),
+            },
+        );
     }
 
     pub fn apply_mod_op(
@@ -611,10 +671,13 @@ impl OpsModel {
             stage.to_ascii_lowercase().as_str(),
             "done" | "error" | "failed" | "cancelled" | "canceled"
         ) {
-            self.finish_op(&mod_id);
+            self.busy_mods.remove(&mod_id);
             return;
         }
-        let clamped = percent.clamp(0.0, 100.0);
+        if !self.active_game_ops.contains_key(&game_id) {
+            return;
+        }
+        let clamped = clamp_percent(percent);
         let keep_progress = stage.eq_ignore_ascii_case("downloading");
         let entry = self.busy_mods.entry(mod_id.clone()).or_insert_with(|| ModOpState {
             game_id: game_id.clone(),
@@ -864,7 +927,101 @@ mod tests {
         assert_eq!(ops.active_summary(), (1, Some(50.0)));
 
         ops.finish_op("mod-b");
+        ops.finish_op("mod-a");
         assert_eq!(ops.active_summary(), (0, None));
+    }
+
+    #[test]
+    fn ops_model_clears_transitive_deps_on_root_finish_and_ignores_late_events() {
+        let mut ops = OpsModel::new();
+        let _tok = ops.begin_op("gtfo".into(), "root-mod".into(), "installing", "Starting");
+
+        // Transitive dependency emits download progress and stage updates without its own root op.
+        ops.apply_download_progress(DownloadProgress {
+            mod_id: "dep-lib".into(),
+            bytes_downloaded: 25,
+            total_bytes: 100,
+            percent: 25.0,
+            speed_bytes_per_sec: 100.0,
+            eta_seconds: 1.0,
+        });
+        ops.apply_mod_op(
+            "gtfo".into(),
+            "dep-fw".into(),
+            "extracting".into(),
+            60.0,
+            "Unpacking".into(),
+        );
+        assert!(ops.is_busy("dep-lib"));
+        assert!(ops.is_busy("dep-fw"));
+
+        // Finishing the root clears all transitive deps for that game (even if dep "done" lagged).
+        ops.finish_op("root-mod");
+        assert!(!ops.is_busy("root-mod"));
+        assert!(!ops.is_busy("dep-lib"));
+        assert!(!ops.is_busy("dep-fw"));
+        assert_eq!(ops.active_summary(), (0, None));
+
+        // Late non-terminal events after finish must not re-insert zombie ops.
+        ops.apply_download_progress(DownloadProgress {
+            mod_id: "dep-lib".into(),
+            bytes_downloaded: 90,
+            total_bytes: 100,
+            percent: 90.0,
+            speed_bytes_per_sec: 100.0,
+            eta_seconds: 0.1,
+        });
+        ops.apply_mod_op(
+            "gtfo".into(),
+            "root-mod".into(),
+            "verifying".into(),
+            80.0,
+            "Late event".into(),
+        );
+        assert_eq!(ops.active_summary(), (0, None));
+        assert!(!ops.is_busy("dep-lib"));
+        assert!(!ops.is_busy("root-mod"));
+    }
+
+    #[test]
+    fn ops_model_tracks_update_all_game_op_lifecycle_and_clamps_nan() {
+        let mut ops = OpsModel::new();
+        ops.begin_game_op("gtfo");
+
+        ops.apply_mod_op(
+            "gtfo".into(),
+            "mod-1".into(),
+            "updating".into(),
+            f64::NAN,
+            "Starting".into(),
+        );
+        assert_eq!(ops.op_for("mod-1").expect("mod-1").percent, 0.0);
+
+        ops.apply_download_progress(DownloadProgress {
+            mod_id: "mod-2".into(),
+            bytes_downloaded: 0,
+            total_bytes: 0,
+            percent: f64::NAN,
+            speed_bytes_per_sec: 0.0,
+            eta_seconds: 0.0,
+        });
+        assert_eq!(ops.op_for("mod-2").expect("mod-2").percent, 0.0);
+        assert_eq!(ops.active_summary(), (2, Some(0.0)));
+
+        // Different game without an active root op is ignored.
+        ops.apply_mod_op(
+            "other-game".into(),
+            "mod-x".into(),
+            "updating".into(),
+            50.0,
+            "Ignored".into(),
+        );
+        assert!(!ops.is_busy("mod-x"));
+
+        ops.finish_game_op("gtfo");
+        assert_eq!(ops.active_summary(), (0, None));
+        assert!(!ops.is_busy("mod-1"));
+        assert!(!ops.is_busy("mod-2"));
     }
 
     #[test]

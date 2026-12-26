@@ -8,7 +8,9 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _,
         badge::Badge,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        tooltip::Tooltip,
+        v_flex,
     },
     div, prelude::FluentBuilder as _, px,
 };
@@ -119,6 +121,7 @@ pub fn render_sidebar(
                                 && active_game_id == Some(game.id.as_str());
                             let game_id = game.id.clone();
                             let game_name = game.name.clone();
+                            let tip_name = game_name.clone();
                             let counts = app.counts_for_game(&game.id);
                             let nav_view = view.clone();
                             let nav_bg = if is_active { active_nav_bg } else { transparent };
@@ -135,14 +138,20 @@ pub fn render_sidebar(
                                 .px_2()
                                 .gap_2()
                                 .items_center()
-                                .when(collapsed, |this| this.justify_center())
+                                .when(collapsed, |this| {
+                                    this.justify_center().tooltip(move |window, cx| {
+                                        Tooltip::new(tip_name.clone()).build(window, cx)
+                                    })
+                                })
                                 .when(!collapsed, |this| this.justify_between())
                                 .rounded(radius)
                                 .bg(nav_bg)
                                 .border_1()
                                 .border_color(nav_border)
                                 .cursor_pointer()
-                                .hover(move |style| style.bg(hover_bg))
+                                .when(!is_active, |this| {
+                                    this.hover(move |style| style.bg(hover_bg))
+                                })
                                 .on_click(move |_, _, cx| {
                                     let game_id = game_id.clone();
                                     nav_view.update(cx, |this, cx| {
@@ -198,12 +207,25 @@ pub fn render_sidebar(
                                                 )
                                             })
                                             .when(counts.updates > 0, |this| {
-                                                this.child(
-                                                    Badge::new()
-                                                        .count(counts.updates)
-                                                        .color(warning)
-                                                        .child(div().min_w_4().h_3().px_1()),
-                                                )
+                                                let badge_el = Badge::new()
+                                                    .count(counts.updates)
+                                                    .color(warning)
+                                                    .child(if counts.updates > 99 {
+                                                        div().w_5().h_3()
+                                                    } else if counts.updates >= 10 {
+                                                        div().w_4().h_3()
+                                                    } else {
+                                                        div().w_3p5().h_3()
+                                                    });
+                                                let wrap = div().flex_shrink_0();
+                                                let wrap = if counts.updates > 99 {
+                                                    wrap.mr_2()
+                                                } else if counts.updates >= 10 {
+                                                    wrap.mr_1p5()
+                                                } else {
+                                                    wrap.mr_0p5()
+                                                };
+                                                this.child(wrap.child(badge_el))
                                             }),
                                     )
                                 })
@@ -213,57 +235,55 @@ pub fn render_sidebar(
         .child(
             v_flex()
                 .gap_2()
-                .child(
-                    div().when(active_count > 0, |this| {
-                        let pct_label =
-                            active_pct.map(|pct| format!("{}%", pct.round().clamp(0.0, 100.0) as u32));
-                        this.child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .when(collapsed, |this| this.justify_center().px_1())
-                                .when(!collapsed, |this| this.justify_between().px_2())
-                                .py_1()
-                                .gap_1p5()
-                                .rounded(radius)
-                                .bg(palette.accent_soft_bg)
-                                .border_1()
-                                .border_color(palette.sheet_border)
-                                .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .min_w_0()
-                                        .child(
-                                            Icon::new(IconName::ArrowDownToLine)
-                                                .xsmall()
-                                                .text_color(primary),
-                                        )
-                                        .when(!collapsed, |this| {
-                                            this.child(
-                                                div()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .text_color(fg)
-                                                    .child(format!("{active_count} active")),
-                                            )
-                                        }),
-                                )
-                                .when(!collapsed, |this| {
-                                    this.when_some(pct_label, |this, pct| {
+                .when(active_count > 0, |this| {
+                    let pct_label =
+                        active_pct.map(|pct| format!("{}%", pct.round().clamp(0.0, 100.0) as u32));
+                    this.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .when(collapsed, |this| this.justify_center().px_1())
+                            .when(!collapsed, |this| this.justify_between().px_2())
+                            .py_1()
+                            .gap_1p5()
+                            .rounded(radius)
+                            .bg(palette.accent_soft_bg)
+                            .border_1()
+                            .border_color(palette.sheet_border)
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .min_w_0()
+                                    .child(
+                                        Icon::new(IconName::ArrowDownToLine)
+                                            .xsmall()
+                                            .text_color(primary),
+                                    )
+                                    .when(!collapsed, |this| {
                                         this.child(
                                             div()
-                                                .flex_shrink_0()
-                                                .font_family(mono_family.clone())
+                                                .truncate()
                                                 .text_xs()
-                                                .text_color(muted_fg)
-                                                .child(pct),
+                                                .text_color(fg)
+                                                .child(format!("{active_count} active")),
                                         )
-                                    })
-                                }),
-                        )
-                    }),
-                )
+                                    }),
+                            )
+                            .when(!collapsed, |this| {
+                                this.when_some(pct_label, |this, pct| {
+                                    this.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(mono_family.clone())
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child(pct),
+                                    )
+                                })
+                            }),
+                    )
+                })
                 .child(
                     v_flex()
                         .pt_2()

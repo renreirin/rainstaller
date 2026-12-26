@@ -234,6 +234,14 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok((settings, fetch, meta, snapshots)) = startup_rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.catalog_loading = false;
+                        app.catalog_error =
+                            Some("Startup background task terminated unexpectedly.".to_string());
+                        cx.notify();
+                    });
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -382,6 +390,14 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok((fetch, meta, snapshots)) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.catalog_loading = false;
+                        app.catalog_error =
+                            Some("Catalog refresh task terminated unexpectedly.".to_string());
+                        cx.notify();
+                    });
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -684,6 +700,18 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_op(&mod_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Install task terminated unexpectedly.")
+                            .title(format!("Operation failed ({mod_id})")),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -742,6 +770,18 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_op(&mod_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Toggle task terminated unexpectedly.")
+                            .title(format!("Operation failed ({mod_id})")),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -781,6 +821,18 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_op(&mod_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Update task terminated unexpectedly.")
+                            .title(format!("Operation failed ({mod_id})")),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -810,6 +862,10 @@ impl RainstallerWindow {
             app.updating_all = true;
             cx.notify();
         });
+        self.ops.update(cx, |ops, cx| {
+            ops.begin_game_op(&game_id);
+            cx.notify();
+        });
         let gid = game_id.clone();
         let rx = bridge::spawn_tokio(async move {
             engine.update_all(&gid, CancellationToken::new()).await
@@ -817,9 +873,29 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_game_op(&game_id);
+                        cx.notify();
+                    });
+                    this.app.update(cx, |app, cx| {
+                        app.updating_all = false;
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Update All task terminated unexpectedly.")
+                            .title("Update All failed"),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.ops.update(cx, |ops, cx| {
+                    ops.finish_game_op(&game_id);
+                    cx.notify();
+                });
                 this.app.update(cx, |app, cx| {
                     app.updating_all = false;
                     cx.notify();
@@ -939,6 +1015,18 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_op(&mod_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Uninstall task terminated unexpectedly.")
+                            .title(format!("Operation failed ({mod_id})")),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -991,6 +1079,18 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_op(&mod_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Verify task terminated unexpectedly.")
+                            .title(format!("Operation failed ({mod_id})")),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -1039,6 +1139,18 @@ impl RainstallerWindow {
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_op(&mod_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Repair task terminated unexpectedly.")
+                            .title(format!("Operation failed ({mod_id})")),
+                        cx,
+                    );
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -1659,6 +1771,7 @@ impl Render for RainstallerWindow {
             .min_w_0()
             .min_h_0()
             .h_full()
+            .overflow_hidden()
             .rounded_tl(cx.theme().radius_lg)
             .border_t_1()
             .border_l_1()

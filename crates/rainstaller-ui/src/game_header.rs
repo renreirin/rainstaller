@@ -265,9 +265,14 @@ pub fn render_game_header(
                         }),
                 ),
         )
-    } else if app.catalog_source == CatalogSource::Cache
+    } else if matches!(app.catalog_source, CatalogSource::Cache | CatalogSource::None)
         && let Some(err) = app.offline_error.as_deref()
     {
+        let notice = if app.catalog_source == CatalogSource::Cache {
+            format!("Showing cached catalog (offline): {err}")
+        } else {
+            format!("Offline and no cached catalog available: {err}")
+        };
         let retry_view = view.clone();
         Some(
             h_flex()
@@ -296,7 +301,7 @@ pub fn render_game_header(
                                 .truncate()
                                 .text_xs()
                                 .text_color(palette.badge_warning_fg)
-                                .child(format!("Showing cached catalog (offline): {err}")),
+                                .child(notice),
                         ),
                 )
                 .child(
