@@ -51,7 +51,9 @@ pub fn render_inspector(
 
     let op = ops.op_for(&item.id);
     let is_busy = op.is_some();
-    let is_downloading = op.is_some_and(|op| op.progress.is_some());
+    let has_progress = op.is_some_and(|op| op.progress.is_some());
+    let is_downloading =
+        has_progress || op.is_some_and(|op| op.stage.eq_ignore_ascii_case("downloading"));
     let is_installed = item.installed.is_some();
 
     let version_line = if item.has_update && is_installed {
@@ -285,7 +287,7 @@ pub fn render_inspector(
                             .with_size(Size::XSmall)
                             .color(primary)
                             .value(op.percent as f32)
-                            .loading(!is_downloading),
+                            .loading(!has_progress),
                     )
                     .child(
                         div()
@@ -297,12 +299,14 @@ pub fn render_inspector(
             )
         });
 
+    let has_deps = !item.requires.is_empty();
     let about_section = v_flex()
         .px_4()
         .py_3()
         .gap_2()
-        .border_b_1()
-        .border_color(border_color)
+        .when(has_deps || is_installed, |this| {
+            this.border_b_1().border_color(border_color)
+        })
         .child(
             div()
                 .text_xs()

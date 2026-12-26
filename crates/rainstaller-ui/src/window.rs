@@ -1653,9 +1653,15 @@ impl Render for RainstallerWindow {
                     let app = this.app.read(cx);
                     (app.pending_dialog.is_some(), app.inspector_open)
                 };
-                if has_pending || inspector_open {
+                if has_pending {
                     this.app.update(cx, |app, cx| {
                         app.pending_dialog = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                if inspector_open {
+                    this.app.update(cx, |app, cx| {
                         app.inspector_open = false;
                         cx.notify();
                     });

@@ -519,24 +519,20 @@ pub fn render_settings(
                         .text_color(muted_fg)
                         .child("Keyboard Shortcuts"),
                 )
-                .child(v_flex().gap_1p5().children(
-                    [
-                        ("Ctrl+R", "Refresh catalog"),
-                        ("Ctrl+,", "Open settings"),
-                        ("/ or Ctrl+F", "Search mods"),
-                        ("Ctrl+B", "Toggle sidebar"),
-                        ("Esc", "Dismiss dialog or inspector"),
-                    ]
-                    .into_iter()
-                    .map(|(keys, desc)| {
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_4()
-                            .child(div().text_xs().text_color(fg).child(desc))
-                            .child(Kbd::label(keys).outline())
-                    }),
-                )),
+                .child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(shortcut_row("Refresh catalog", &["Ctrl+R"], muted_fg, fg))
+                        .child(shortcut_row("Open settings", &["Ctrl+,"], muted_fg, fg))
+                        .child(shortcut_row("Search mods", &["/", "Ctrl+F"], muted_fg, fg))
+                        .child(shortcut_row("Toggle sidebar", &["Ctrl+B"], muted_fg, fg))
+                        .child(shortcut_row(
+                            "Dismiss dialog or inspector",
+                            &["Esc"],
+                            muted_fg,
+                            fg,
+                        )),
+                ),
         );
 
     div()
@@ -575,5 +571,34 @@ pub fn render_settings(
                 .child(folders_card)
                 .child(catalog_card)
                 .child(about_card),
+        )
+}
+
+fn shortcut_row(
+    desc: &'static str,
+    keys: &[&'static str],
+    muted_fg: gpui_kit::Hsla,
+    fg: gpui_kit::Hsla,
+) -> impl IntoElement {
+    h_flex()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .child(div().text_xs().text_color(fg).child(desc))
+        .child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .children(keys.iter().enumerate().flat_map(|(ix, key)| {
+                    let sep = (ix > 0).then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("or")
+                            .into_any_element()
+                    });
+                    sep.into_iter()
+                        .chain(std::iter::once(Kbd::label(*key).outline().into_any_element()))
+                })),
         )
 }

@@ -1,13 +1,19 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui_kit::{
-    App, Entity, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
+    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Window,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         dialog::{DialogFooter, DialogId},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     div, prelude::FluentBuilder as _, px,
 };
@@ -51,6 +57,11 @@ pub fn open_pending_dialog(
 ) -> DialogId {
     let opened_id_slot: Rc<Cell<Option<DialogId>>> = Rc::new(Cell::new(None));
     let on_close_slot = Rc::clone(&opened_id_slot);
+    let render_id_slot = Rc::clone(&opened_id_slot);
+    let snapshot: Rc<RefCell<Option<PendingDialog>>> = Rc::new(RefCell::new(
+        window_entity.read(cx).app.read(cx).pending_dialog.clone(),
+    ));
+    let snapshot_for_render = Rc::clone(&snapshot);
     let close_entity = window_entity.clone();
     let render_entity = window_entity;
 
@@ -64,7 +75,20 @@ pub fn open_pending_dialog(
         let radius = cx.theme().radius;
         let mono_family = cx.theme().mono_font_family.clone();
 
-        let pending = render_entity.read(cx).app.read(cx).pending_dialog.clone();
+        let (active_id, live_pending) = {
+            let win = render_entity.read(cx);
+            (win.active_dialog_id, win.app.read(cx).pending_dialog.clone())
+        };
+        let expected_id = render_id_slot.get();
+        let pending = if expected_id.is_some()
+            && active_id == expected_id
+            && let Some(live) = live_pending
+        {
+            *snapshot_for_render.borrow_mut() = Some(live.clone());
+            Some(live)
+        } else {
+            snapshot_for_render.borrow().clone()
+        };
         let on_close_entity = close_entity.clone();
         let on_close_id = Rc::clone(&on_close_slot);
 
@@ -144,7 +168,14 @@ pub fn open_pending_dialog(
                                     message
                                 },
                             ))
-                            .child(render_name_list(&names, palette.surface_subtle, border_color, radius, fg)),
+                            .child(render_name_list(
+                                "dlg-dep-disable-list",
+                                &names,
+                                palette.surface_subtle,
+                                border_color,
+                                radius,
+                                fg,
+                            )),
                     )
                     .footer(
                         DialogFooter::new()
@@ -194,7 +225,14 @@ pub fn open_pending_dialog(
                                     message
                                 },
                             ))
-                            .child(render_name_list(&names, palette.surface_subtle, border_color, radius, fg))
+                            .child(render_name_list(
+                                "dlg-dep-uninstall-list",
+                                &names,
+                                palette.surface_subtle,
+                                border_color,
+                                radius,
+                                fg,
+                            ))
                             .when(remove_modified_configs, |this| {
                                 this.child(
                                     div()
@@ -286,6 +324,7 @@ pub fn open_pending_dialog(
                                                 .child("Disabled (will be enabled)"),
                                         )
                                         .child(render_name_list(
+                                            "dlg-missing-disabled-list",
                                             &disabled_names,
                                             palette.surface_subtle,
                                             border_color,
@@ -306,6 +345,7 @@ pub fn open_pending_dialog(
                                                 .child("Not installed"),
                                         )
                                         .child(render_name_list(
+                                            "dlg-missing-uninstalled-list",
                                             &not_installed_names,
                                             warning_bg,
                                             border_color,
@@ -316,6 +356,7 @@ pub fn open_pending_dialog(
                             })
                             .when(!fallback_names.is_empty(), |this| {
                                 this.child(render_name_list(
+                                    "dlg-missing-fallback-list",
                                     &fallback_names,
                                     palette.surface_subtle,
                                     border_color,
@@ -460,6 +501,9 @@ pub fn open_pending_dialog(
                                         )
                                         .child(
                                             v_flex()
+                                                .id("dlg-uninstall-modified-configs")
+                                                .max_h(px(200.0))
+                                                .overflow_y_scrollbar()
                                                 .gap_1()
                                                 .p_2p5()
                                                 .rounded(radius)
@@ -589,6 +633,7 @@ pub fn open_pending_dialog(
                 let got_it_entity = render_entity.clone();
                 base.title(title)
                     .child(render_name_list(
+                        "dlg-unmanaged-list",
                         &notices,
                         palette.surface_subtle,
                         border_color,
@@ -645,6 +690,7 @@ pub fn open_pending_dialog(
 }
 
 fn render_name_list(
+    id: &'static str,
     items: &[String],
     bg: gpui_kit::Hsla,
     border_color: gpui_kit::Hsla,
@@ -652,6 +698,9 @@ fn render_name_list(
     fg: gpui_kit::Hsla,
 ) -> impl IntoElement {
     v_flex()
+        .id(id)
+        .max_h(px(200.0))
+        .overflow_y_scrollbar()
         .gap_1()
         .p_2p5()
         .rounded(radius)

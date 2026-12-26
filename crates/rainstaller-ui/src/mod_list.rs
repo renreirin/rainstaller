@@ -327,7 +327,8 @@ pub fn render_mod_list(
     }
 
     if filtered.is_empty() {
-        let on_updates = app.filter == ModFilter::Updates;
+        let show_up_to_date =
+            app.filter == ModFilter::Updates && app.search_query.trim().is_empty();
         let clear_view = view;
         return v_flex()
             .flex_1()
@@ -339,7 +340,7 @@ pub fn render_mod_list(
             .items_center()
             .justify_center()
             .child(
-                Icon::new(if on_updates {
+                Icon::new(if show_up_to_date {
                     IconName::CircleCheck
                 } else {
                     IconName::Search
@@ -352,13 +353,13 @@ pub fn render_mod_list(
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
-                    .child(if on_updates {
+                    .child(if show_up_to_date {
                         "All mods are up to date"
                     } else {
                         "No mods match your filter"
                     }),
             )
-            .when(!on_updates, |this| {
+            .when(!show_up_to_date, |this| {
                 this.child(
                     Button::new("clear-filters")
                         .outline()
@@ -436,7 +437,9 @@ fn render_mod_row(
     let item = &snap.item;
     let op = snap.op.as_ref();
     let is_busy = op.is_some();
-    let is_downloading = op.is_some_and(|op| op.progress.is_some());
+    let has_progress = op.is_some_and(|op| op.progress.is_some());
+    let is_downloading =
+        has_progress || op.is_some_and(|op| op.stage.eq_ignore_ascii_case("downloading"));
     let is_installed = item.installed.is_some();
 
     let dot_color = match item.status {
@@ -508,9 +511,9 @@ fn render_mod_row(
             .child(
                 div()
                     .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
+                    .bottom(px(-1.0))
+                    .left(px(-1.0))
+                    .right(px(-1.0))
                     .h(px(1.0))
                     .bg(border_color),
             );
@@ -611,12 +614,9 @@ fn render_mod_row(
     )
     .child(
         h_flex()
-            .id(SharedString::from(format!("mod-controls-{}", item.id)))
             .gap_3()
             .items_center()
             .flex_shrink_0()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .font_family(mono_family)
@@ -624,21 +624,33 @@ fn render_mod_row(
                     .text_color(muted_fg)
                     .child(meta_text),
             )
-            .when_some(action_btn, |this, btn| this.child(btn))
-            .when(is_installed, |this| {
+            .when(action_btn.is_some() || is_installed, |this| {
                 this.child(
-                    Switch::new(SharedString::from(format!("sw-{}", item.id)))
-                        .checked(item.enabled)
-                        .color(primary)
-                        .disabled(is_busy || (item.unsupported_strategy && !item.enabled))
-                        .accessibility_label(format!("Toggle {}", item.name))
-                        .on_change(move |checked, _, cx| {
-                            let game_id = switch_game_id.clone();
-                            let mod_id = switch_mod_id.clone();
-                            let enable = *checked;
-                            switch_view.update(cx, |this, cx| {
-                                this.toggle_mod(game_id, mod_id, enable, false, cx);
-                            });
+                    h_flex()
+                        .id(SharedString::from(format!("mod-controls-{}", item.id)))
+                        .gap_3()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .when_some(action_btn, |this, btn| this.child(btn))
+                        .when(is_installed, |this| {
+                            this.child(
+                                Switch::new(SharedString::from(format!("sw-{}", item.id)))
+                                    .checked(item.enabled)
+                                    .color(primary)
+                                    .disabled(
+                                        is_busy || (item.unsupported_strategy && !item.enabled),
+                                    )
+                                    .accessibility_label(format!("Toggle {}", item.name))
+                                    .on_change(move |checked, _, cx| {
+                                        let game_id = switch_game_id.clone();
+                                        let mod_id = switch_mod_id.clone();
+                                        let enable = *checked;
+                                        switch_view.update(cx, |this, cx| {
+                                            this.toggle_mod(game_id, mod_id, enable, false, cx);
+                                        });
+                                    }),
+                            )
                         }),
                 )
             })
@@ -655,7 +667,7 @@ fn render_mod_row(
                     .with_size(Size::Size(px(3.0)))
                     .color(primary)
                     .value(op.percent as f32)
-                    .loading(!is_downloading),
+                    .loading(!has_progress),
             ),
         )
     })
