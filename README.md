@@ -35,15 +35,15 @@ Get-Content .\Rainstaller.exe.sha256
 
 ## Features
 
-- Fetches a schema v2 JSON catalog over HTTPS from Cloudflare R2, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (editable in Settings; legacy jsDelivr URL auto-migrates).
+- Fetches a schema v2 JSON catalog over HTTPS from Cloudflare R2, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (editable in Settings).
 - Installs single-file entries (`file`) and `.zip` archives (`archive`) with `archiveRoot`/`stripComponents` filtering, `exclude` globs, ordered mirror fallback (`urls[]`), mandatory `sizeBytes` + SHA-256 verification, and automatic removal of root-level Thunderstore metadata (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license*`).
 - Resolves dependencies topologically on install and prompts before cascading enable, disable, or uninstall.
 - Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel, moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
-- Blocks cross-mod file collisions before committing and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
+- Blocks cross-mod file collisions and declared mod conflicts (`conflicts[]`) before committing, guards entries with `minAppVersion` until the app updates, and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
 - Keeps user-modified files matching `BepInEx/config/**` or `preservePaths` across disable and update. Uninstall keeps them unless you opt in.
 - Supports Update, Update All, drift detection on game open, deep SHA-256 verification, and repair.
 - Detects Steam libraries across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), with manual overrides and open-in-Explorer.
-- Settings includes theme (`System`, `Light`, `Dark`), Windows 11 backdrop (`Mica`, `Mica Alt`, `Solid`), and animations (respects Windows reduced motion).
+- Settings includes theme (`System`, `Light`, `Dark`), Windows 11 translucent Fluent 2 backdrop (`Mica`, `Mica Alt`, `Solid`) with system accent colors, and animations (respects Windows reduced motion).
 - Self-updater checks `renreirin/Rainstaller` stable GitHub Releases, verifies `Rainstaller.exe.sha256`, swaps via a hidden detached script, and relaunches after quitting.
 
 ## Storage layout
@@ -104,7 +104,7 @@ crates/
 ├── rainstaller-core/         # async core library (AppError, Tokio, direct deploy, updater)
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
-├── DESIGN.md                 # architecture, mod lifecycle, and Fluent UI tokens
+├── DESIGN.md                 # architecture, mod lifecycle, and Windows Fluent 2 UI tokens
 └── PRODUCT.md                # v0.1.2 scope and user journeys
 build/appicon.png             # icon rendered above
 ```

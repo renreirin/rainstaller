@@ -50,7 +50,9 @@ crates/
         ├── main.rs         # GPUI entry, bundled icons, transparent root plugin
         ├── bridge.rs       # shared Tokio runtime and async-channel CoreEvent forwarder
         ├── state.rs        # AppModel, OpsModel, AppUpdateState, actions, formatters
-        ├── theme.rs        # DWM backdrop, Win11 accent lookup, ShellPalette, motion timings
+        ├── theme.rs        # Argus Fluent 2 ShellPalette, DWM backdrop, accent lookup, motion
+        ├── controls.rs     # Fluent 2 buttons, switch/toggle, inputs, state_pill, keycap, tooltip, spinner
+        ├── segmented.rs    # sliding translucent segmented switcher
         ├── window.rs       # RainstallerWindow, CoreEvent dispatch, async command handlers
         ├── sidebar.rs      # game nav rail, counts, active-op pill, Settings, version
         ├── game_header.rs  # game title, folder chip, Refresh, Update All
@@ -93,16 +95,16 @@ Same-volume placement lets installs and toggles rename files directly instead of
 
 ## 5. Catalog schema (`schemaVersion: 2`)
 
-Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (served from Cloudflare R2; legacy jsDelivr URL auto-migrates on config load).
+Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (served from Cloudflare R2; compiled from modular per-game/per-mod JSON files in `renreirin/Rainstaller-catalog`).
 
-`catalog_url` lives in `config.toml` and can be edited or reset in Settings. Normal fetches send `If-None-Match` with the saved `ETag`; manual refresh requests a fresh copy. On network failure, `CatalogClient` falls back to `catalog-cache.json` and emits `CatalogSource::Cache`. Old `schemaVersion: 1` caches are automatically discarded.
+`catalog_url` lives in `config.toml` and can be edited or reset in Settings. Normal fetches send `If-None-Match` with the saved `ETag`; manual refresh requests a fresh copy. On network failure, `CatalogClient` falls back to `catalog-cache.json` and emits `CatalogSource::Cache`. Non-v2 offline caches are discarded on load.
 
 Validation rules:
 
 - `schemaVersion` must equal `2` (higher values return `ERR_SCHEMA_UNSUPPORTED`).
 - Optional `minAppVersion` (SemVer 2.0): catalog-level mismatch returns `ERR_SCHEMA_UNSUPPORTED`; per-mod mismatch sets `requires_app_update = true` and blocks install/enable/update.
 - Every `mod.gameId` must match a declared `game.id`.
-- `mod.requires`, `mod.conflicts`, and `mod.recommends` must be duplicate-free, non-self, same-game, and pairwise disjoint. `requires` must be acyclic (3-color DFS), and no mod's transitive `requires` closure may contain a conflicting pair.
+- `mod.requires`, `mod.conflicts`, and `mod.recommends` must be duplicate-free, non-self, same-game, and pairwise disjoint. `requires` must be acyclic (3-color DFS), and no mod's transitive `requires` closure may contain a conflicting pair. `mod.conflicts` is enforced symmetrically against enabled mods (`ERR_MOD_CONFLICT`); `mod.recommends` is shown in the inspector.
 - `download.urls` must be non-empty, unique, `https://` mirror URLs; `download.sizeBytes` (`> 0`) and lowercase 64-hex `download.sha256` are required. Downloads fall back across mirrors on retryable remote/integrity errors.
 - `install.type` supports `"file"` and `"archive"`. Unknown types mark only that entry `unsupported_strategy = true`.
 - Archive extraction filters to `archiveRoot` (when set), strips `stripComponents` leading segments, errors if either yields 0 staged files, and skips root-level Thunderstore metadata case-insensitively (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license`, `license.md`, `license.txt`).
@@ -114,11 +116,11 @@ Validation rules:
 
 Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::DownloadProgress`.
 
-1. **Install:** Verify game executable exists, resolve dependencies topologically, download and verify SHA-256 into `StageDir`, extract and check path collisions, back up unowned existing files to `.rainstaller\backups\`, commit files, and write `state.json` atomically. Installing a `framework` mod over an unmanaged `BepInEx/` directory prompts a warning first.
+1. **Install:** Verify game executable exists, check `minAppVersion` (`requires_app_update`) and declared `conflicts[]` (`ERR_MOD_CONFLICT`), resolve dependencies topologically, download and verify `sizeBytes` + SHA-256 into `StageDir`, extract and check path collisions, back up unowned existing files to `.rainstaller\backups\`, commit files, and write `state.json` atomically. Installing a `framework` mod over an unmanaged `BepInEx/` directory prompts a warning first.
 2. **Config preservation:** Untracked runtime files (logs, generated configs) are never deleted. Tracked files matching `BepInEx/config/**` or `install.preservePaths` are hash-checked against the deployed manifest; user-modified files survive disable and update, and stay on uninstall unless `remove_modified_configs` is checked.
 3. **Disable:** Check enabled dependents (`ERR_DEPENDENTS` unless `cascade`). Move managed files to `.rainstaller\disabled\<mod-id>\`, restore backed-up originals unclaimed by other enabled mods, prune empty directories, set `enabled = false`.
-4. **Enable:** Check required dependencies (`ERR_MISSING_DEPS` unless `cascade`), check collisions, move files back from `.rainstaller\disabled\<mod-id>\` without overwriting user-modified preserved configs, set `enabled = true`.
-5. **Update / Update All:** Stage the new version into `StageDir` before touching the installed copy so failed or cancelled downloads keep the working mod intact. Keep enabled/disabled state and modified configs.
+4. **Enable:** Check `requires_app_update`, declared `conflicts[]` (`ERR_MOD_CONFLICT`), and required dependencies (`ERR_MISSING_DEPS` unless `cascade`), check collisions, move files back from `.rainstaller\disabled\<mod-id>\` without overwriting user-modified preserved configs, set `enabled = true`.
+5. **Update / Update All:** Check `requires_app_update` and declared `conflicts[]`, then stage the new version into `StageDir` before touching the installed copy so failed or cancelled downloads keep the working mod intact. Keep enabled/disabled state and modified configs.
 6. **Uninstall:** Disable first if enabled (honoring dependents and `remove_modified_configs`), delete `.rainstaller\disabled\<mod-id>\`, remove the entry from `state.json`.
 7. **Reconcile and repair:** Opening a game runs a fast existence and size check on non-preserved deployed files (`ModStatus::Drifted`). Deep verify hashes every tracked file. Repair restores from disabled storage or re-downloads when a catalog entry exists.
 8. **Game folder switch:** `state.json` records `deployed_root` per game. Changing the folder while mods are enabled returns `ERR_ENABLED_MODS_EXIST` so the UI can offer disabling them in the old folder first.
@@ -135,9 +137,11 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 
 ## 8. Structured errors
 
-`AppError::code(&self)` returns stable codes mapped to dialogs in `action_dialog.rs`:
+`AppError::code(&self)` returns stable codes:
 
 `ERR_CANCELLED`, `ERR_VALIDATION`, `ERR_SCHEMA_UNSUPPORTED`, `ERR_NOT_FOUND`, `ERR_BUSY`, `ERR_CONFLICT`, `ERR_MOD_CONFLICT`, `ERR_DEPENDENTS`, `ERR_MISSING_DEPS`, `ERR_ENABLED_MODS_EXIST`, `ERR_GAME_EXE_MISSING`, `ERR_SHA256_MISMATCH`, `ERR_UNSAFE_ENTRY`, `ERR_FILE_LOCKED` (Windows sharing violations 32/33), `ERR_NETWORK`, `ERR_ARCHIVE`, `ERR_IO`, `ERR_TASK_JOIN`.
+
+`ERR_CONFLICT` (file collision) opens a dialog in `action_dialog.rs`. `ERR_MOD_CONFLICT` (declared mod conflict) shows an error toast naming the conflicting enabled mod(s).
 
 ## 9. Windows packaging and visual design
 
@@ -150,7 +154,7 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 
 ### 9.2 Backdrop, theme, and accent
 
-`TransparentRootSurface` clears `gpui-kit`'s opaque root background on frame 0 so native Windows 11 DWM backdrop materials show through.
+`TransparentRootSurface` clears `gpui-kit`'s opaque root background on frame 0 so native Windows 11 DWM backdrop materials show through. It sets `rem = 16px`, fallback fonts (`Segoe UI`, `Microsoft YaHei UI`, `Yu Gothic UI`, `Segoe UI Symbol`), tabular digits (`tnum`), and line height `1.4`. Typography uses `Segoe UI Variable Text` (13px), `Segoe UI Variable Display`, `Cascadia Mono` (12px), and `LABEL_WEIGHT = Medium (500)`.
 
 | Mode | Enum | Win32 backdrop |
 | :--- | :--- | :--- |
@@ -160,39 +164,46 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 
 If DWM rejects the backdrop call (Windows 10 or invalid HWND), `apply_windows_backdrop` falls back to `BackdropMode::Solid` and Settings shows the fallback notice.
 
-Theme follows Windows (`System`) by default with `Light` and `Dark` overrides. Accent color comes from `UISettings::GetColorValue` (`AccentLight2` in dark mode, `AccentDark1` in light mode), falling back to clamped `DwmGetColorizationColor`, then `#4cc2ff` (dark) or `#0067c0` (light).
+`config.toml` defaults `theme` to `Dark` with `System` and `Light` overrides; the window initializes at `System` until config loads. Accent color comes from `UISettings::GetColorValue` (`AccentLight2` in dark mode, `AccentDark1` in light mode), falling back to clamped `DwmGetColorizationColor`, then `#4cc2ff` (dark) or `#0067c0` (light).
 
 ### 9.3 `ShellPalette` tokens (`crates/rainstaller-ui/src/theme.rs`)
 
-| Token | Dark (Mica) | Light (Mica) | Solid dark / light | Role |
-| :--- | :--- | :--- | :--- | :--- |
-| `chrome_bg` | transparent | transparent | `#202020` / `#f3f3f3` | Title bar and sidebar |
-| `sheet_bg` | `#ffffff09` | `#ffffff80` | `#27272a` / `#f8f8fa` | Elevated content sheet |
-| `sheet_border` | `#ffffff12` | `#00000013` | same | Sheet edge hairline |
-| `surface_card` | `#ffffff0f` | `#ffffffc7` | `#2e2e32` / `#ffffff` | Grouped mod and settings cards |
-| `card_border` | `#ffffff12` | `#00000013` | same | Card border |
-| `divider` | `#ffffff0d` | `#0000000d` | same | Inner row hairline |
-| `surface_subtle` | `#ffffff0f` | `#00000008` | same | Icon tiles, folder chip, wells |
-| `row_hover_bg` | `#ffffff0c` | `#0000000a` | same | Row hover tint |
-| `row_selected_bg` | `#ffffff14` | `#0000000f` | same | Selected mod row |
-| `row_selected_border` | `#ffffff1f` | `#00000024` | same | Selected mod border |
-| `active_nav_bg` | `#ffffff0f` | `#0000000f` | same | Active sidebar pill |
-| `accent_soft_bg` | accent 14% | accent 11% | same | Soft accent tile wash |
+Across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes, only `chrome_bg` changes with backdrop: transparent over `Mica`/`MicaAlt`, `window_bg` (`#202020` dark / `#f3f3f3` light) over `Solid`.
 
-Semantic badges and banners:
+| Token | Dark | Light | Role |
+| :--- | :--- | :--- | :--- |
+| `chrome_bg` | transparent (Mica/Alt) / `#202020` (Solid) | transparent (Mica/Alt) / `#f3f3f3` (Solid) | Title bar and sidebar |
+| `layer` | `#ffffff` 3.5% | `#ffffff` 50% | Translucent cards, workspace, segmented track |
+| `layer_strong` | `#ffffff` 6% | `#ffffff` 78% | Raised capsules, icon tiles, neutral badges |
+| `control_face` | `#ffffff` 6% | `#ffffff` 72% | Resting controls and inputs |
+| `control_hover` | `#ffffff` 8.5% | `#fafafa` 55% | Control hover tint |
+| `control_checked` | `#ffffff` 12% | `#ffffff` | Active segmented pill / checked control |
+| `hover` / `hover_strong` / `press` | `#ffffff` 4.5% / 8% / 3% | `#000000` 4% / 6% / 7% | Interactive row states |
+| `flyout` | `#282930` | `#fafafc` | Opaque dialogs/flyouts (blocks shadow bleed) |
+| `tip` | `rgba(44,45,52,0.96)` | `rgba(252,252,253,0.96)` | Shadow-free tooltips over Mica |
+| `scrim` | `#000000` 45% | `#000000` 28% | Modal backdrop scrim |
+| `ink` / `muted` / `faint` | `#f1f2f6` / `#a9adbb` / `#6f7384` | `#1b1c22` / `#5b5f6d` / `#8e92a0` | Text hierarchy |
+| `stroke` / `stroke_strong` | `#ffffff` 7% / 12% | `#000000` 7.5% / 14% | Hairline borders and bevel target |
+| `control_edge` | `remainder(stroke, stroke_strong)` | `remainder(stroke, stroke_strong)` | 1px Fluent bottom bevel |
+| `selected_bg` | `accent` 15% (`SELECTED_TINT`) | `accent` 15% (`SELECTED_TINT`) | Selected list row |
+| `accent_soft_bg` | `accent` 14% | `accent` 11% | Soft accent tile wash |
+| `on_accent` | `#00213b` (`accent.l > 0.56`) / `#ffffff` | `#ffffff` | Foreground on accent |
 
-| Role | Dark fg / bg | Light fg / bg |
+Semantic badges and banners (`banner_*_border` uses 28% opacity; neutral badge is `muted` on `layer_strong`):
+
+| Role | Dark fg (bg 14%) | Light fg (bg 11%) |
 | :--- | :--- | :--- |
-| Neutral | `#d0d4dc` / `#ffffff12` | `#3f444e` / `#0000000d` |
-| Success | `#6cc070` / `#6cc07020` | `#16794c` / `#16794c16` |
-| Warning | `#e5b567` / `#e5b5671c` | `#8a5300` / `#8a530016` |
-| Danger | `#e88388` / `#e883881e` | `#b92b27` / `#b92b2716` |
+| Success | `#4fd18b` | `#1f9d55` |
+| Warning | `#f4b446` | `#c27a00` |
+| Danger | `#ff6a5c` | `#c42b1c` |
 
-### 9.4 Radii and motion
+### 9.4 Radii, motion, and segmented switcher
 
-Radii: `RADIUS_CARD = 12px`, `RADIUS_BANNER = 10px`, `RADIUS_PILL = 8px`.
+Radii: `RADIUS_CONTROL = 4px`, `RADIUS_SEGMENT_ITEM = 4px`, `RADIUS_SEGMENT_PILL = 5px`, `RADIUS_CARD = 6px`, `RADIUS_SEGMENT_TRACK = 6px`, `RADIUS_SURFACE = 8px`, `RADIUS_PILL = 13px`.
 
-Motion stays ease-out with no bounce: `MOTION_FAST_MS = 120`, `MOTION_SPRING_MS = 140`, `MOTION_NORMAL_MS = 150`, `MOTION_SLOW_MS = 160`. Transitions pause when `config.animations` is `false` or Windows reports client-area animations off (`SPI_GETCLIENTAREAANIMATION`).
+Motion uses zero-bounce cubic-bezier curves (`damping = 1.0`): `MOTION_MED_MS = 167` (`ease_out`: `0.1, 0.9, 0.2, 1.0`; 40×20px switch thumb uses `ease_move`), `MOTION_SLOW_MS = 250` (`ease_move`: `0.33, 0.0, 0.1, 1.0`), exit curve `0.7, 0.0, 1.0, 0.5`. Transitions snap when `config.animations == false` or Windows reports `SPI_GETCLIENTAREAANIMATION == 0`.
+
+Segmented switcher (`segmented.rs`): `layer` track (`6px` radius, 1px `stroke`) with a raised `control_checked` pill (`5px` outer / `4px` inner; drop shadow only when opaque `a >= 1.0`) and uniform `FontWeight::NORMAL` labels so selection never shifts widths. A `canvas` tracks container bounds and `on_prepaint` records item bounds (`GEOM_EPS = 0.5px`). Selection changes keep the transition `epoch` so pill `x`/`w` glide over `250ms` (`ease_move`) while label color blends via premultiplied sRGB `theme::mix(muted, ink, t)`; label changes or track resizes without a selection change bump `epoch` so the pill snaps instead of sliding.
 
 ### 9.5 Keyboard shortcuts
 
@@ -210,3 +221,9 @@ cargo build --release -p rainstaller-ui
 ```
 
 Release builds write `target/release/Rainstaller.exe.sha256` (`<hex>  Rainstaller.exe\n`, UTF-8 without BOM) and publish both files to GitHub Releases. Tags containing `-` are marked as prereleases.
+
+## Key Decisions
+
+- **Cloudflare R2 over jsDelivr:** Avoids CDN cache purge lag, gives direct control over `ETag` and `Cache-Control` headers, and lets CI upload atomically to `dl.reir.in`.
+- **Modular catalog build:** Storing `games/<gameId>/game.json` and `games/<gameId>/mods/<modId>.json` prevents PR merge conflicts while `scripts/build_catalog.py` validates schema, dependency graphs, and upstream hashes before compiling `dist/v2/catalog.json`.
+- **GPUI + Argus Fluent 2 parity:** Keeps a single native executable without WebView2 or Electron, sharing `ShellPalette` tokens, custom Fluent controls, and zero-bounce cubic-bezier motion across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes.
