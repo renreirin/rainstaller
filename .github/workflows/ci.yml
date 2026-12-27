@@ -15,57 +15,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go:
-    name: Go (Windows)
+  rust:
+    name: Rust (Windows)
     runs-on: windows-latest
-    env:
-      CGO_ENABLED: '1'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test -race -count=1 ./...
-
-  frontend:
-    name: Frontend (Svelte)
-    runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: frontend
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          version: 12
+          components: rustfmt, clippy
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Typecheck
-        run: pnpm check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: pnpm exec vitest run
+        run: cargo test --workspace
 
-      - name: Build
-        run: pnpm build
+      - name: Build release binary
+        run: cargo build --release -p rainstaller-ui

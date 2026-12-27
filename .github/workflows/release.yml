@@ -23,60 +23,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
-          cache: true
+          components: rustfmt, clippy
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Install frontend dependencies
-        run: pnpm --dir frontend install --frozen-lockfile
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Vet Go packages
-        run: go vet ./...
+      - name: Test
+        run: cargo test --workspace
 
-      - name: Test Go packages
-        run: go test -count=1 ./...
-
-      - name: Typecheck frontend
-        run: pnpm --dir frontend check
-
-      - name: Test frontend
-        run: pnpm --dir frontend exec vitest run
-
-      - name: Install Wails v2 CLI
-        run: |
-          $wailsVersion = (go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2).Trim()
-          if (-not $wailsVersion) { throw 'Failed to resolve Wails version from go.mod' }
-          go install "github.com/wailsapp/wails/v2/cmd/wails@$wailsVersion"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $goBin = (go env GOBIN).Trim()
-          if (-not $goBin) { $goBin = Join-Path (go env GOPATH).Trim() 'bin' }
-          Add-Content -Path $env:GITHUB_PATH -Value $goBin
-
-      - name: Build Windows executable
-        run: wails build -clean
+      - name: Build release binary
+        run: cargo build --release -p rainstaller-ui
 
       - name: Generate SHA-256 checksum
         run: |
-          $exePath = Join-Path (Get-Location) 'build/bin/Rainstaller.exe'
+          $exePath = Join-Path (Get-Location) 'target/release/Rainstaller.exe'
           if (-not (Test-Path -LiteralPath $exePath)) {
             throw "Expected executable not found at $exePath"
           }
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath).Hash.ToLowerInvariant()
-          $shaPath = Join-Path (Get-Location) 'build/bin/Rainstaller.exe.sha256'
+          $shaPath = Join-Path (Get-Location) 'target/release/Rainstaller.exe.sha256'
           [System.IO.File]::WriteAllText(
             $shaPath,
             "$hash  Rainstaller.exe`n",
@@ -90,5 +64,5 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            build/bin/Rainstaller.exe
-            build/bin/Rainstaller.exe.sha256
+            target/release/Rainstaller.exe
+            target/release/Rainstaller.exe.sha256

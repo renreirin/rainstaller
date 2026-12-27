@@ -1,9 +1,12 @@
-build/bin/
-frontend/node_modules/
-frontend/dist/*
-!frontend/dist/.gitkeep
-frontend/wailsjs/
-frontend/package.json.md5
-.superpowers/
+# Rust
+/target/
+
+# Build artifacts
 *.exe
+
+# Agent & editor files
+.superpowers/
+.agents
+skills-lock.json
 .DS_Store
+Thumbs.db

@@ -1,0 +1,111 @@
+<div align="center">
+
+<img src="build/appicon.png" alt="Rainstaller icon" width="84" />
+
+# Rainstaller
+
+Windows desktop mod installer for curated remote JSON catalogs.
+
+[![Release](https://img.shields.io/github/v/release/renreirin/Rainstaller)](https://github.com/renreirin/Rainstaller/releases/latest)
+[![CI](https://github.com/renreirin/Rainstaller/actions/workflows/ci.yml/badge.svg)](https://github.com/renreirin/Rainstaller/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#requirements)
+[![Rust](https://img.shields.io/badge/rust-2024-DEA584)](Cargo.toml)
+
+[Download](https://github.com/renreirin/Rainstaller/releases/latest) · [Design](docs/DESIGN.md) · [Product Spec](docs/PRODUCT.md) · [Build](#build-from-source)
+
+</div>
+
+Rainstaller installs, toggles, updates, and removes PC game mods from a remote HTTPS JSON catalog. It is built in Rust 2024 with GPUI (`gpui-kit`) and ships as a single native Windows executable with no WebView2 or Electron runtime.
+
+Mods install directly into the game folder. Toggling a mod off moves its files into `<game>/.rainstaller/disabled/` on the same volume, so switching between modded and vanilla is a local rename.
+
+## Install
+
+Download `Rainstaller.exe` and `Rainstaller.exe.sha256` from [Releases](https://github.com/renreirin/Rainstaller/releases/latest), optionally check the hash, and run the exe.
+
+```powershell
+(Get-FileHash -Algorithm SHA256 .\Rainstaller.exe).Hash.ToLower()
+Get-Content .\Rainstaller.exe.sha256
+```
+
+### Requirements
+
+- Windows 10 or 11 (x64) with a DirectX-capable GPU driver.
+- No WebView2 runtime or installer wizard needed.
+
+## Features
+
+- Fetches a schema v1 JSON catalog over HTTPS, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json` (editable in Settings).
+- Installs single-file entries (`file`) and `.zip` archives (`archive`) with `stripPrefix` filtering, `exclude` globs, and automatic removal of root-level Thunderstore metadata (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license*`).
+- Resolves dependencies topologically on install and prompts before cascading enable, disable, or uninstall.
+- Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel, moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
+- Blocks cross-mod file collisions before committing and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
+- Keeps user-modified files matching `BepInEx/config/**` or `preservePaths` across disable and update. Uninstall keeps them unless you opt in.
+- Supports Update, Update All, drift detection on game open, deep SHA-256 verification, and repair.
+- Detects Steam libraries across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), with manual overrides and open-in-Explorer.
+- Settings includes theme (`System`, `Light`, `Dark`), Windows 11 backdrop (`Mica`, `Mica Alt`, `Solid`), and animations (respects Windows reduced motion).
+- Self-updater checks `renreirin/Rainstaller` stable GitHub Releases, verifies `Rainstaller.exe.sha256`, swaps via a hidden detached script, and relaunches after quitting.
+
+## Storage layout
+
+```text
+%APPDATA%\Rainstaller\
+├── config.toml           # theme, animations, catalog_url, game_folders
+├── catalog-cache.json    # validated offline catalog copy + ETag metadata
+└── state.json            # installed mod manifests, enabled flags, backup index
+
+<GameDir>\.rainstaller\
+├── tmp\<op-id>\          # per-op staging (removed on exit/error/cancel)
+├── disabled\<mod-id>\    # files moved out when toggled off
+└── backups\              # original game files overwritten on deploy
+```
+
+Catalog, mod download, redirect, and self-update requests require `https://` (max 10 redirects). Catalog responses cap at 16 MiB, release JSON at 4 MiB, and checksum files at 4 KiB.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `/` or `Ctrl+F` | Focus mod search |
+| `Ctrl+R` | Refresh catalog |
+| `Ctrl+,` | Open Settings |
+| `Ctrl+B` | Toggle sidebar |
+| `Esc` | Dismiss active dialog or inspector |
+
+## Catalog format
+
+See [docs/catalog.example.json](docs/catalog.example.json) for a schema v1 sample (GTFO, R.E.P.O., Lethal Company). Full validation rules live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-1).
+
+## Current limitations (`v0.1.1`)
+
+- Windows 10/11 only at runtime.
+- No public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), local drag-and-drop imports, or modpack profiles.
+- Self-updater skips drafts and prereleases.
+- No license file is committed yet.
+
+## Build from source
+
+Requires Rust stable (edition 2024) on Windows x64 with MSVC build tools and the Windows SDK (`rc.exe` for `winresource`).
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p rainstaller-ui
+```
+
+Pushing a `v*` tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) on `windows-latest`, which runs these checks, writes `target/release/Rainstaller.exe.sha256`, and publishes both assets to GitHub Releases. Tags containing `-` are marked as prereleases.
+
+## Project layout
+
+```text
+Cargo.toml                    # Rust workspace and release profile
+crates/
+├── rainstaller-core/         # async core library (AppError, Tokio, direct deploy, updater)
+└── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
+docs/
+├── DESIGN.md                 # architecture, mod lifecycle, and Fluent UI tokens
+├── PRODUCT.md                # v0.1.1 scope and user journeys
+└── catalog.example.json      # schema v1 catalog sample
+build/appicon.png             # icon rendered above
+```
