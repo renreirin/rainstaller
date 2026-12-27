@@ -39,7 +39,8 @@ impl From<&ModInstall> for ExtractOptions {
         Self {
             target_dir: install.target_dir.clone(),
             target_name: install.target_name.clone(),
-            strip_prefix: install.strip_prefix.clone(),
+            archive_root: install.archive_root.clone(),
+            strip_components: install.strip_components,
             exclude: install.exclude.clone(),
             preserve_paths: install.preserve_paths.clone(),
         }
@@ -271,6 +272,7 @@ struct PlannedMod {
     version: String,
     role: String,
     requires: Vec<String>,
+    conflicts: Vec<String>,
     files: Vec<FileSpec>,
     prev_files: HashMap<String, DeployedFile>,
     is_reenable: bool,
@@ -554,6 +556,15 @@ impl DeployEngine {
                 return Err(err);
             }
         };
+        let enabling_ids: Vec<String> = topo_mods
+            .iter()
+            .filter(|cm| !gs.mods.get(&cm.id).is_some_and(|m| m.enabled))
+            .map(|cm| cm.id.clone())
+            .collect();
+        if let Err(err) = check_mod_conflicts(Some(cat), &gs, game_id, mod_id, &enabling_ids) {
+            self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+            return Err(err);
+        }
 
         let mut stages: Vec<StageDir> = Vec::new();
         let mut plan: Vec<PlannedMod> = Vec::new();
@@ -610,6 +621,7 @@ impl DeployEngine {
                             version: ex.version.clone(),
                             role: ex.role.clone(),
                             requires: ex.requires.clone(),
+                            conflicts: cm.conflicts.clone(),
                             files: specs,
                             prev_files,
                             is_reenable: true,
@@ -667,6 +679,7 @@ impl DeployEngine {
                 version: cm.version.clone(),
                 role: cm.role.clone().unwrap_or_default(),
                 requires: cm.requires.clone(),
+                conflicts: cm.conflicts.clone(),
                 files: specs,
                 prev_files: HashMap::new(),
                 is_reenable: false,
@@ -786,6 +799,7 @@ impl DeployEngine {
                     enabled: true,
                     status: ModStatus::Ok,
                     requires: pm.requires,
+                    conflicts: pm.conflicts,
                     installed_at,
                     updated_at: now.clone(),
                     files: deployed_files,
@@ -1042,6 +1056,7 @@ impl DeployEngine {
 
     pub async fn enable_mod(
         &self,
+        cat: Option<&Catalog>,
         game_id: &str,
         mod_id: &str,
         enable_deps: bool,
@@ -1080,6 +1095,24 @@ impl DeployEngine {
                 disabled_deps,
                 not_installed,
             });
+        }
+
+        if let Some(c) = cat {
+            for id in &order {
+                if let Some(cm) = c.mods.iter().find(|m| m.game_id == game_id && m.id == *id)
+                    && cm.requires_app_update
+                {
+                    let min = cm.min_app_version.as_deref().unwrap_or("a newer version");
+                    return Err(AppError::Validation {
+                        message: format!("mod {:?} requires Rainstaller >= {min}", cm.id),
+                        details: None,
+                    });
+                }
+            }
+        }
+        if let Err(err) = check_mod_conflicts(cat, &gs, game_id, mod_id, &order) {
+            self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+            return Err(err);
         }
 
         let mut plan: Vec<PlannedMod> = Vec::with_capacity(order.len());
@@ -1125,6 +1158,7 @@ impl DeployEngine {
                 version: m.version.clone(),
                 role: m.role.clone(),
                 requires: m.requires.clone(),
+                conflicts: m.conflicts.clone(),
                 files: specs,
                 prev_files,
                 is_reenable: true,
@@ -1313,6 +1347,22 @@ impl DeployEngine {
                 details: None,
             });
         }
+        if cm.requires_app_update {
+            let min = cm.min_app_version.as_deref().unwrap_or("a newer version");
+            return Err(AppError::Validation {
+                message: format!("mod {:?} requires Rainstaller >= {min}", cm.id),
+                details: None,
+            });
+        }
+        if existing.enabled {
+            check_mod_conflicts(
+                Some(cat),
+                &gs,
+                game_id,
+                mod_id,
+                std::slice::from_ref(&cm.id),
+            )?;
+        }
 
         let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
 
@@ -1416,6 +1466,7 @@ impl DeployEngine {
             let cm_ver = cm.version.clone();
             let cm_role = cm.role.clone().unwrap_or_default();
             let cm_req = cm.requires.clone();
+            let cm_conflicts = cm.conflicts.clone();
             let update_res =
                 self.state_store
                     .update(move |cur| {
@@ -1432,6 +1483,7 @@ impl DeployEngine {
                         m.version = cm_ver;
                         m.role = cm_role;
                         m.requires = cm_req;
+                        m.conflicts = cm_conflicts;
                         m.files = new_files;
                         m.status = ModStatus::Ok;
                         m.updated_at = now;
@@ -1476,6 +1528,7 @@ impl DeployEngine {
             version: cm.version.clone(),
             role: cm.role.clone().unwrap_or_default(),
             requires: cm.requires.clone(),
+            conflicts: cm.conflicts.clone(),
             files: new_specs.clone(),
             prev_files: HashMap::new(),
             is_reenable: true,
@@ -1610,6 +1663,7 @@ impl DeployEngine {
         let cm_ver = cm.version.clone();
         let cm_role = cm.role.clone().unwrap_or_default();
         let cm_req = cm.requires.clone();
+        let cm_conflicts = cm.conflicts.clone();
         let update_res = self
             .state_store
             .update(move |cur| {
@@ -1633,6 +1687,7 @@ impl DeployEngine {
                 m.version = cm_ver;
                 m.role = cm_role;
                 m.requires = cm_req;
+                m.conflicts = cm_conflicts;
                 m.files = deployed_files;
                 m.status = ModStatus::Ok;
                 m.updated_at = now;
@@ -2184,11 +2239,12 @@ impl DeployEngine {
         let events_tx = self.events_tx.clone();
         let (_bytes, _sha) = self
             .downloader
-            .download(
+            .download_mirrors(
                 &cm.id,
-                &cm.download.url,
+                &cm.download.urls,
                 &dl_path,
-                cm.download.sha256.as_deref(),
+                cm.download.size_bytes,
+                &cm.download.sha256,
                 token,
                 move |p| {
                     let _ = events_tx.send(CoreEvent::DownloadProgress(p));
@@ -2886,6 +2942,60 @@ fn check_collisions(
     Ok(())
 }
 
+fn check_mod_conflicts(
+    cat: Option<&Catalog>,
+    gs: &GameState,
+    game_id: &str,
+    target_mod_id: &str,
+    enabling_ids: &[String],
+) -> Result<()> {
+    let mut adj: HashMap<&str, HashSet<&str>> = HashMap::new();
+    if let Some(c) = cat {
+        for m in c.mods.iter().filter(|m| m.game_id == game_id) {
+            for cid in &m.conflicts {
+                adj.entry(m.id.as_str()).or_default().insert(cid.as_str());
+                adj.entry(cid.as_str()).or_default().insert(m.id.as_str());
+            }
+        }
+    }
+    for m in gs.mods.values() {
+        for cid in &m.conflicts {
+            adj.entry(m.id.as_str()).or_default().insert(cid.as_str());
+            adj.entry(cid.as_str()).or_default().insert(m.id.as_str());
+        }
+    }
+
+    let mut active: HashSet<&str> = gs
+        .mods
+        .iter()
+        .filter(|(_, m)| m.enabled)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    for id in enabling_ids {
+        active.insert(id.as_str());
+    }
+
+    let mut conflict_ids: HashSet<String> = HashSet::new();
+    for id in enabling_ids {
+        if let Some(peers) = adj.get(id.as_str()) {
+            for &peer in peers {
+                if peer != id.as_str() && active.contains(peer) {
+                    conflict_ids.insert(peer.to_string());
+                }
+            }
+        }
+    }
+    if !conflict_ids.is_empty() {
+        let mut sorted: Vec<String> = conflict_ids.into_iter().collect();
+        sorted.sort();
+        return Err(AppError::ModConflict {
+            mod_id: target_mod_id.to_string(),
+            conflict_ids: sorted,
+        });
+    }
+    Ok(())
+}
+
 fn build_install_plan(cat: &Catalog, game_id: &str, target_mod_id: &str) -> Result<Vec<Mod>> {
     let by_id: HashMap<&str, &Mod> = cat.mods.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut color: HashMap<&str, u8> = HashMap::new();
@@ -2927,6 +3037,13 @@ fn build_install_plan(cat: &Catalog, game_id: &str, target_mod_id: &str) -> Resu
                     "mod {:?} uses unsupported install strategy {:?}",
                     m.id, m.install.install_type
                 ),
+                details: None,
+            });
+        }
+        if m.requires_app_update {
+            let min = m.min_app_version.as_deref().unwrap_or("a newer version");
+            return Err(AppError::Validation {
+                message: format!("mod {:?} requires Rainstaller >= {min}", m.id),
                 details: None,
             });
         }
@@ -3360,22 +3477,27 @@ mod tests {
             version: version.into(),
             role: role.map(str::to_string),
             tags: vec![],
+            min_app_version: None,
             requires: requires.into_iter().map(str::to_string).collect(),
+            conflicts: vec![],
+            recommends: vec![],
             download: ModDownload {
-                url,
+                urls: vec![url],
                 filename: format!("{id}-{version}.zip"),
-                size: Some(bytes.len() as u64),
-                sha256: Some(sha256_hex(bytes)),
+                size_bytes: bytes.len() as u64,
+                sha256: sha256_hex(bytes),
             },
             install: ModInstall {
                 install_type: "archive".into(),
                 target_dir: String::new(),
                 target_name: None,
-                strip_prefix: None,
+                archive_root: None,
+                strip_components: 0,
                 exclude: vec![],
                 preserve_paths: preserve_paths.into_iter().map(str::to_string).collect(),
             },
             unsupported_strategy: false,
+            requires_app_update: false,
         }
     }
 
@@ -3410,10 +3532,11 @@ mod tests {
         .await;
 
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -3479,10 +3602,11 @@ mod tests {
         ])
         .await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -3532,10 +3656,11 @@ mod tests {
         let fw_zip = make_zip(&[("winhttp.dll", b"modded-winhttp")]);
         let srv = start_server(vec![("/fw.zip".into(), fw_zip.clone())]).await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![make_archive_mod(
                 "fw",
@@ -3592,10 +3717,11 @@ mod tests {
         ])
         .await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -3652,14 +3778,14 @@ mod tests {
 
         let err = h
             .engine
-            .enable_mod(GAME_ID, "p", false, CancellationToken::new())
+            .enable_mod(None, GAME_ID, "p", false, CancellationToken::new())
             .await
             .expect_err("must reject disabled dep");
         assert!(matches!(err, AppError::MissingDeps { .. }), "got {err:?}");
 
         let enabled = h
             .engine
-            .enable_mod(GAME_ID, "p", true, CancellationToken::new())
+            .enable_mod(None, GAME_ID, "p", true, CancellationToken::new())
             .await
             .expect("enable with deps");
         assert_eq!(enabled, vec!["fw", "p"]);
@@ -3706,10 +3832,11 @@ mod tests {
         .await;
 
         let cat_v1 = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -3757,10 +3884,11 @@ mod tests {
         fs::write(h.game_path.join("BepInEx/config/app.cfg"), b"cfg-user").unwrap();
 
         let cat_v2 = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -3794,7 +3922,7 @@ mod tests {
         };
 
         let mut cat_bad = cat_v2.clone();
-        cat_bad.mods[1].download.url = format!("http://{}/missing.zip", srv.addr);
+        cat_bad.mods[1].download.urls = vec![format!("http://{}/missing.zip", srv.addr)];
         assert!(
             h.engine
                 .update_mod(&cat_bad, GAME_ID, "app", CancellationToken::new())
@@ -3861,10 +3989,11 @@ mod tests {
         ])
         .await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -3965,10 +4094,11 @@ mod tests {
         let srv =
             start_slow_server("/slow.zip".into(), 512 * 1024, Duration::from_millis(20)).await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![Mod {
                 id: "slow".into(),
@@ -3980,22 +4110,27 @@ mod tests {
                 version: "1.0.0".into(),
                 role: Some("plugin".into()),
                 tags: vec![],
+                min_app_version: None,
                 requires: vec![],
+                conflicts: vec![],
+                recommends: vec![],
                 download: ModDownload {
-                    url: format!("http://{}/slow.zip", srv.addr),
+                    urls: vec![format!("http://{}/slow.zip", srv.addr)],
                     filename: "slow.zip".into(),
-                    size: None,
-                    sha256: None,
+                    size_bytes: 512 * 1024,
+                    sha256: "0".repeat(64),
                 },
                 install: ModInstall {
                     install_type: "archive".into(),
                     target_dir: String::new(),
                     target_name: None,
-                    strip_prefix: None,
+                    archive_root: None,
+                    strip_components: 0,
                     exclude: vec![],
                     preserve_paths: vec![],
                 },
                 unsupported_strategy: false,
+                requires_app_update: false,
             }],
         };
 
@@ -4025,10 +4160,11 @@ mod tests {
         let zip = make_zip(&[("BepInEx/plugins/a.dll", b"a")]);
         let srv = start_server(vec![("/a.zip".into(), zip.clone())]).await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![make_archive_mod(
                 "a",
@@ -4107,10 +4243,11 @@ mod tests {
             let zip = make_zip(&[("a.dll", b"new-a"), ("b.dll", b"new-b")]);
             let srv = start_server(vec![("/m.zip".into(), zip.clone())]).await;
             let cat = Catalog {
-                schema_version: 1,
+                schema_version: 2,
                 catalog_id: "test".into(),
                 catalog_name: "Test".into(),
                 updated_at: String::new(),
+                min_app_version: None,
                 games: vec![base_game()],
                 mods: vec![make_archive_mod(
                     "m",
@@ -4150,10 +4287,11 @@ mod tests {
             let zip = make_zip(&[("a.dll", b"mod-a"), ("b.dll", b"mod-b")]);
             let srv = start_server(vec![("/m.zip".into(), zip.clone())]).await;
             let cat = Catalog {
-                schema_version: 1,
+                schema_version: 2,
                 catalog_id: "test".into(),
                 catalog_name: "Test".into(),
                 updated_at: String::new(),
+                min_app_version: None,
                 games: vec![base_game()],
                 mods: vec![make_archive_mod(
                     "m",
@@ -4193,10 +4331,11 @@ mod tests {
             let zip = make_zip(&[("a.dll", b"mod-a"), ("b.dll", b"mod-b")]);
             let srv = start_server(vec![("/m.zip".into(), zip.clone())]).await;
             let cat = Catalog {
-                schema_version: 1,
+                schema_version: 2,
                 catalog_id: "test".into(),
                 catalog_name: "Test".into(),
                 updated_at: String::new(),
+                min_app_version: None,
                 games: vec![base_game()],
                 mods: vec![make_archive_mod(
                     "m",
@@ -4223,7 +4362,7 @@ mod tests {
 
             let err = h
                 .engine
-                .enable_mod(GAME_ID, "m", false, CancellationToken::new())
+                .enable_mod(None, GAME_ID, "m", false, CancellationToken::new())
                 .await
                 .expect_err("locked file must fail");
             assert!(matches!(err, AppError::FileLocked { .. }), "got {err:?}");
@@ -4259,10 +4398,11 @@ mod tests {
             ])
             .await;
             let cat_v1 = Catalog {
-                schema_version: 1,
+                schema_version: 2,
                 catalog_id: "test".into(),
                 catalog_name: "Test".into(),
                 updated_at: String::new(),
+                min_app_version: None,
                 games: vec![base_game()],
                 mods: vec![make_archive_mod(
                     "m",
@@ -4275,10 +4415,11 @@ mod tests {
                 )],
             };
             let cat_v2 = Catalog {
-                schema_version: 1,
+                schema_version: 2,
                 catalog_id: "test".into(),
                 catalog_name: "Test".into(),
                 updated_at: String::new(),
+                min_app_version: None,
                 games: vec![base_game()],
                 mods: vec![make_archive_mod(
                     "m",
@@ -4323,10 +4464,11 @@ mod tests {
             let zip = make_zip(&[("a.dll", b"mod-a"), ("b.dll", b"mod-b")]);
             let srv = start_server(vec![("/m.zip".into(), zip.clone())]).await;
             let cat = Catalog {
-                schema_version: 1,
+                schema_version: 2,
                 catalog_id: "test".into(),
                 catalog_name: "Test".into(),
                 updated_at: String::new(),
+                min_app_version: None,
                 games: vec![base_game()],
                 mods: vec![make_archive_mod(
                     "m",
@@ -4387,10 +4529,11 @@ mod tests {
         ])
         .await;
         let cat_v1 = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![make_archive_mod(
                 "p",
@@ -4403,10 +4546,11 @@ mod tests {
             )],
         };
         let cat_v2 = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![make_archive_mod(
                 "p",
@@ -4438,7 +4582,7 @@ mod tests {
         assert!(cfg_off.preserved_on_disable);
 
         h.engine
-            .enable_mod(GAME_ID, "p", false, CancellationToken::new())
+            .enable_mod(None, GAME_ID, "p", false, CancellationToken::new())
             .await
             .unwrap();
         let st_on = h.state_store.load().await.unwrap();
@@ -4491,6 +4635,7 @@ mod tests {
                         enabled: true,
                         status: ModStatus::Ok,
                         requires: vec![],
+                        conflicts: vec![],
                         installed_at: String::new(),
                         updated_at: String::new(),
                         files: vec![],
@@ -4518,10 +4663,11 @@ mod tests {
         let bad_zip = make_zip(&[("BepInEx/plugins/bad.dll", b"bad")]);
         let srv = start_server(vec![("/bad.zip".into(), bad_zip.clone())]).await;
         let cat = Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![base_game()],
             mods: vec![
                 make_archive_mod(
@@ -4568,6 +4714,7 @@ mod tests {
                         enabled: true,
                         status: ModStatus::Ok,
                         requires: vec![],
+                        conflicts: vec![],
                         installed_at: String::new(),
                         updated_at: String::new(),
                         files: vec![],
@@ -4584,5 +4731,85 @@ mod tests {
             .await
             .expect_err("update_all must reject unsafe mod_id");
         assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn install_enable_and_update_enforce_conflicts_and_min_app_version() {
+        let h = setup_harness().await;
+        let z_a = make_zip(&[("BepInEx/plugins/a.dll", b"a")]);
+        let z_b = make_zip(&[("BepInEx/plugins/b.dll", b"b")]);
+        let srv = start_server(vec![
+            ("/a.zip".into(), z_a.clone()),
+            ("/b.zip".into(), z_b.clone()),
+        ])
+        .await;
+
+        let mut mod_a = make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/a.zip", srv.addr),
+            &z_a,
+            vec![],
+        );
+        mod_a.conflicts = vec!["b".into()];
+        let mut mod_b = make_archive_mod(
+            "b",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/b.zip", srv.addr),
+            &z_b,
+            vec![],
+        );
+        let mut cat = Catalog {
+            schema_version: 2,
+            catalog_id: "test".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![mod_a.clone(), mod_b.clone()],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a");
+        let err = h
+            .engine
+            .install_mod(&cat, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect_err("install b conflicts with a");
+        assert!(matches!(err, AppError::ModConflict { .. }), "got {err:?}");
+
+        h.engine
+            .disable_mod(GAME_ID, "a", false, CancellationToken::new())
+            .await
+            .expect("disable a");
+        h.engine
+            .install_mod(&cat, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect("install b while a disabled");
+
+        let err = h
+            .engine
+            .enable_mod(Some(&cat), GAME_ID, "a", false, CancellationToken::new())
+            .await
+            .expect_err("enable a conflicts with enabled b");
+        assert!(matches!(err, AppError::ModConflict { .. }), "got {err:?}");
+
+        // requires_app_update blocks update_mod
+        mod_b.version = "2.0.0".into();
+        mod_b.requires_app_update = true;
+        mod_b.min_app_version = Some("99.0.0".into());
+        cat.mods[1] = mod_b;
+        let err = h
+            .engine
+            .update_mod(&cat, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect_err("requires_app_update must block update");
+        assert!(matches!(err, AppError::Validation { .. }), "got {err:?}");
     }
 }

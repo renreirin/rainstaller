@@ -104,6 +104,10 @@ pub struct MergedModItem {
     pub role: Option<String>,
     pub tags: Vec<String>,
     pub requires: Vec<String>,
+    pub min_app_version: Option<String>,
+    pub requires_app_update: bool,
+    pub recommends: Vec<String>,
+    pub active_conflicts: Vec<String>,
     pub download_size: Option<u64>,
     pub installed: Option<InstalledMod>,
     pub enabled: bool,
@@ -254,6 +258,50 @@ impl AppModel {
 
     pub fn merged_mods(&self, game_id: &str) -> Vec<MergedModItem> {
         let game_state = self.game_states.get(game_id);
+        let mut conflict_adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        if let Some(catalog) = &self.catalog {
+            for m in catalog.mods.iter().filter(|m| m.game_id == game_id) {
+                for cid in &m.conflicts {
+                    conflict_adj
+                        .entry(m.id.clone())
+                        .or_default()
+                        .insert(cid.clone());
+                    conflict_adj
+                        .entry(cid.clone())
+                        .or_default()
+                        .insert(m.id.clone());
+                }
+            }
+        }
+        if let Some(gs) = game_state {
+            for m in gs.mods.values() {
+                for cid in &m.conflicts {
+                    conflict_adj
+                        .entry(m.id.clone())
+                        .or_default()
+                        .insert(cid.clone());
+                    conflict_adj
+                        .entry(cid.clone())
+                        .or_default()
+                        .insert(m.id.clone());
+                }
+            }
+        }
+        let enabled_ids: BTreeSet<&str> = game_state
+            .into_iter()
+            .flat_map(|gs| gs.mods.iter())
+            .filter(|(_, m)| m.enabled)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let active_conflicts_for = |id: &str| -> Vec<String> {
+            conflict_adj
+                .get(id)
+                .into_iter()
+                .flat_map(|set| set.iter())
+                .filter(|peer| peer.as_str() != id && enabled_ids.contains(peer.as_str()))
+                .cloned()
+                .collect()
+        };
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
 
@@ -283,7 +331,11 @@ impl AppModel {
                     role: m.role.clone(),
                     tags: m.tags.clone(),
                     requires: m.requires.clone(),
-                    download_size: m.download.size,
+                    min_app_version: m.min_app_version.clone(),
+                    requires_app_update: m.requires_app_update,
+                    recommends: m.recommends.clone(),
+                    active_conflicts: active_conflicts_for(&m.id),
+                    download_size: Some(m.download.size_bytes),
                     installed,
                     enabled,
                     status,
@@ -315,6 +367,10 @@ impl AppModel {
                     role: (!inst.role.is_empty()).then(|| inst.role.clone()),
                     tags: Vec::new(),
                     requires: inst.requires.clone(),
+                    min_app_version: None,
+                    requires_app_update: false,
+                    recommends: Vec::new(),
+                    active_conflicts: active_conflicts_for(&inst.id),
                     download_size: None,
                     installed: Some(inst.clone()),
                     enabled: inst.enabled,
@@ -764,22 +820,27 @@ mod tests {
             version: version.into(),
             role: role.map(Into::into),
             tags: tags.iter().map(|t| (*t).into()).collect(),
+            min_app_version: None,
             requires: vec![],
+            conflicts: vec![],
+            recommends: vec![],
             download: ModDownload {
-                url: "https://example.invalid/mod.zip".into(),
+                urls: vec!["https://example.invalid/mod.zip".into()],
                 filename: "mod.zip".into(),
-                size: Some(2048),
-                sha256: None,
+                size_bytes: 2048,
+                sha256: "a".repeat(64),
             },
             install: ModInstall {
                 install_type: "archive".into(),
                 target_dir: "BepInEx".into(),
                 target_name: None,
-                strip_prefix: None,
+                archive_root: None,
+                strip_components: 0,
                 exclude: vec![],
                 preserve_paths: vec![],
             },
             unsupported_strategy: false,
+            requires_app_update: false,
         }
     }
 
@@ -800,6 +861,7 @@ mod tests {
             enabled,
             status,
             requires: vec![],
+            conflicts: vec![],
             installed_at: String::new(),
             updated_at: String::new(),
             files: vec![],
@@ -811,10 +873,11 @@ mod tests {
         let mut model = AppModel::new(engine);
         model.selected_game_id = Some("gtfo".into());
         model.catalog = Some(Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "cat".into(),
             catalog_name: "Test".into(),
             updated_at: String::new(),
+            min_app_version: None,
             games: vec![Game {
                 id: "gtfo".into(),
                 name: "GTFO".into(),

@@ -30,6 +30,11 @@ pub enum AppError {
         conflict_mod_id: String,
         path: String,
     },
+    #[error("mod {mod_id} conflicts with enabled mod(s): {conflict_ids:?}")]
+    ModConflict {
+        mod_id: String,
+        conflict_ids: Vec<String>,
+    },
     #[error("mod {mod_id} is required by: {dependents:?}")]
     Dependents {
         mod_id: String,
@@ -87,6 +92,7 @@ impl AppError {
             Self::NotFound { .. } => "ERR_NOT_FOUND",
             Self::Busy(_) => "ERR_BUSY",
             Self::Conflict { .. } => "ERR_CONFLICT",
+            Self::ModConflict { .. } => "ERR_MOD_CONFLICT",
             Self::Dependents { .. } => "ERR_DEPENDENTS",
             Self::MissingDeps { .. } => "ERR_MISSING_DEPS",
             Self::EnabledModsExist { .. } => "ERR_ENABLED_MODS_EXIST",
@@ -159,6 +165,13 @@ mod tests {
                     path: "x.dll".into(),
                 },
                 "ERR_CONFLICT",
+            ),
+            (
+                AppError::ModConflict {
+                    mod_id: "a".into(),
+                    conflict_ids: vec!["b".into()],
+                },
+                "ERR_MOD_CONFLICT",
             ),
             (
                 AppError::Dependents {

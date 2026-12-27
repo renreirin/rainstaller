@@ -185,6 +185,112 @@ impl Downloader {
         dest_path: &Path,
         expected_sha256: Option<&str>,
         token: &CancellationToken,
+        on_progress: F,
+    ) -> Result<(u64, String)>
+    where
+        F: FnMut(DownloadProgress) + Send,
+    {
+        self.download_single(
+            mod_id,
+            raw_url,
+            dest_path,
+            None,
+            expected_sha256,
+            token,
+            on_progress,
+        )
+        .await
+    }
+
+    /// Downloads from ordered mirror `urls`, enforcing exact `expected_size_bytes` and lowercase
+    /// `expected_sha256`. Retries next mirror on remote/network/integrity errors, never on cancel or local I/O.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_mirrors<F>(
+        &self,
+        mod_id: &str,
+        urls: &[String],
+        dest_path: &Path,
+        expected_size_bytes: u64,
+        expected_sha256: &str,
+        token: &CancellationToken,
+        mut on_progress: F,
+    ) -> Result<(u64, String)>
+    where
+        F: FnMut(DownloadProgress) + Send,
+    {
+        if urls.is_empty() {
+            return Err(AppError::Validation {
+                message: format!("download {mod_id:?}: no mirror URLs provided"),
+                details: None,
+            });
+        }
+        if expected_size_bytes == 0 {
+            return Err(AppError::Validation {
+                message: format!("download {mod_id:?}: expected_size_bytes must be > 0"),
+                details: None,
+            });
+        }
+        if expected_sha256.len() != 64
+            || !expected_sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(AppError::Validation {
+                message: format!(
+                    "download {mod_id:?}: expected_sha256 must be 64 lowercase hex characters"
+                ),
+                details: None,
+            });
+        }
+
+        let part_path = part_path_for(dest_path);
+        let mut last_err: Option<AppError> = None;
+        for raw_url in urls {
+            if token.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            let _ = fs::remove_file(&part_path);
+            match self
+                .download_single(
+                    mod_id,
+                    raw_url,
+                    dest_path,
+                    Some(expected_size_bytes),
+                    Some(expected_sha256),
+                    token,
+                    &mut on_progress,
+                )
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(
+                    err @ (AppError::Cancelled
+                    | AppError::Io(_)
+                    | AppError::FileLocked { .. }
+                    | AppError::TaskJoin(_)
+                    | AppError::InvalidInput(_)),
+                ) => return Err(err),
+                Err(err) => {
+                    let _ = fs::remove_file(&part_path);
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            AppError::Network(format!("download {mod_id:?}: all mirrors failed"))
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_single<F>(
+        &self,
+        mod_id: &str,
+        raw_url: &str,
+        dest_path: &Path,
+        expected_size_bytes: Option<u64>,
+        expected_sha256: Option<&str>,
+        token: &CancellationToken,
         mut on_progress: F,
     ) -> Result<(u64, String)>
     where
@@ -235,7 +341,15 @@ impl Downloader {
             )));
         }
 
-        let total_bytes = resp.content_length().unwrap_or(0);
+        let content_length = resp.content_length();
+        if let (Some(want), Some(cl)) = (expected_size_bytes, content_length)
+            && cl != want
+        {
+            return Err(AppError::Network(format!(
+                "download {mod_id:?}: Content-Length {cl} != expected {want}"
+            )));
+        }
+        let total_bytes = content_length.or(expected_size_bytes).unwrap_or(0);
         let part_path = part_path_for(dest_path);
         let (tx, rx) = mpsc::channel::<Vec<u8>>(CHANNEL_CAPACITY);
 
@@ -244,7 +358,17 @@ impl Downloader {
             let dest_path = dest_path.to_path_buf();
             let want_sha = want_sha.clone();
             let token_bg = child_token.clone();
-            move || write_stream_to_disk(mod_id, dest_path, part_path, want_sha, rx, token_bg)
+            move || {
+                write_stream_to_disk(
+                    mod_id,
+                    dest_path,
+                    part_path,
+                    expected_size_bytes,
+                    want_sha,
+                    rx,
+                    token_bg,
+                )
+            }
         });
 
         let mut stream = resp.bytes_stream();
@@ -343,6 +467,7 @@ fn write_stream_to_disk(
     mod_id: String,
     dest_path: PathBuf,
     part_path: PathBuf,
+    expected_size_bytes: Option<u64>,
     want_sha: Option<String>,
     mut rx: mpsc::Receiver<Vec<u8>>,
     token: CancellationToken,
@@ -384,6 +509,14 @@ fn write_stream_to_disk(
         .map_err(|err| map_io_error(err, &part_path))?;
     // Explicitly close handle before rename (required on Windows).
     drop(file);
+
+    if let Some(want) = expected_size_bytes
+        && written != want
+    {
+        return Err(AppError::Network(format!(
+            "download {mod_id:?}: size {written} != expected {want}"
+        )));
+    }
 
     let actual_sha = hex::encode(hasher.finalize());
     if let Some(expected) = want_sha
@@ -1033,5 +1166,65 @@ mod tests {
         let map = active.lock().expect("lock");
         assert_eq!(map.get("mod-x").map(|e| e.id), Some(2));
         assert!(!token2.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn download_mirrors_falls_back_on_http_size_and_sha_errors() {
+        let payload = b"good mirror payload bytes".to_vec();
+        let good_sha = sha256_hex(&payload);
+        let good_size = payload.len() as u64;
+
+        let (u404, s404) = spawn_static_server("404 Not Found", b"nope".to_vec(), "").await;
+        let (u_bad_cl, s_bad_cl) = spawn_static_server("200 OK", b"short".to_vec(), "").await;
+        let (u_bad_sha, s_bad_sha) =
+            spawn_static_server("200 OK", vec![b'x'; payload.len()], "").await;
+        let (u_ok, s_ok) = spawn_static_server("200 OK", payload.clone(), "").await;
+
+        let dir = TempDir::new().expect("temp dir");
+        let dest = dir.path().join("mirror.zip");
+        let dl = Downloader::with_http_allowed_for_tests("TestAgent/1.0").expect("dl");
+        let (bytes, sha) = dl
+            .download_mirrors(
+                "m",
+                &[u404, u_bad_cl, u_bad_sha, u_ok],
+                &dest,
+                good_size,
+                &good_sha,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .expect("mirror fallback succeeds");
+        for srv in [s404, s_bad_cl, s_bad_sha, s_ok] {
+            srv.await.expect("join");
+        }
+        assert_eq!(bytes, good_size);
+        assert_eq!(sha, good_sha);
+        assert_eq!(fs::read(&dest).expect("read"), payload);
+        assert!(!part_path_for(&dest).exists());
+    }
+
+    #[tokio::test]
+    async fn download_mirrors_does_not_fallback_on_cancel() {
+        let chunk = vec![0xAAu8; 4096];
+        let (u1, started_rx, s1) = spawn_trickle_server(chunk, 50, Duration::from_millis(20)).await;
+        let (u2, _s2) = spawn_static_server("200 OK", b"unused".to_vec(), "").await;
+
+        let dir = TempDir::new().expect("temp dir");
+        let dest = dir.path().join("cancel.zip");
+        let dl = Downloader::with_http_allowed_for_tests("TestAgent/1.0").expect("dl");
+        let token = CancellationToken::new();
+        let cancel_tok = token.clone();
+        let sha = "a".repeat(64);
+        let task = tokio::spawn(async move {
+            dl.download_mirrors("m", &[u1, u2], &dest, 204800, &sha, &token, |_| {})
+                .await
+        });
+        started_rx.await.expect("started");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        cancel_tok.cancel();
+        let err = task.await.expect("join").expect_err("must cancel");
+        assert!(matches!(err, AppError::Cancelled), "got {err:?}");
+        s1.abort();
     }
 }

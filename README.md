@@ -35,8 +35,8 @@ Get-Content .\Rainstaller.exe.sha256
 
 ## Features
 
-- Fetches a schema v1 JSON catalog over HTTPS, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json` (editable in Settings).
-- Installs single-file entries (`file`) and `.zip` archives (`archive`) with `stripPrefix` filtering, `exclude` globs, and automatic removal of root-level Thunderstore metadata (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license*`).
+- Fetches a schema v2 JSON catalog over HTTPS from Cloudflare R2, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (editable in Settings; legacy jsDelivr URL auto-migrates).
+- Installs single-file entries (`file`) and `.zip` archives (`archive`) with `archiveRoot`/`stripComponents` filtering, `exclude` globs, ordered mirror fallback (`urls[]`), mandatory `sizeBytes` + SHA-256 verification, and automatic removal of root-level Thunderstore metadata (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license*`).
 - Resolves dependencies topologically on install and prompts before cascading enable, disable, or uninstall.
 - Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel, moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
 - Blocks cross-mod file collisions before committing and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
@@ -74,9 +74,9 @@ Catalog, mod download, redirect, and self-update requests require `https://` (ma
 
 ## Catalog format
 
-See [docs/catalog.example.json](docs/catalog.example.json) for a schema v1 sample (GTFO, R.E.P.O., Lethal Company). Full validation rules live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-1).
+Full schema v2 validation rules and Cloudflare R2 hosting layout live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-2).
 
-## Current limitations (`v0.1.1`)
+## Current limitations (`v0.1.2`)
 
 - Windows 10/11 only at runtime.
 - No public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), local drag-and-drop imports, or modpack profiles.
@@ -105,7 +105,6 @@ crates/
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
 ├── DESIGN.md                 # architecture, mod lifecycle, and Fluent UI tokens
-├── PRODUCT.md                # v0.1.1 scope and user journeys
-└── catalog.example.json      # schema v1 catalog sample
+└── PRODUCT.md                # v0.1.2 scope and user journeys
 build/appicon.png             # icon rendered above
 ```
