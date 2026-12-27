@@ -79,7 +79,10 @@ impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
         self.token.cancel();
         let mut map = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if map.get(&self.mod_id).is_some_and(|entry| entry.id == self.id) {
+        if map
+            .get(&self.mod_id)
+            .is_some_and(|entry| entry.id == self.id)
+        {
             map.remove(&self.mod_id);
         }
     }
@@ -534,7 +537,10 @@ fn validate_url(raw_url: &str, allow_http: bool) -> Result<Url> {
     Ok(parsed)
 }
 
-fn normalize_expected_sha256(mod_id: &str, expected_sha256: Option<&str>) -> Result<Option<String>> {
+fn normalize_expected_sha256(
+    mod_id: &str,
+    expected_sha256: Option<&str>,
+) -> Result<Option<String>> {
     let Some(raw) = expected_sha256 else {
         return Ok(None);
     };
@@ -671,9 +677,8 @@ mod tests {
                 return;
             };
             read_http_request_head(&mut socket).await;
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
-            );
+            let header =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
             if socket.write_all(header.as_bytes()).await.is_err() {
                 return;
             }
@@ -937,7 +942,11 @@ mod tests {
             "expected intermediate + final progress updates, got {}",
             captured.len()
         );
-        assert!(captured[..captured.len() - 1].iter().any(|p| p.percent < 100.0));
+        assert!(
+            captured[..captured.len() - 1]
+                .iter()
+                .any(|p| p.percent < 100.0)
+        );
         let final_event = captured.last().expect("final event");
         assert!((final_event.percent - 100.0).abs() < f64::EPSILON);
         assert!((final_event.eta_seconds - 0.0).abs() < f64::EPSILON);

@@ -13,7 +13,9 @@ use gpui_kit::{
         tooltip::Tooltip,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 use rainstaller_core::APP_VERSION;
 
@@ -182,51 +184,54 @@ pub fn render_sidebar(
                             )
                         }),
                 )
-                .when(!collapsed && (game.installed > 0 || game.updates > 0), |this| {
-                    this.child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .flex_shrink_0()
-                            .when(game.installed > 0, |this| {
-                                this.child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(theme::RADIUS_PILL)
-                                        .bg(palette.surface_subtle)
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .font_features(FontFeatures(Arc::new(vec![(
-                                            "tnum".into(),
-                                            1,
-                                        )])))
-                                        .child(game.installed.to_string()),
-                                )
-                            })
-                            .when(game.updates > 0, |this| {
-                                let badge_el = Badge::new()
-                                    .count(game.updates)
-                                    .color(warning)
-                                    .child(if game.updates > 99 {
-                                        div().w_5().h_3()
+                .when(
+                    !collapsed && (game.installed > 0 || game.updates > 0),
+                    |this| {
+                        this.child(
+                            h_flex()
+                                .gap_1p5()
+                                .items_center()
+                                .flex_shrink_0()
+                                .when(game.installed > 0, |this| {
+                                    this.child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(theme::RADIUS_PILL)
+                                            .bg(palette.surface_subtle)
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .font_features(FontFeatures(Arc::new(vec![(
+                                                "tnum".into(),
+                                                1,
+                                            )])))
+                                            .child(game.installed.to_string()),
+                                    )
+                                })
+                                .when(game.updates > 0, |this| {
+                                    let badge_el = Badge::new()
+                                        .count(game.updates)
+                                        .color(warning)
+                                        .child(if game.updates > 99 {
+                                            div().w_5().h_3()
+                                        } else if game.updates >= 10 {
+                                            div().w_4().h_3()
+                                        } else {
+                                            div().w_3p5().h_3()
+                                        });
+                                    let wrap = div().flex_shrink_0();
+                                    let wrap = if game.updates > 99 {
+                                        wrap.mr_2()
                                     } else if game.updates >= 10 {
-                                        div().w_4().h_3()
+                                        wrap.mr_1p5()
                                     } else {
-                                        div().w_3p5().h_3()
-                                    });
-                                let wrap = div().flex_shrink_0();
-                                let wrap = if game.updates > 99 {
-                                    wrap.mr_2()
-                                } else if game.updates >= 10 {
-                                    wrap.mr_1p5()
-                                } else {
-                                    wrap.mr_0p5()
-                                };
-                                this.child(wrap.child(badge_el))
-                            }),
-                    )
-                })
+                                        wrap.mr_0p5()
+                                    };
+                                    this.child(wrap.child(badge_el))
+                                }),
+                        )
+                    },
+                )
         })
         .collect();
 

@@ -339,6 +339,10 @@ pub fn window_hwnd(window: &Window) -> Option<isize> {
 #[cfg(windows)]
 pub fn disable_native_caption_controls(hwnd_val: isize) -> bool {
     use std::ffi::c_void;
+    #[cfg(target_pointer_width = "64")]
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW};
+    #[cfg(not(target_pointer_width = "64"))]
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW};
     use windows::{
         Win32::Foundation::HWND,
         Win32::Graphics::Dwm::{
@@ -350,10 +354,6 @@ pub fn disable_native_caption_controls(hwnd_val: isize) -> bool {
             SetWindowPos, WS_SYSMENU,
         },
     };
-    #[cfg(target_pointer_width = "64")]
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW};
-    #[cfg(not(target_pointer_width = "64"))]
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW};
 
     if hwnd_val == 0 {
         return false;
@@ -522,7 +522,11 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
 }
 
 #[cfg(not(windows))]
-pub fn apply_windows_backdrop(_hwnd_val: isize, _mode: BackdropMode, _is_dark: bool) -> BackdropMode {
+pub fn apply_windows_backdrop(
+    _hwnd_val: isize,
+    _mode: BackdropMode,
+    _is_dark: bool,
+) -> BackdropMode {
     BackdropMode::Solid
 }
 
@@ -575,7 +579,8 @@ fn configure_motion_tokens(theme: &mut Theme) {
     theme.motion.easing_exit = ease_exit;
     theme.motion.easing_move = ease_out;
     // Critically damped (1.0) = zero bounce / overshoot on Switch thumb and controls.
-    theme.motion.spring_control = Spring::new(Duration::from_millis(MOTION_SPRING_MS)).with_damping(1.0);
+    theme.motion.spring_control =
+        Spring::new(Duration::from_millis(MOTION_SPRING_MS)).with_damping(1.0);
     theme.motion.spring_move = Spring::new(Duration::from_millis(MOTION_SPRING_MS))
         .with_damping(1.0)
         .with_epsilon(0.1);

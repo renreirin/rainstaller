@@ -247,7 +247,9 @@ mod tests {
             std::future::pending::<()>().await;
         });
         handle.abort();
-        let join_err = handle.await.expect_err("aborted task must produce JoinError");
+        let join_err = handle
+            .await
+            .expect_err("aborted task must produce JoinError");
         let err: AppError = join_err.into();
         assert_eq!(err.code(), "ERR_TASK_JOIN");
         assert!(matches!(err, AppError::TaskJoin(_)));

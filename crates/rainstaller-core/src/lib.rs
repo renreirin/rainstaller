@@ -8,6 +8,7 @@ pub mod platform;
 pub mod reconcile;
 pub mod state;
 pub mod steam;
+pub mod updater;
 
 pub use catalog::{
     Catalog, CatalogMeta, CatalogSource, FetchResult, Game, GameDetect, Mod, ModDownload,
@@ -25,10 +26,10 @@ pub use state::{
     StateStore,
 };
 pub use steam::{DetectResult, DetectSource, SteamDetector};
+pub use updater::{RELEASE_API_URL, UpdateInfo, Updater};
 
 use std::{
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -49,6 +50,7 @@ pub struct CoreEngine {
     steam_det: SteamDetector,
     #[allow(dead_code)]
     downloader: Downloader,
+    updater: Updater,
     deploy: DeployEngine,
     current_catalog: Arc<RwLock<Option<Catalog>>>,
     events_tx: broadcast::Sender<CoreEvent>,
@@ -60,6 +62,7 @@ impl CoreEngine {
         steam_det: SteamDetector,
         cat_client: CatalogClient,
         downloader: Downloader,
+        updater: Updater,
     ) -> Self {
         let state_store = StateStore::new(cfg_store.state_path());
         let (events_tx, _rx) = broadcast::channel(EVENTS_CHANNEL_CAPACITY);
@@ -76,6 +79,7 @@ impl CoreEngine {
             cat_client,
             steam_det,
             downloader,
+            updater,
             deploy,
             current_catalog: Arc::new(RwLock::new(None)),
             events_tx,
@@ -86,16 +90,22 @@ impl CoreEngine {
         let cfg_store = ConfigStore::default_store()?;
         let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
         let downloader = Downloader::new(USER_AGENT)?;
+        let updater = Updater::new(downloader.clone(), None, None, Some(USER_AGENT))?;
         let steam_det = SteamDetector::default_detector();
-        Ok(Self::build(cfg_store, steam_det, cat_client, downloader))
+        Ok(Self::build(
+            cfg_store, steam_det, cat_client, downloader, updater,
+        ))
     }
 
     pub fn with_base_dir(base_dir: PathBuf) -> Result<Self> {
         let cfg_store = ConfigStore::new(base_dir);
         let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
         let downloader = Downloader::new(USER_AGENT)?;
+        let updater = Updater::new(downloader.clone(), None, None, Some(USER_AGENT))?;
         let steam_det = SteamDetector::default_detector();
-        Ok(Self::build(cfg_store, steam_det, cat_client, downloader))
+        Ok(Self::build(
+            cfg_store, steam_det, cat_client, downloader, updater,
+        ))
     }
 
     #[cfg(test)]
@@ -106,7 +116,9 @@ impl CoreEngine {
         downloader: Downloader,
     ) -> Self {
         let cfg_store = ConfigStore::new(base_dir);
-        Self::build(cfg_store, steam_det, cat_client, downloader)
+        let updater =
+            Updater::new(downloader.clone(), None, None, Some(USER_AGENT)).expect("updater");
+        Self::build(cfg_store, steam_det, cat_client, downloader, updater)
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<CoreEvent> {
@@ -149,7 +161,10 @@ impl CoreEngine {
         token: CancellationToken,
     ) -> Result<FetchResult> {
         let cfg = self.cfg_store.load().await?;
-        let res = self.cat_client.fetch(&cfg.catalog_url, force, &token).await?;
+        let res = self
+            .cat_client
+            .fetch(&cfg.catalog_url, force, &token)
+            .await?;
         {
             let mut slot = self.current_catalog.write().await;
             *slot = res.catalog.clone();
@@ -317,6 +332,25 @@ impl CoreEngine {
         }
         self.cfg_store.update(patch).await
     }
+
+    pub async fn check_for_update(&self, token: CancellationToken) -> Result<UpdateInfo> {
+        self.updater.check(&token).await
+    }
+
+    pub async fn apply_app_update(
+        &self,
+        exe_url: &str,
+        sha256_url: &str,
+        token: CancellationToken,
+    ) -> Result<PathBuf> {
+        let current_exe = tokio::task::spawn_blocking(std::env::current_exe).await??;
+        let events_tx = self.events_tx.clone();
+        self.updater
+            .apply(exe_url, sha256_url, &current_exe, &token, move |progress| {
+                let _ = events_tx.send(CoreEvent::AppUpdateProgress(progress));
+            })
+            .await
+    }
 }
 
 /// Zero-vault staging directory rooted at `<GameDir>\.rainstaller\tmp\<op-id>\`.
@@ -440,7 +474,10 @@ mod tests {
         let root = unique_test_dir("cleanup");
         let stage = StageDir::create(&root, "op-001").expect("create stage");
         let stage_path = stage.path().to_path_buf();
-        assert_eq!(stage_path, root.join(".rainstaller").join("tmp").join("op-001"));
+        assert_eq!(
+            stage_path,
+            root.join(".rainstaller").join("tmp").join("op-001")
+        );
         fs::write(stage_path.join("payload.bin"), b"data").expect("write payload");
         stage.cleanup().expect("cleanup stage");
         assert!(!stage_path.exists());
@@ -484,7 +521,13 @@ mod tests {
             .err()
             .expect("cancelled token must fail");
         assert!(matches!(err, AppError::Cancelled));
-        assert!(!root.join(".rainstaller").join("tmp").join("op-cancel").exists());
+        assert!(
+            !root
+                .join(".rainstaller")
+                .join("tmp")
+                .join("op-cancel")
+                .exists()
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -693,7 +736,12 @@ mod tests {
             .set_game_folder("ror2", game_dir.clone())
             .await
             .expect("set game folder");
-        assert!(engine.verify_game_folder("ror2").await.expect("verify folder"));
+        assert!(
+            engine
+                .verify_game_folder("ror2")
+                .await
+                .expect("verify folder")
+        );
 
         let res = engine
             .install_mod("ror2", "sample-mod", CancellationToken::new())
@@ -704,7 +752,10 @@ mod tests {
         let dll_path = game_dir.join("BepInEx/plugins/sample.dll");
         let cfg_path = game_dir.join("BepInEx/config/sample.cfg");
         assert_eq!(fs::read(&dll_path).expect("read dll"), b"sample-dll-v1");
-        assert_eq!(engine.get_game_state("ror2").await.expect("state").mods["sample-mod"].status, ModStatus::Ok);
+        assert_eq!(
+            engine.get_game_state("ror2").await.expect("state").mods["sample-mod"].status,
+            ModStatus::Ok
+        );
 
         // User modifies preserved config.
         fs::write(&cfg_path, b"user-cfg").expect("edit cfg");
@@ -768,7 +819,10 @@ mod tests {
             .await
             .expect("update");
         assert_eq!(fs::read(&dll_path).expect("read dll v2"), b"sample-dll-v2");
-        assert_eq!(fs::read(&cfg_path).expect("read cfg preserved"), b"user-cfg");
+        assert_eq!(
+            fs::read(&cfg_path).expect("read cfg preserved"),
+            b"user-cfg"
+        );
 
         // Uninstall keeping modified config.
         engine
@@ -792,7 +846,9 @@ mod tests {
         let mut saw_state = false;
         while let Ok(evt) = events_rx.try_recv() {
             match evt {
-                CoreEvent::CatalogSource { source: CatalogSource::Remote } => saw_catalog = true,
+                CoreEvent::CatalogSource {
+                    source: CatalogSource::Remote,
+                } => saw_catalog = true,
                 CoreEvent::DownloadProgress(_) => saw_progress = true,
                 CoreEvent::ModOp { stage, .. } if stage == "done" => saw_done = true,
                 CoreEvent::StateChanged { .. } => saw_state = true,

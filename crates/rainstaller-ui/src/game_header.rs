@@ -2,7 +2,8 @@ use std::path::Path;
 
 use gpui_kit::{
     App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, assets::IconName,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
+    assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -10,7 +11,9 @@ use gpui_kit::{
         tooltip::Tooltip,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, rems,
+    div,
+    prelude::FluentBuilder as _,
+    rems,
 };
 use rainstaller_core::CatalogSource;
 
@@ -275,8 +278,10 @@ pub fn render_game_header(
                         }),
                 ),
         )
-    } else if matches!(app.catalog_source, CatalogSource::Cache | CatalogSource::None)
-        && let Some(err) = app.offline_error.as_deref()
+    } else if matches!(
+        app.catalog_source,
+        CatalogSource::Cache | CatalogSource::None
+    ) && let Some(err) = app.offline_error.as_deref()
     {
         let notice = if app.catalog_source == CatalogSource::Cache {
             format!("Showing cached catalog (offline): {err}")

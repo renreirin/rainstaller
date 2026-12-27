@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -323,10 +322,7 @@ mod tests {
         let val: serde_json::Value = serde_json::from_str(&raw).expect("parse json");
         assert_eq!(val["schemaVersion"], 2);
         assert_eq!(val["games"]["ror2"]["deployedRoot"], "C:/Games/RoR2");
-        assert_eq!(
-            val["games"]["ror2"]["mods"]["mod-a"]["gameId"],
-            "ror2"
-        );
+        assert_eq!(val["games"]["ror2"]["mods"]["mod-a"]["gameId"], "ror2");
         assert_eq!(
             val["games"]["ror2"]["mods"]["mod-a"]["status"],
             "missing-payload"
@@ -376,7 +372,10 @@ mod tests {
             .await
             .expect_err("closure error must propagate");
         assert_eq!(err.code(), "ERR_BUSY");
-        assert_eq!(fs::read_to_string(store.path()).expect("read after"), before);
+        assert_eq!(
+            fs::read_to_string(store.path()).expect("read after"),
+            before
+        );
     }
 
     #[tokio::test]
@@ -419,7 +418,10 @@ mod tests {
 
         let err = store.load().await.expect_err("corrupt must fail");
         assert_eq!(err.code(), "ERR_VALIDATION");
-        assert_eq!(fs::read_to_string(store.path()).expect("read back"), corrupt);
+        assert_eq!(
+            fs::read_to_string(store.path()).expect("read back"),
+            corrupt
+        );
     }
 
     #[tokio::test]
@@ -464,7 +466,10 @@ mod tests {
         assert!(loaded.games.is_empty());
 
         assert!(backup_path.exists());
-        assert_eq!(fs::read_to_string(&backup_path).expect("read bak"), legacy_v1);
+        assert_eq!(
+            fs::read_to_string(&backup_path).expect("read bak"),
+            legacy_v1
+        );
 
         let disk_val: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&state_path).expect("read fresh v2"))
@@ -513,7 +518,10 @@ mod tests {
             "version 3 got {err:?}"
         );
         assert!(!backup_path.exists());
-        assert_eq!(fs::read_to_string(&state_path).expect("read back v3"), raw_v3);
+        assert_eq!(
+            fs::read_to_string(&state_path).expect("read back v3"),
+            raw_v3
+        );
     }
 
     #[test]
@@ -527,7 +535,11 @@ mod tests {
         assert_eq!(b1, b2);
         assert!(b1.ends_with(".bak"));
         assert_eq!(b1.len(), 64 + 4);
-        assert!(b1[..64].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            b1[..64]
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
 
         let ts = now_rfc3339();
         time::OffsetDateTime::parse(&ts, &time::format_description::well_known::Rfc3339)

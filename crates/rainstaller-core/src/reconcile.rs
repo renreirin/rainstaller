@@ -165,10 +165,14 @@ impl DeployEngine {
         let cfg = self.cfg_store().load().await?;
         let state = self.state_store().load().await?;
         let gs = state.games.get(game_id).cloned().unwrap_or_default();
-        let m = gs.mods.get(mod_id).cloned().ok_or_else(|| AppError::NotFound {
-            resource: "mod".into(),
-            message: format!("Mod {mod_id:?} is not installed for game {game_id:?}"),
-        })?;
+        let m = gs
+            .mods
+            .get(mod_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound {
+                resource: "mod".into(),
+                message: format!("Mod {mod_id:?} is not installed for game {game_id:?}"),
+            })?;
         validate_mod_id_segment(&m.id)?;
 
         let game_dir: Option<PathBuf> = gs
@@ -192,9 +196,7 @@ impl DeployEngine {
                 }
             };
 
-            let disabled_dir = game_dir
-                .as_deref()
-                .map(|gd| disabled_mod_dir(gd, &m.id));
+            let disabled_dir = game_dir.as_deref().map(|gd| disabled_mod_dir(gd, &m.id));
 
             for f in &m.files {
                 if tok.is_cancelled() {
@@ -294,10 +296,14 @@ impl DeployEngine {
         let cfg = self.cfg_store().load().await?;
         let state = self.state_store().load().await?;
         let gs = state.games.get(game_id).cloned().unwrap_or_default();
-        let m = gs.mods.get(mod_id).cloned().ok_or_else(|| AppError::NotFound {
-            resource: "mod".into(),
-            message: format!("Mod {mod_id:?} is not installed for game {game_id:?}"),
-        })?;
+        let m = gs
+            .mods
+            .get(mod_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound {
+                resource: "mod".into(),
+                message: format!("Mod {mod_id:?} is not installed for game {game_id:?}"),
+            })?;
         validate_mod_id_segment(&m.id)?;
 
         let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
@@ -418,10 +424,7 @@ impl DeployEngine {
                     let key = normalize_path_key(&f.rel_path);
                     let sf = by_key.get(&key).ok_or_else(|| AppError::NotFound {
                         resource: "payload".into(),
-                        message: format!(
-                            "re-downloaded payload missing file {:?}",
-                            f.rel_path
-                        ),
+                        message: format!("re-downloaded payload missing file {:?}", f.rel_path),
                     })?;
                     if !sf.sha256.eq_ignore_ascii_case(&f.sha256) {
                         return Err(AppError::Sha256Mismatch {
@@ -508,13 +511,7 @@ mod tests {
     };
     use sha2::{Digest, Sha256};
     use std::{
-        collections::HashMap,
-        fs,
-        io::Write,
-        net::SocketAddr,
-        path::Path,
-        sync::Arc,
-        time::Duration,
+        collections::HashMap, fs, io::Write, net::SocketAddr, path::Path, sync::Arc, time::Duration,
     };
     use tempfile::TempDir;
     use tokio::{
@@ -679,9 +676,7 @@ mod tests {
     fn assert_tmp_empty(game_dir: &Path) {
         let tmp_dir = game_dir.join(".rainstaller").join("tmp");
         if tmp_dir.exists() {
-            let entries: Vec<_> = fs::read_dir(&tmp_dir)
-                .expect("read tmp dir")
-                .collect();
+            let entries: Vec<_> = fs::read_dir(&tmp_dir).expect("read tmp dir").collect();
             assert!(entries.is_empty(), "leftover tmp entries: {entries:?}");
         }
     }
@@ -709,7 +704,11 @@ mod tests {
             .expect("mtime");
 
         tokio::time::sleep(Duration::from_millis(25)).await;
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile ok");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile ok");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
         assert_eq!(
             fs::metadata(&state_path)
@@ -723,10 +722,18 @@ mod tests {
         // Modifying or deleting a preserved config must NEVER trigger drift.
         let cfg_path = h.game_dir.join("BepInEx/config/alpha.cfg");
         fs::write(&cfg_path, b"user-modified-config-longer").expect("modify cfg");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile modified cfg");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile modified cfg");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
         fs::remove_file(&cfg_path).expect("remove cfg");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile deleted cfg");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile deleted cfg");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
         assert_eq!(
             fs::metadata(&state_path)
@@ -739,19 +746,34 @@ mod tests {
         // Deleting a non-preserved file marks Drifted and persists state.
         let dll_path = h.game_dir.join("BepInEx/plugins/alpha.dll");
         fs::remove_file(&dll_path).expect("remove dll");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile drifted");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile drifted");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Drifted);
         let persisted = h.state_store.load().await.expect("load state");
-        assert_eq!(persisted.games[GAME_ID].mods["alpha"].status, ModStatus::Drifted);
+        assert_eq!(
+            persisted.games[GAME_ID].mods["alpha"].status,
+            ModStatus::Drifted
+        );
 
         // Wrong size still Drifted.
         fs::write(&dll_path, b"short").expect("write wrong size");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile wrong size");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile wrong size");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Drifted);
 
         // Restoring exact size returns to Ok.
         fs::write(&dll_path, b"dll-bytes-v1").expect("restore dll");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile restored");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile restored");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
     }
 
@@ -779,23 +801,39 @@ mod tests {
 
         // Preserved config stays in game dir; modifying/deleting it must not fail disabled mod.
         fs::write(&cfg_path, b"user-edited-again").expect("re-edit cfg");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile disabled ok");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile disabled ok");
         assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
 
         // Resizing payload in .rainstaller/disabled/alpha/ marks MissingPayload.
         let disabled_dll = disabled_mod_dir(&h.game_dir, "alpha").join("BepInEx/plugins/alpha.dll");
         fs::write(&disabled_dll, b"bad").expect("resize disabled dll");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile resized payload");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile resized payload");
         assert_eq!(gs.mods["alpha"].status, ModStatus::MissingPayload);
 
         // Deleting payload in .rainstaller/disabled/alpha/ stays MissingPayload.
         fs::remove_file(&disabled_dll).expect("remove disabled dll");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile missing payload");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile missing payload");
         assert_eq!(gs.mods["alpha"].status, ModStatus::MissingPayload);
 
         // Removing game_dir itself also marks MissingPayload.
         fs::remove_dir_all(&h.game_dir).expect("remove game dir");
-        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile absent game dir");
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile absent game dir");
         assert_eq!(gs.mods["alpha"].status, ModStatus::MissingPayload);
     }
 
@@ -839,7 +877,11 @@ mod tests {
 
         // Missing DLL + corrupted asset.
         fs::remove_file(h.game_dir.join("BepInEx/plugins/alpha.dll")).expect("remove dll");
-        fs::write(h.game_dir.join("BepInEx/plugins/data.bin"), b"corrupt-bytes!!").expect("corrupt asset");
+        fs::write(
+            h.game_dir.join("BepInEx/plugins/data.bin"),
+            b"corrupt-bytes!!",
+        )
+        .expect("corrupt asset");
         let vr = h
             .engine
             .verify_mod_integrity(GAME_ID, "alpha", CancellationToken::new())
@@ -861,8 +903,16 @@ mod tests {
         assert!(matches!(err, AppError::Cancelled));
 
         // Restore files, disable, and verify disabled payload checks.
-        fs::write(h.game_dir.join("BepInEx/plugins/alpha.dll"), b"dll-bytes-v1").expect("restore dll");
-        fs::write(h.game_dir.join("BepInEx/plugins/data.bin"), b"asset-bytes-v1").expect("restore asset");
+        fs::write(
+            h.game_dir.join("BepInEx/plugins/alpha.dll"),
+            b"dll-bytes-v1",
+        )
+        .expect("restore dll");
+        fs::write(
+            h.game_dir.join("BepInEx/plugins/data.bin"),
+            b"asset-bytes-v1",
+        )
+        .expect("restore asset");
         h.engine
             .disable_mod(GAME_ID, "alpha", false, CancellationToken::new())
             .await
@@ -879,7 +929,8 @@ mod tests {
 
         let disabled_dir = disabled_mod_dir(&h.game_dir, "alpha");
         fs::remove_file(disabled_dir.join("BepInEx/plugins/alpha.dll")).expect("del disabled dll");
-        fs::write(disabled_dir.join("BepInEx/plugins/data.bin"), b"corrupt").expect("corrupt disabled asset");
+        fs::write(disabled_dir.join("BepInEx/plugins/data.bin"), b"corrupt")
+            .expect("corrupt disabled asset");
         let vr = h
             .engine
             .verify_mod_integrity(GAME_ID, "alpha", CancellationToken::new())
@@ -920,7 +971,10 @@ mod tests {
             .expect("repair enabled");
 
         assert_eq!(fs::read(&dll_path).expect("read dll"), b"dll-bytes-v1");
-        assert_eq!(fs::read(&asset_path).expect("read asset"), b"asset-bytes-v1");
+        assert_eq!(
+            fs::read(&asset_path).expect("read asset"),
+            b"asset-bytes-v1"
+        );
         assert_eq!(
             fs::read(&cfg_path).expect("read cfg"),
             b"user-custom-config",
@@ -962,8 +1016,14 @@ mod tests {
             .await
             .expect("repair disabled");
 
-        assert_eq!(fs::read(&disabled_dll).expect("read disabled dll"), b"dll-bytes-v1");
-        assert!(!game_dll.exists(), "repair of disabled mod must NOT write into game dir");
+        assert_eq!(
+            fs::read(&disabled_dll).expect("read disabled dll"),
+            b"dll-bytes-v1"
+        );
+        assert!(
+            !game_dll.exists(),
+            "repair of disabled mod must NOT write into game dir"
+        );
         assert_eq!(fs::read(&cfg_path).expect("read cfg"), b"user-cfg");
         let st = h.state_store.load().await.expect("load state");
         assert_eq!(st.games[GAME_ID].mods["alpha"].status, ModStatus::Ok);

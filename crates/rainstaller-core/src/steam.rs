@@ -149,9 +149,8 @@ fn tokenize_vdf(data: &[u8]) -> Result<Vec<VdfToken>> {
             }
             i += 1;
         }
-        let s = String::from_utf8(data[start..i].to_vec()).map_err(|err| {
-            AppError::InvalidInput(format!("invalid UTF-8 in VDF token: {err}"))
-        })?;
+        let s = String::from_utf8(data[start..i].to_vec())
+            .map_err(|err| AppError::InvalidInput(format!("invalid UTF-8 in VDF token: {err}")))?;
         tokens.push(VdfToken::Str(s));
     }
 
@@ -333,9 +332,7 @@ fn is_existing_dir(path: &Path) -> bool {
 }
 
 fn load_library_roots_sync(raw_root: &Path) -> Result<Vec<PathBuf>> {
-    if raw_root.as_os_str().is_empty()
-        || raw_root.to_str().is_some_and(|s| s.trim().is_empty())
-    {
+    if raw_root.as_os_str().is_empty() || raw_root.to_str().is_some_and(|s| s.trim().is_empty()) {
         return Err(AppError::InvalidInput("empty steam root path".into()));
     }
 
@@ -357,7 +354,10 @@ fn load_library_roots_sync(raw_root: &Path) -> Result<Vec<PathBuf>> {
             vdf_path.display()
         ))
     })?;
-    let Some(lib_block) = root_node.get(&["libraryfolders"]).and_then(VdfNode::as_block) else {
+    let Some(lib_block) = root_node
+        .get(&["libraryfolders"])
+        .and_then(VdfNode::as_block)
+    else {
         return Ok(roots);
     };
 
@@ -603,8 +603,16 @@ mod tests {
                 .and_then(VdfNode::as_str),
             Some("unquoted_val")
         );
-        assert!(root.get(&["LibraryFolders", "0"]).and_then(VdfNode::as_block).is_some());
-        assert!(root.get(&["LibraryFolders", "0", "path"]).and_then(VdfNode::as_block).is_none());
+        assert!(
+            root.get(&["LibraryFolders", "0"])
+                .and_then(VdfNode::as_block)
+                .is_some()
+        );
+        assert!(
+            root.get(&["LibraryFolders", "0", "path"])
+                .and_then(VdfNode::as_block)
+                .is_none()
+        );
         assert!(root.get(&["missing"]).is_none());
     }
 
@@ -649,7 +657,11 @@ mod tests {
         let p_lib2 = lib2.path().to_string_lossy().replace('\\', "\\\\");
         let p_lib10 = lib10.path().to_string_lossy().replace('\\', "\\\\");
         let dup_variant = if cfg!(windows) {
-            primary.path().to_string_lossy().to_uppercase().replace('\\', "\\\\")
+            primary
+                .path()
+                .to_string_lossy()
+                .to_uppercase()
+                .replace('\\', "\\\\")
         } else {
             p_primary.clone()
         };
@@ -794,9 +806,24 @@ mod tests {
         fs::create_dir_all(dir.path().join("SubDir.exe")).expect("mkdir fake exe");
 
         let detector = SteamDetector::with_root(dir.path().to_path_buf());
-        assert!(detector.verify_folder(dir.path(), "Game.exe").await.expect("verify ok"));
-        assert!(!detector.verify_folder(dir.path(), "SubDir.exe").await.expect("verify dir"));
-        assert!(!detector.verify_folder(dir.path(), "Missing.exe").await.expect("verify missing"));
+        assert!(
+            detector
+                .verify_folder(dir.path(), "Game.exe")
+                .await
+                .expect("verify ok")
+        );
+        assert!(
+            !detector
+                .verify_folder(dir.path(), "SubDir.exe")
+                .await
+                .expect("verify dir")
+        );
+        assert!(
+            !detector
+                .verify_folder(dir.path(), "Missing.exe")
+                .await
+                .expect("verify missing")
+        );
         assert!(!verify_folder_sync(Path::new(""), "Game.exe"));
         assert!(!verify_folder_sync(dir.path(), "  "));
     }

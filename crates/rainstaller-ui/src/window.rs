@@ -2,9 +2,8 @@ use std::path::PathBuf;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
@@ -14,11 +13,11 @@ use gpui_kit::{
         notification::Notification,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
-use rainstaller_core::{
-    AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEvent, GameState,
-};
+use rainstaller_core::{AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEvent, GameState};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -49,6 +48,7 @@ pub struct RainstallerWindow {
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
     hovered_mod_id: Option<String>,
+    app_update_cancel: Option<CancellationToken>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
     _event_task: Task<()>,
@@ -168,6 +168,14 @@ impl RainstallerWindow {
                                 cx.notify();
                             });
                         }
+                        CoreEvent::AppUpdateProgress(progress) => {
+                            this.app.update(cx, |app, cx| {
+                                if app.app_update.applying {
+                                    app.app_update.progress = Some(progress);
+                                    cx.notify();
+                                }
+                            });
+                        }
                         CoreEvent::ModOp {
                             game_id,
                             mod_id,
@@ -209,6 +217,7 @@ impl RainstallerWindow {
             inspector_files_open: false,
             active_dialog_id: None,
             hovered_mod_id: None,
+            app_update_cancel: None,
             window_handle,
             _subscriptions: subscriptions,
             _event_task: event_task,
@@ -287,10 +296,9 @@ impl RainstallerWindow {
                             app.catalog_error = None;
                             if let Some(catalog) = res.catalog {
                                 if app.selected_game_id.is_none()
-                                    || !catalog
-                                        .games
-                                        .iter()
-                                        .any(|g| Some(g.id.as_str()) == app.selected_game_id.as_deref())
+                                    || !catalog.games.iter().any(|g| {
+                                        Some(g.id.as_str()) == app.selected_game_id.as_deref()
+                                    })
                                 {
                                     app.selected_game_id =
                                         catalog.games.first().map(|g| g.id.clone());
@@ -343,7 +351,11 @@ impl RainstallerWindow {
     pub fn sync_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (pref, req_backdrop, anim) = {
             let app = self.app.read(cx);
-            (app.theme_pref, app.requested_backdrop, app.animations_enabled)
+            (
+                app.theme_pref,
+                app.requested_backdrop,
+                app.animations_enabled,
+            )
         };
         let effective = apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
         self.app.update(cx, |app, cx| {
@@ -540,10 +552,9 @@ impl RainstallerWindow {
                             app.catalog_error = None;
                             if let Some(catalog) = res.catalog {
                                 if app.selected_game_id.is_none()
-                                    || !catalog
-                                        .games
-                                        .iter()
-                                        .any(|g| Some(g.id.as_str()) == app.selected_game_id.as_deref())
+                                    || !catalog.games.iter().any(|g| {
+                                        Some(g.id.as_str()) == app.selected_game_id.as_deref()
+                                    })
                                 {
                                     app.selected_game_id =
                                         catalog.games.first().map(|g| g.id.clone());
@@ -749,7 +760,9 @@ impl RainstallerWindow {
                     });
                 }
                 prev_count = enabled_count;
-                engine.disable_mod(&gid, &mod_id, true, token.clone()).await?;
+                engine
+                    .disable_mod(&gid, &mod_id, true, token.clone())
+                    .await?;
             }
 
             if let Some(path) = target_path {
@@ -891,7 +904,13 @@ impl RainstallerWindow {
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
-                        this.handle_app_error(&game_id, Some(&mod_id), err, ErrorIntent::General, cx);
+                        this.handle_app_error(
+                            &game_id,
+                            Some(&mod_id),
+                            err,
+                            ErrorIntent::General,
+                            cx,
+                        );
                     }
                 }
             });
@@ -1005,7 +1024,13 @@ impl RainstallerWindow {
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
-                        this.handle_app_error(&game_id, Some(&mod_id), err, ErrorIntent::General, cx);
+                        this.handle_app_error(
+                            &game_id,
+                            Some(&mod_id),
+                            err,
+                            ErrorIntent::General,
+                            cx,
+                        );
                     }
                 }
             });
@@ -1027,9 +1052,10 @@ impl RainstallerWindow {
             cx.notify();
         });
         let gid = game_id.clone();
-        let rx = bridge::spawn_tokio(async move {
-            engine.update_all(&gid, CancellationToken::new()).await
-        });
+        let rx =
+            bridge::spawn_tokio(
+                async move { engine.update_all(&gid, CancellationToken::new()).await },
+            );
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
@@ -1095,12 +1121,11 @@ impl RainstallerWindow {
                                 .collect();
                             push_toast(
                                 handle,
-                                Notification::warning(failed_list.join("; "))
-                                    .title(format!(
-                                        "Updated {}, {} failed",
-                                        summary.updated.len(),
-                                        summary.failed.len()
-                                    )),
+                                Notification::warning(failed_list.join("; ")).title(format!(
+                                    "Updated {}, {} failed",
+                                    summary.updated.len(),
+                                    summary.failed.len()
+                                )),
                                 cx,
                             );
                         }
@@ -1259,7 +1284,9 @@ impl RainstallerWindow {
         let gid = game_id.clone();
         let mid = mod_id.clone();
         let rx =
-            bridge::spawn_tokio(async move { engine.verify_mod_integrity(&gid, &mid, token).await });
+            bridge::spawn_tokio(
+                async move { engine.verify_mod_integrity(&gid, &mid, token).await },
+            );
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
@@ -1301,7 +1328,13 @@ impl RainstallerWindow {
                         }
                     }
                     Err(err) => {
-                        this.handle_app_error(&game_id, Some(&mod_id), err, ErrorIntent::General, cx);
+                        this.handle_app_error(
+                            &game_id,
+                            Some(&mod_id),
+                            err,
+                            ErrorIntent::General,
+                            cx,
+                        );
                     }
                 }
             });
@@ -1351,7 +1384,13 @@ impl RainstallerWindow {
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
-                        this.handle_app_error(&game_id, Some(&mod_id), err, ErrorIntent::General, cx);
+                        this.handle_app_error(
+                            &game_id,
+                            Some(&mod_id),
+                            err,
+                            ErrorIntent::General,
+                            cx,
+                        );
                     }
                 }
             });
@@ -1366,6 +1405,152 @@ impl RainstallerWindow {
             ops.cancel_local(&mod_id);
             cx.notify();
         });
+    }
+
+    pub fn check_for_update(&mut self, cx: &mut Context<Self>) {
+        let busy = {
+            let update = &self.app.read(cx).app_update;
+            update.checking || update.applying
+        };
+        if busy {
+            return;
+        }
+        let engine = self.engine(cx);
+        let handle = self.window_handle;
+        self.app.update(cx, |app, cx| {
+            app.app_update.checking = true;
+            app.app_update.error = None;
+            cx.notify();
+        });
+        let rx =
+            bridge::spawn_tokio(
+                async move { engine.check_for_update(CancellationToken::new()).await },
+            );
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.app_update.checking = false;
+                        app.app_update.error =
+                            Some("Update check task terminated unexpectedly.".to_string());
+                        cx.notify();
+                    });
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(info) => {
+                    this.app.update(cx, |app, cx| {
+                        app.app_update.checking = false;
+                        app.app_update.info = Some(info);
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    this.app.update(cx, |app, cx| {
+                        app.app_update.checking = false;
+                        app.app_update.error = Some(msg.clone());
+                        cx.notify();
+                    });
+                    push_toast(
+                        handle,
+                        Notification::error(msg).title("Update check failed"),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_app_update(&mut self, cx: &mut Context<Self>) {
+        let (applying, urls) = {
+            let update = &self.app.read(cx).app_update;
+            let urls = update.info.as_ref().and_then(|info| {
+                (info.has_update && !info.exe_url.is_empty() && !info.sha256_url.is_empty())
+                    .then(|| (info.exe_url.clone(), info.sha256_url.clone()))
+            });
+            (update.applying, urls)
+        };
+        if applying {
+            return;
+        }
+        let Some((exe_url, sha256_url)) = urls else {
+            return;
+        };
+        if self.ops.read(cx).active_summary().0 > 0 {
+            push_toast(
+                self.window_handle,
+                Notification::warning("Finish active mod operations before updating Rainstaller.")
+                    .title("Operations in progress"),
+                cx,
+            );
+            return;
+        }
+
+        let engine = self.engine(cx);
+        let handle = self.window_handle;
+        let token = CancellationToken::new();
+        self.app_update_cancel = Some(token.clone());
+        self.app.update(cx, |app, cx| {
+            app.app_update.applying = true;
+            app.app_update.progress = None;
+            app.app_update.error = None;
+            cx.notify();
+        });
+
+        let rx = bridge::spawn_tokio(async move {
+            engine.apply_app_update(&exe_url, &sha256_url, token).await
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.app_update_cancel = None;
+                    this.app.update(cx, |app, cx| {
+                        app.app_update.applying = false;
+                        app.app_update.progress = None;
+                        app.app_update.error =
+                            Some("Update task terminated unexpectedly.".to_string());
+                        cx.notify();
+                    });
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.app_update_cancel = None;
+                match res {
+                    Ok(_script_path) => {
+                        cx.quit();
+                    }
+                    Err(AppError::Cancelled) => {
+                        this.app.update(cx, |app, cx| {
+                            app.app_update.applying = false;
+                            app.app_update.progress = None;
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        this.app.update(cx, |app, cx| {
+                            app.app_update.applying = false;
+                            app.app_update.progress = None;
+                            app.app_update.error = Some(msg.clone());
+                            cx.notify();
+                        });
+                        push_toast(handle, Notification::error(msg).title("Update failed"), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn cancel_app_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(token) = self.app_update_cancel.take() {
+            token.cancel();
+            cx.notify();
+        }
     }
 
     pub fn set_theme_preference(

@@ -5,23 +5,26 @@ use gpui_kit::{
     SharedString, Styled as _,
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
         kbd::Kbd,
+        progress::Progress,
         scroll::ScrollableElement as _,
         switch::Switch,
         tab::{Tab, TabBar},
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px, rems,
+    div,
+    prelude::FluentBuilder as _,
+    px, rems,
 };
 use rainstaller_core::{APP_VERSION, CatalogSource, DEFAULT_CATALOG_URL};
 
 use crate::{
     mod_list,
-    state::AppModel,
+    state::{AppModel, format_bytes, format_eta, format_speed, format_version},
     theme::{self, BackdropMode, ThemePreference},
     window::RainstallerWindow,
 };
@@ -472,12 +475,14 @@ pub fn render_settings(
                                 .small()
                                 .icon(IconName::FolderOpen)
                                 .label("Browse…")
-                                .on_click(move |_, window, cx| {
-                                    let gid = browse_gid.clone();
-                                    browse_view.update(cx, |this, cx| {
-                                        this.pick_game_folder(gid, window, cx);
-                                    });
-                                }),
+                                .on_click(
+                                    move |_, window, cx| {
+                                        let gid = browse_gid.clone();
+                                        browse_view.update(cx, |this, cx| {
+                                            this.pick_game_folder(gid, window, cx);
+                                        });
+                                    },
+                                ),
                             )
                             .child(
                                 Button::new(SharedString::from(format!(
@@ -507,12 +512,14 @@ pub fn render_settings(
                                     .small()
                                     .icon(IconName::RotateCcw)
                                     .label("Reset")
-                                    .on_click(move |_, _, cx| {
-                                        let gid = reset_gid.clone();
-                                        reset_view.update(cx, |this, cx| {
-                                            this.reset_game_folder(gid, cx);
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let gid = reset_gid.clone();
+                                            reset_view.update(cx, |this, cx| {
+                                                this.reset_game_folder(gid, cx);
+                                            });
+                                        },
+                                    ),
                                 )
                             }),
                     )
@@ -708,6 +715,54 @@ pub fn render_settings(
             )
         });
 
+    let check_update_view = view.clone();
+    let apply_update_view = view.clone();
+    let cancel_update_view = view.clone();
+    let app_update = &app.app_update;
+    let update_info = app_update.info.as_ref().filter(|i| i.has_update);
+    let up_to_date =
+        !app_update.checking && app_update.info.as_ref().is_some_and(|i| !i.has_update);
+    let update_progress = app_update.progress.as_ref();
+    let update_pct = update_progress
+        .map(|p| {
+            if p.percent.is_finite() {
+                p.percent.clamp(0.0, 100.0)
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    let update_status = match update_progress {
+        Some(_) if update_pct >= 100.0 => "Verifying checksum & preparing restart…".to_string(),
+        Some(p) if p.total_bytes > 0 => format!(
+            "Downloading update… {}% · {} / {} · {} · {}",
+            update_pct.round() as u32,
+            format_bytes(p.bytes_downloaded),
+            format_bytes(p.total_bytes),
+            format_speed(p.speed_bytes_per_sec),
+            format_eta(p.eta_seconds),
+        ),
+        Some(p) => format!(
+            "Downloading update… {} · {}",
+            format_bytes(p.bytes_downloaded),
+            format_speed(p.speed_bytes_per_sec),
+        ),
+        None => "Preparing download…".to_string(),
+    };
+    let update_notes_preview = update_info.and_then(|info| {
+        let trimmed = info.notes.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut chars = trimmed.chars();
+        let preview: String = chars.by_ref().take(600).collect();
+        if chars.next().is_some() {
+            Some(format!("{preview}…"))
+        } else {
+            Some(preview)
+        }
+    });
+
     let about_card = v_flex()
         .rounded(theme::RADIUS_CARD)
         .bg(palette.surface_card)
@@ -719,30 +774,185 @@ pub fn render_settings(
                 .px_4()
                 .py_3p5()
                 .gap_3()
+                .justify_between()
                 .items_center()
-                .child(icon_tile(
-                    IconName::Package,
-                    cx.theme().primary,
-                    palette.accent_soft_bg,
-                    palette.active_nav_border,
-                ))
                 .child(
-                    v_flex()
+                    h_flex()
+                        .flex_1()
                         .min_w_0()
-                        .gap_0p5()
+                        .gap_3()
+                        .items_center()
+                        .child(icon_tile(
+                            IconName::Package,
+                            cx.theme().primary,
+                            palette.accent_soft_bg,
+                            palette.active_nav_border,
+                        ))
                         .child(
-                            div()
-                                .font_family(mono_family)
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(format!("Rainstaller v{APP_VERSION}")),
-                        )
-                        .child(div().text_size(rems(0.9)).text_color(muted_fg).child(
-                            "Zero-vault Managed Toggle engine — disabled mods and original backups live in <game>/.rainstaller/.",
-                        )),
+                            v_flex()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .font_family(mono_family.clone())
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(format!("Rainstaller v{APP_VERSION}")),
+                                )
+                                .child(div().text_size(rems(0.9)).text_color(muted_fg).child(
+                                    "Zero-vault Managed Toggle engine — disabled mods and original backups live in <game>/.rainstaller/.",
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .items_center()
+                        .when(up_to_date, |this| {
+                            this.child(mod_list::pill(
+                                "Up to date",
+                                palette.badge_success_bg,
+                                palette.badge_success_fg,
+                                cx,
+                            ))
+                        })
+                        .child(
+                            Button::new("check-for-updates")
+                                .outline()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label(if app_update.checking {
+                                    "Checking…"
+                                } else {
+                                    "Check for updates"
+                                })
+                                .loading(app_update.checking)
+                                .disabled(app_update.checking || app_update.applying)
+                                .on_click(move |_, _, cx| {
+                                    check_update_view.update(cx, |this, cx| {
+                                        this.check_for_update(cx);
+                                    });
+                                }),
+                        ),
                 ),
         )
+        .when_some(update_info, |this, info| {
+            let latest_label = format!("Update available: {}", format_version(&info.latest_version));
+            this.child(
+                v_flex()
+                    .px_4()
+                    .py_3p5()
+                    .gap_2p5()
+                    .border_t_1()
+                    .border_color(palette.divider)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_3()
+                            .child(mod_list::pill(
+                                latest_label,
+                                palette.badge_warning_bg,
+                                palette.badge_warning_fg,
+                                cx,
+                            ))
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .when(app_update.applying, |this| {
+                                        let cancel_view = cancel_update_view.clone();
+                                        this.child(
+                                            Button::new("cancel-app-update")
+                                                .ghost()
+                                                .small()
+                                                .label("Cancel")
+                                                .on_click(move |_, _, cx| {
+                                                    cancel_view.update(cx, |this, cx| {
+                                                        this.cancel_app_update(cx);
+                                                    });
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("apply-app-update")
+                                            .primary()
+                                            .small()
+                                            .icon(IconName::Download)
+                                            .label(if app_update.applying {
+                                                "Updating…"
+                                            } else {
+                                                "Download & install"
+                                            })
+                                            .loading(app_update.applying)
+                                            .disabled(app_update.applying)
+                                            .on_click(move |_, _, cx| {
+                                                apply_update_view.update(cx, |this, cx| {
+                                                    this.apply_app_update(cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when_some(update_notes_preview.clone(), |this, notes| {
+                        this.child(
+                            div()
+                                .max_h(px(120.0))
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(notes),
+                        )
+                    })
+                    .when(app_update.applying, |this| {
+                        this.child(
+                            v_flex()
+                                .gap_1p5()
+                                .child(
+                                    Progress::new("app-update-progress")
+                                        .with_size(Size::XSmall)
+                                        .color(cx.theme().primary)
+                                        .value(update_pct as f32)
+                                        .loading(update_progress.is_none()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono_family.clone())
+                                        .text_xs()
+                                        .text_color(cx.theme().primary)
+                                        .child(update_status.clone()),
+                                ),
+                        )
+                    }),
+            )
+        })
+        .when_some(app_update.error.as_deref(), |this, err| {
+            this.child(
+                h_flex()
+                    .px_4()
+                    .py_2p5()
+                    .gap_2()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(palette.divider)
+                    .bg(palette.banner_danger_bg)
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .text_color(palette.banner_danger_fg),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.banner_danger_fg)
+                            .child(format!("Update error: {err}")),
+                    ),
+            )
+        })
         .child(
             v_flex()
                 .px_4()
@@ -818,14 +1028,26 @@ pub fn render_settings(
                                 .child("Configure appearance, game folders, and catalog source."),
                         ),
                 )
-                .child(v_flex().child(section_heading("Appearance", fg)).child(appearance_card))
-                .child(v_flex().child(section_heading("Game Folders", fg)).child(folders_card))
+                .child(
+                    v_flex()
+                        .child(section_heading("Appearance", fg))
+                        .child(appearance_card),
+                )
+                .child(
+                    v_flex()
+                        .child(section_heading("Game Folders", fg))
+                        .child(folders_card),
+                )
                 .child(
                     v_flex()
                         .child(section_heading("Catalog Source", fg))
                         .child(catalog_card),
                 )
-                .child(v_flex().child(section_heading("About", fg)).child(about_card)),
+                .child(
+                    v_flex()
+                        .child(section_heading("About", fg))
+                        .child(about_card),
+                ),
         )
 }
 
@@ -852,8 +1074,9 @@ fn shortcut_row(
                             .child("or")
                             .into_any_element()
                     });
-                    sep.into_iter()
-                        .chain(std::iter::once(Kbd::label(*key).outline().into_any_element()))
+                    sep.into_iter().chain(std::iter::once(
+                        Kbd::label(*key).outline().into_any_element(),
+                    ))
                 })),
         )
 }

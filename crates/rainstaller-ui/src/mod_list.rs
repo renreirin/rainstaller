@@ -16,7 +16,9 @@ use gpui_kit::{
         switch::Switch,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px, rems, uniform_list,
+    div,
+    prelude::FluentBuilder as _,
+    px, rems, uniform_list,
 };
 use rainstaller_core::ModStatus;
 
@@ -284,7 +286,13 @@ pub fn render_mod_list(
                             .gap_3()
                             .items_center()
                             .flex_shrink_0()
-                            .child(Skeleton::new().h_3().w(px(48.0)).rounded(radius).secondary())
+                            .child(
+                                Skeleton::new()
+                                    .h_3()
+                                    .w(px(48.0))
+                                    .rounded(radius)
+                                    .secondary(),
+                            )
                             .child(Skeleton::new().h_7().w(px(64.0)).rounded(radius)),
                     )
             }))
@@ -589,11 +597,7 @@ fn render_mod_row(
             palette.banner_warning_border,
             palette.badge_warning_fg,
         ),
-        _ if item.enabled => (
-            palette.accent_soft_bg,
-            palette.active_nav_border,
-            primary,
-        ),
+        _ if item.enabled => (palette.accent_soft_bg, palette.active_nav_border, primary),
         _ => (palette.surface_subtle, palette.divider, muted_fg),
     };
 

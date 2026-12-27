@@ -14,7 +14,9 @@ use gpui_kit::{
         switch::Switch,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px, rems,
+    div,
+    prelude::FluentBuilder as _,
+    px, rems,
 };
 use rainstaller_core::ModStatus;
 
@@ -66,7 +68,10 @@ pub fn render_inspector(
     let op = op.as_ref();
     let verify_result = verify_result.as_ref();
     let prog_op = transition(
-        (SharedString::from(format!("insp-prog-op-{}", item.id)), "op"),
+        (
+            SharedString::from(format!("insp-prog-op-{}", item.id)),
+            "op",
+        ),
         if op.is_some() { 1.0_f32 } else { 0.0_f32 },
         theme::fast_transition(cx),
         window,
@@ -129,7 +134,8 @@ pub fn render_inspector(
         true,
     );
 
-    let about_text = if let Some(desc) = item.description.as_deref().filter(|s| !s.trim().is_empty())
+    let about_text = if let Some(desc) =
+        item.description.as_deref().filter(|s| !s.trim().is_empty())
     {
         desc.to_string()
     } else if !item.summary.trim().is_empty() {
@@ -383,16 +389,19 @@ pub fn render_inspector(
         )
         .child(div().text_size(rems(0.9)).text_color(fg).child(about_text))
         .when(!item.tags.is_empty(), |this| {
-            this.child(h_flex().gap_1p5().flex_wrap().children(item.tags.iter().map(
-                |tag| {
-                    mod_list::pill(
-                        tag.clone(),
-                        palette.badge_neutral_bg,
-                        palette.badge_neutral_fg,
-                        cx,
-                    )
-                },
-            )))
+            this.child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .children(item.tags.iter().map(|tag| {
+                        mod_list::pill(
+                            tag.clone(),
+                            palette.badge_neutral_bg,
+                            palette.badge_neutral_fg,
+                            cx,
+                        )
+                    })),
+            )
         });
 
     let deps_card = (!item.requires.is_empty()).then(|| {
@@ -466,7 +475,10 @@ pub fn render_inspector(
                 let target_id = dep_id.clone();
 
                 let mut row = h_flex()
-                    .id(SharedString::from(format!("insp-dep-{}-{}", item.id, dep_id)))
+                    .id(SharedString::from(format!(
+                        "insp-dep-{}-{}",
+                        item.id, dep_id
+                    )))
                     .w_full()
                     .px_4()
                     .py_2p5()

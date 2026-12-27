@@ -245,7 +245,11 @@ fn validate_request_url(raw: &str, label: &str, allow_http: bool) -> Result<url:
     }
 }
 
-fn check_redirect_url(next: &url::Url, previous_count: usize, allow_http: bool) -> std::result::Result<(), String> {
+fn check_redirect_url(
+    next: &url::Url,
+    previous_count: usize,
+    allow_http: bool,
+) -> std::result::Result<(), String> {
     let scheme_ok = next.scheme().eq_ignore_ascii_case("https")
         || (allow_http && next.scheme().eq_ignore_ascii_case("http"));
     if !scheme_ok || next.host_str().is_none_or(str::is_empty) {
@@ -292,11 +296,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
     )
 }
 
-fn validate_safe_id_segment(
-    val: &str,
-    label: &str,
-    details: serde_json::Value,
-) -> Result<()> {
+fn validate_safe_id_segment(val: &str, label: &str, details: serde_json::Value) -> Result<()> {
     if val == "."
         || val == ".."
         || val.contains(['/', '\\', ':', '\0'])
@@ -544,9 +544,11 @@ impl CatalogClient {
         };
 
         let policy = Policy::custom(move |attempt| {
-            if let Err(msg) =
-                check_redirect_url(attempt.url(), attempt.previous().len(), allow_http_for_tests)
-            {
+            if let Err(msg) = check_redirect_url(
+                attempt.url(),
+                attempt.previous().len(),
+                allow_http_for_tests,
+            ) {
                 return attempt.error(RedirectPolicyError(msg));
             }
             attempt.follow()
@@ -668,7 +670,10 @@ impl CatalogClient {
             }
         };
 
-        let mut req = self.client.get(&clean_url).header(ACCEPT, "application/json");
+        let mut req = self
+            .client
+            .get(&clean_url)
+            .header(ACCEPT, "application/json");
         if force {
             req = req.header(CACHE_CONTROL, "no-cache");
         } else if let Some(etag) = cached
@@ -954,7 +959,21 @@ mod tests {
 
     #[test]
     fn validate_catalog_rejects_bad_ids_duplicates_and_reserved_names() {
-        for bad_id in ["", ".", "..", "a/b", "a\\b", "a:b", "a\0b", "bad.", "bad ", "CON", "nul.txt", "COM1", "lpt9.json"] {
+        for bad_id in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "a:b",
+            "a\0b",
+            "bad.",
+            "bad ",
+            "CON",
+            "nul.txt",
+            "COM1",
+            "lpt9.json",
+        ] {
             let mut cat = sample_catalog();
             cat.games[0].id = bad_id.into();
             cat.mods[0].game_id = bad_id.into();
@@ -980,54 +999,89 @@ mod tests {
 
         let mut dup_game = sample_catalog();
         dup_game.games.push(sample_game("ror2"));
-        assert!(matches!(validate_catalog(&mut dup_game), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut dup_game),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut dup_mod = sample_catalog();
         dup_mod.mods.push(sample_mod("bepinex", "ror2", vec![]));
-        assert!(matches!(validate_catalog(&mut dup_mod), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut dup_mod),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut unknown_game = sample_catalog();
         unknown_game.mods[0].game_id = "missing".into();
-        assert!(matches!(validate_catalog(&mut unknown_game), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut unknown_game),
+            Err(AppError::Validation { .. })
+        ));
     }
 
     #[test]
     fn validate_catalog_rejects_non_https_url_and_bad_sha256() {
         let mut http_cat = sample_catalog();
         http_cat.mods[0].download.url = "http://example.com/mod.zip".into();
-        assert!(matches!(validate_catalog(&mut http_cat), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut http_cat),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut no_host = sample_catalog();
         no_host.mods[0].download.url = "https:///mod.zip".into();
-        assert!(matches!(validate_catalog(&mut no_host), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut no_host),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut bad_sha_len = sample_catalog();
         bad_sha_len.mods[0].download.sha256 = Some("abcd".into());
-        assert!(matches!(validate_catalog(&mut bad_sha_len), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut bad_sha_len),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut bad_sha_hex = sample_catalog();
         bad_sha_hex.mods[0].download.sha256 = Some("z".repeat(64));
-        assert!(matches!(validate_catalog(&mut bad_sha_hex), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut bad_sha_hex),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut empty_type = sample_catalog();
         empty_type.mods[0].install.install_type = "   ".into();
-        assert!(matches!(validate_catalog(&mut empty_type), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut empty_type),
+            Err(AppError::Validation { .. })
+        ));
     }
 
     #[test]
     fn validate_catalog_rejects_self_cross_game_unknown_and_cyclic_deps() {
         let mut self_dep = sample_catalog();
         self_dep.mods[0].requires = vec!["bepinex".into()];
-        assert!(matches!(validate_catalog(&mut self_dep), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut self_dep),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut unknown_dep = sample_catalog();
         unknown_dep.mods[0].requires = vec!["missing".into()];
-        assert!(matches!(validate_catalog(&mut unknown_dep), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut unknown_dep),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut cross_game = sample_catalog();
         cross_game.games.push(sample_game("valheim"));
-        cross_game.mods.push(sample_mod("vmod", "valheim", vec!["bepinex"]));
-        assert!(matches!(validate_catalog(&mut cross_game), Err(AppError::Validation { .. })));
+        cross_game
+            .mods
+            .push(sample_mod("vmod", "valheim", vec!["bepinex"]));
+        assert!(matches!(
+            validate_catalog(&mut cross_game),
+            Err(AppError::Validation { .. })
+        ));
 
         let mut cycle = sample_catalog();
         cycle.mods = vec![
@@ -1035,7 +1089,10 @@ mod tests {
             sample_mod("b", "ror2", vec!["c"]),
             sample_mod("c", "ror2", vec!["a"]),
         ];
-        assert!(matches!(validate_catalog(&mut cycle), Err(AppError::Validation { .. })));
+        assert!(matches!(
+            validate_catalog(&mut cycle),
+            Err(AppError::Validation { .. })
+        ));
     }
 
     #[test]
@@ -1054,8 +1111,8 @@ mod tests {
     #[tokio::test]
     async fn prod_client_rejects_http_urls() {
         let dir = TempDir::new().expect("temp dir");
-        let client = CatalogClient::new(dir.path().join("catalog-cache.json"), "Test/1.0")
-            .expect("client");
+        let client =
+            CatalogClient::new(dir.path().join("catalog-cache.json"), "Test/1.0").expect("client");
         let token = CancellationToken::new();
         let err = client
             .fetch("http://127.0.0.1:9999/catalog.json", false, &token)
@@ -1129,7 +1186,10 @@ mod tests {
             // Request 3: force=true sends Cache-Control: no-cache
             let (mut s3, _) = listener.accept().await.expect("accept 3");
             let req3 = read_http_request(&mut s3).await;
-            assert!(req3.to_ascii_lowercase().contains("cache-control: no-cache"));
+            assert!(
+                req3.to_ascii_lowercase()
+                    .contains("cache-control: no-cache")
+            );
             let resp3 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v2\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body_clone.len()
@@ -1189,7 +1249,10 @@ mod tests {
             s.write_all(&valid_body).await.expect("b");
         })
         .await;
-        client.fetch(&seed_url, false, &token).await.expect("seed fetch");
+        client
+            .fetch(&seed_url, false, &token)
+            .await
+            .expect("seed fetch");
         h0.await.expect("h0");
         let before = std::fs::read_to_string(&cache_path).expect("read cache");
 
@@ -1197,9 +1260,8 @@ mod tests {
         let (big_url, h1) = spawn_server(|mut s| async move {
             let _ = read_http_request(&mut s).await;
             let total = MAX_CATALOG_BYTES + 1;
-            let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
-            );
+            let hdr =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
             s.write_all(hdr.as_bytes()).await.expect("h");
             let chunk = vec![b' '; 64 * 1024];
             let mut written = 0usize;
@@ -1212,7 +1274,10 @@ mod tests {
             }
         })
         .await;
-        let err = client.fetch(&big_url, true, &token).await.expect_err("oversized must fail");
+        let err = client
+            .fetch(&big_url, true, &token)
+            .await
+            .expect_err("oversized must fail");
         assert!(matches!(err, AppError::Validation { .. }));
         h1.await.expect("h1");
 
@@ -1228,7 +1293,10 @@ mod tests {
             s.write_all(body).await.expect("b");
         })
         .await;
-        let err = client.fetch(&bad_json_url, true, &token).await.expect_err("bad json must fail");
+        let err = client
+            .fetch(&bad_json_url, true, &token)
+            .await
+            .expect_err("bad json must fail");
         assert!(matches!(err, AppError::Validation { .. }));
         h2.await.expect("h2");
 
@@ -1244,19 +1312,25 @@ mod tests {
             s.write_all(body).await.expect("b");
         })
         .await;
-        let err = client.fetch(&bad_schema_url, true, &token).await.expect_err("schema 9 must fail");
+        let err = client
+            .fetch(&bad_schema_url, true, &token)
+            .await
+            .expect_err("schema 9 must fail");
         assert!(matches!(err, AppError::SchemaUnsupported { found: 9, .. }));
         h3.await.expect("h3");
 
-        assert_eq!(std::fs::read_to_string(&cache_path).expect("read after"), before);
+        assert_eq!(
+            std::fs::read_to_string(&cache_path).expect("read after"),
+            before
+        );
     }
 
     #[tokio::test]
     async fn fetch_falls_back_to_cache_on_500_or_returns_none_without_cache() {
         let dir = TempDir::new().expect("temp dir");
         let cache_path = dir.path().join("catalog-cache.json");
-        let client = CatalogClient::with_http_allowed_for_tests(cache_path, "Test/1.0")
-            .expect("client");
+        let client =
+            CatalogClient::with_http_allowed_for_tests(cache_path, "Test/1.0").expect("client");
         let token = CancellationToken::new();
 
         // Without cache -> source: None
@@ -1267,7 +1341,10 @@ mod tests {
                 .expect("w");
         })
         .await;
-        let none_res = client.fetch(&url_500_a, false, &token).await.expect("fallback none");
+        let none_res = client
+            .fetch(&url_500_a, false, &token)
+            .await
+            .expect("fallback none");
         assert_eq!(none_res.source, CatalogSource::None);
         assert!(none_res.catalog.is_none());
         assert!(none_res.offline_error.is_some());
@@ -1297,7 +1374,10 @@ mod tests {
 
         let ok = client.fetch(&url, false, &token).await.expect("ok fetch");
         assert_eq!(ok.source, CatalogSource::Remote);
-        let fb = client.fetch(&url, false, &token).await.expect("fallback cache");
+        let fb = client
+            .fetch(&url, false, &token)
+            .await
+            .expect("fallback cache");
         assert_eq!(fb.source, CatalogSource::Cache);
         assert!(fb.catalog.is_some());
         assert!(fb.offline_error.is_some());

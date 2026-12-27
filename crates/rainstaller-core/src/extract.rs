@@ -115,7 +115,10 @@ pub fn normalize_rel_path(p: &str) -> Result<String> {
             return Err(unsafe_entry(p, "path contains an empty segment"));
         }
         if seg == "." || seg == ".." {
-            return Err(unsafe_entry(p, format!("path contains forbidden segment {seg:?}")));
+            return Err(unsafe_entry(
+                p,
+                format!("path contains forbidden segment {seg:?}"),
+            ));
         }
         if seg.ends_with('.') || seg.ends_with(' ') {
             return Err(unsafe_entry(
@@ -160,7 +163,8 @@ pub fn match_glob(pattern: &str, rel_path: &str) -> bool {
         for j in 1..=n {
             if p_seg == "**" {
                 dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
-            } else if dp[i - 1][j - 1] && match_segment(p_seg.as_bytes(), path_segs[j - 1].as_bytes())
+            } else if dp[i - 1][j - 1]
+                && match_segment(p_seg.as_bytes(), path_segs[j - 1].as_bytes())
             {
                 dp[i][j] = true;
             }
@@ -815,7 +819,10 @@ mod tests {
             &Vec::<String>::new()
         ));
         assert!(should_preserve("user/save.json", &["user/**".to_string()]));
-        assert!(!should_preserve("plugins/mod.dll", &["user/**".to_string()]));
+        assert!(!should_preserve(
+            "plugins/mod.dll",
+            &["user/**".to_string()]
+        ));
         assert!(should_exclude("docs/guide.md", &["docs/**".to_string()]));
         assert!(!should_exclude("plugins/mod.dll", &["docs/**".to_string()]));
     }
@@ -873,7 +880,10 @@ mod tests {
         assert_eq!(staged[0].size, payload.len() as u64);
         assert_eq!(staged[0].sha256, sha256_hex(&payload));
         assert!(staged[0].preserve);
-        assert_eq!(fs::read(dest.join("BepInEx/config/custom.cfg")).unwrap(), payload);
+        assert_eq!(
+            fs::read(dest.join("BepInEx/config/custom.cfg")).unwrap(),
+            payload
+        );
 
         let dest2 = tmp.path().join("dest2");
         let staged2 = stage_file(
@@ -1008,10 +1018,7 @@ mod tests {
             let _ = fs::remove_dir_all(&dest);
             write_zip(
                 &zip_path,
-                &[
-                    zip_file("Payload/good.dll", b"ok"),
-                    zip_file(bad, b"boom"),
-                ],
+                &[zip_file("Payload/good.dll", b"ok"), zip_file(bad, b"boom")],
             );
 
             let opts = ExtractOptions {

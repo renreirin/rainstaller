@@ -15,7 +15,9 @@ use gpui_kit::{
         scroll::ScrollableElement as _,
         v_flex,
     },
-    div, prelude::FluentBuilder as _, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 
 use crate::{state::PendingDialog, theme, window::RainstallerWindow};
@@ -28,7 +30,10 @@ pub fn sync_pending_dialog(
 ) {
     let (has_pending, active_id) = {
         let win = window_entity.read(cx);
-        (win.app.read(cx).pending_dialog.is_some(), win.active_dialog_id)
+        (
+            win.app.read(cx).pending_dialog.is_some(),
+            win.active_dialog_id,
+        )
     };
 
     if has_pending && active_id.is_none() {
@@ -36,9 +41,7 @@ pub fn sync_pending_dialog(
         window_entity.update(cx, |this, _| {
             this.active_dialog_id = Some(id);
         });
-    } else if !has_pending
-        && let Some(id) = active_id
-    {
+    } else if !has_pending && let Some(id) = active_id {
         window_entity.update(cx, |this, _| {
             this.active_dialog_id = None;
         });
@@ -708,10 +711,9 @@ fn render_name_list(
         .bg(bg)
         .border_1()
         .border_color(border_color)
-        .children(items.iter().map(|entry| {
-            div()
-                .text_xs()
-                .text_color(fg)
-                .child(entry.clone())
-        }))
+        .children(
+            items
+                .iter()
+                .map(|entry| div().text_xs().text_color(fg).child(entry.clone())),
+        )
 }

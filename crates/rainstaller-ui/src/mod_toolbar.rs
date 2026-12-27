@@ -7,7 +7,9 @@ use gpui_kit::{
         kbd::Kbd,
         tab::{Tab, TabBar},
     },
-    div, prelude::FluentBuilder as _, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 
 use crate::{
@@ -67,7 +69,9 @@ pub fn render_mod_toolbar(
                     .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg))
-                    .when(search_empty, |input| input.suffix(Kbd::label("/").outline())),
+                    .when(search_empty, |input| {
+                        input.suffix(Kbd::label("/").outline())
+                    }),
             ),
         )
 }

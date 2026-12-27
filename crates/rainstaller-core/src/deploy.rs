@@ -24,8 +24,8 @@ use crate::{
     error::{AppError, Result, map_io_error},
     extract::{self, ExtractLimits, ExtractOptions, StagedFile},
     state::{
-        BackupEntry, DeployedFile, GameState, InstalledMod, ModStatus, StateStore,
-        backup_filename, normalize_path_key, now_rfc3339,
+        BackupEntry, DeployedFile, GameState, InstalledMod, ModStatus, StateStore, backup_filename,
+        normalize_path_key, now_rfc3339,
     },
     steam::{SteamDetector, verify_folder_sync},
 };
@@ -51,6 +51,7 @@ impl From<&ModInstall> for ExtractOptions {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum CoreEvent {
     DownloadProgress(DownloadProgress),
+    AppUpdateProgress(DownloadProgress),
     ModOp {
         game_id: String,
         mod_id: String,
@@ -438,7 +439,11 @@ impl DeployEngine {
             .deployed_root
             .as_ref()
             .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| cfg.game_folders.get(game_id).filter(|p| !p.as_os_str().is_empty()))
+            .or_else(|| {
+                cfg.game_folders
+                    .get(game_id)
+                    .filter(|p| !p.as_os_str().is_empty())
+            })
             .cloned()
             .ok_or_else(|| AppError::GameExeMissing {
                 game_id: game_id.to_string(),
@@ -701,11 +706,19 @@ impl DeployEngine {
         let snap_dir = snap_stage.path().join("snaps");
         stages.push(snap_stage);
 
-        let needs_bepinex_check = plan.iter().any(|pm| pm.role.eq_ignore_ascii_case("framework"));
+        let needs_bepinex_check = plan
+            .iter()
+            .any(|pm| pm.role.eq_ignore_ascii_case("framework"));
         let fw_label = plan
             .iter()
             .find(|pm| pm.role.eq_ignore_ascii_case("framework"))
-            .map(|pm| if pm.name.is_empty() { pm.id.clone() } else { pm.name.clone() })
+            .map(|pm| {
+                if pm.name.is_empty() {
+                    pm.id.clone()
+                } else {
+                    pm.name.clone()
+                }
+            })
             .unwrap_or_default();
 
         let game_dir_bg = game_dir.clone();
@@ -896,7 +909,13 @@ impl DeployEngine {
         )
         .await?;
 
-        self.emit_op(game_id, mod_id, "disabling", 0.0, format!("Disabling {mod_id}"));
+        self.emit_op(
+            game_id,
+            mod_id,
+            "disabling",
+            0.0,
+            format!("Disabling {mod_id}"),
+        );
 
         let game_dir_bg = game_dir.clone();
         let gs_bg = gs.clone();
@@ -948,7 +967,12 @@ impl DeployEngine {
                 return Err(AppError::Cancelled);
             }
 
-            Ok((txn, updated_files_by_mod, deleted_backup_keys, deleted_backup_paths))
+            Ok((
+                txn,
+                updated_files_by_mod,
+                deleted_backup_keys,
+                deleted_backup_paths,
+            ))
         })
         .await;
 
@@ -973,7 +997,9 @@ impl DeployEngine {
                     if let Some(files) = updated_files_by_mod.get(id) {
                         let m = cur_gs.mods.get_mut(id).ok_or_else(|| AppError::NotFound {
                             resource: "mod".into(),
-                            message: format!("mod {id:?} is not installed for game {game_id_upd:?}"),
+                            message: format!(
+                                "mod {id:?} is not installed for game {game_id_upd:?}"
+                            ),
                         })?;
                         m.files = files.clone();
                         m.enabled = false;
@@ -1120,7 +1146,13 @@ impl DeployEngine {
         .await?;
         let snap_dir = stage.path().join("snaps");
 
-        self.emit_op(game_id, mod_id, "enabling", 0.0, format!("Enabling {mod_id}"));
+        self.emit_op(
+            game_id,
+            mod_id,
+            "enabling",
+            0.0,
+            format!("Enabling {mod_id}"),
+        );
 
         let game_dir_bg = game_dir.clone();
         let existing_backups = gs.backups.clone();
@@ -1384,29 +1416,28 @@ impl DeployEngine {
             let cm_ver = cm.version.clone();
             let cm_role = cm.role.clone().unwrap_or_default();
             let cm_req = cm.requires.clone();
-            let update_res = self
-                .state_store
-                .update(move |cur| {
-                    let cur_gs = cur.ensure_game(&game_id_upd);
-                    let m = cur_gs
-                        .mods
-                        .get_mut(&mod_id_upd)
-                        .ok_or_else(|| AppError::NotFound {
-                            resource: "mod".into(),
-                            message: format!(
-                                "mod {mod_id_upd:?} is not installed for game {game_id_upd:?}"
-                            ),
+            let update_res =
+                self.state_store
+                    .update(move |cur| {
+                        let cur_gs = cur.ensure_game(&game_id_upd);
+                        let m = cur_gs.mods.get_mut(&mod_id_upd).ok_or_else(|| {
+                            AppError::NotFound {
+                                resource: "mod".into(),
+                                message: format!(
+                                    "mod {mod_id_upd:?} is not installed for game {game_id_upd:?}"
+                                ),
+                            }
                         })?;
-                    m.name = cm_name;
-                    m.version = cm_ver;
-                    m.role = cm_role;
-                    m.requires = cm_req;
-                    m.files = new_files;
-                    m.status = ModStatus::Ok;
-                    m.updated_at = now;
-                    Ok(())
-                })
-                .await;
+                        m.name = cm_name;
+                        m.version = cm_ver;
+                        m.role = cm_role;
+                        m.requires = cm_req;
+                        m.files = new_files;
+                        m.status = ModStatus::Ok;
+                        m.updated_at = now;
+                        Ok(())
+                    })
+                    .await;
 
             if let Err(err) = update_res {
                 let _ = tokio::task::spawn_blocking(move || txn.rollback()).await;
@@ -1844,14 +1875,8 @@ impl DeployEngine {
                                 if !preserved.is_empty() {
                                     let snap_dir = stage_path.join("preserved-removed").join(id);
                                     match remove_files_with_snapshot_blocking(
-                                        &mut txn,
-                                        &gd,
-                                        &snap_dir,
-                                        &preserved,
-                                        &gs_bg,
-                                        &order_set,
-                                        true,
-                                        &tok,
+                                        &mut txn, &gd, &snap_dir, &preserved, &gs_bg, &order_set,
+                                        true, &tok,
                                     ) {
                                         Ok(out) => {
                                             deleted_backup_keys.extend(out.deleted_backup_keys);
@@ -2076,12 +2101,7 @@ impl DeployEngine {
 
     // ---- Internal async helpers ----
 
-    async fn resolve_game_dir(
-        &self,
-        cfg: &Config,
-        gs: &GameState,
-        game: &Game,
-    ) -> Result<PathBuf> {
+    async fn resolve_game_dir(&self, cfg: &Config, gs: &GameState, game: &Game) -> Result<PathBuf> {
         let mut game_dir = cfg
             .game_folders
             .get(&game.id)
@@ -2176,7 +2196,13 @@ impl DeployEngine {
             )
             .await?;
 
-        self.emit_op(game_id, &cm.id, "staging", 0.0, format!("Staging {}", cm.id));
+        self.emit_op(
+            game_id,
+            &cm.id,
+            "staging",
+            0.0,
+            format!("Staging {}", cm.id),
+        );
 
         let opts = ExtractOptions::from(&cm.install);
         let limits = ExtractLimits::default();
@@ -2330,10 +2356,7 @@ fn copy_file_atomic_sync(src: &Path, dst: &Path, token: &CancellationToken) -> R
     let mut created = None;
     for _ in 0..MAX_TMP_ATTEMPTS {
         let seq = SNAP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = dir.join(format!(
-            "{}.{pid}.{seq}.tmp",
-            file_name.to_string_lossy()
-        ));
+        let tmp_path = dir.join(format!("{}.{pid}.{seq}.tmp", file_name.to_string_lossy()));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -3007,7 +3030,10 @@ fn find_transitive_deps_for_enable(
     (walk.order, walk.disabled, walk.not_installed)
 }
 
-fn sort_mods_topo(all_mods: &HashMap<String, &Mod>, candidates: &HashSet<String>) -> Result<Vec<String>> {
+fn sort_mods_topo(
+    all_mods: &HashMap<String, &Mod>,
+    candidates: &HashSet<String>,
+) -> Result<Vec<String>> {
     let mut ids: Vec<&String> = candidates.iter().collect();
     ids.sort();
 
@@ -3369,7 +3395,10 @@ mod tests {
         let h = setup_harness().await;
         fs::create_dir_all(h.game_path.join("BepInEx").join("plugins")).expect("mkdir");
 
-        let fw_zip = make_zip(&[("winhttp.dll", b"doorstop"), ("BepInEx/core/core.dll", b"core")]);
+        let fw_zip = make_zip(&[
+            ("winhttp.dll", b"doorstop"),
+            ("BepInEx/core/core.dll", b"core"),
+        ]);
         let plugin_zip = make_zip(&[
             ("BepInEx/plugins/my.dll", b"plugin-v1"),
             ("BepInEx/config/my.cfg", b"default-cfg"),
@@ -3417,7 +3446,10 @@ mod tests {
         assert_eq!(res.notices.len(), 1);
         assert!(res.notices[0].contains("BepInEx"));
 
-        assert_eq!(fs::read(h.game_path.join("winhttp.dll")).unwrap(), b"doorstop");
+        assert_eq!(
+            fs::read(h.game_path.join("winhttp.dll")).unwrap(),
+            b"doorstop"
+        );
         assert_eq!(
             fs::read(h.game_path.join("BepInEx/plugins/my.dll")).unwrap(),
             b"plugin-v1"
@@ -3529,7 +3561,10 @@ mod tests {
             .await
             .expect("disable fw");
         assert_eq!(fs::read(&target).unwrap(), b"original-winhttp");
-        assert!(!bak_path.exists(), "backup blob must be deleted after commit");
+        assert!(
+            !bak_path.exists(),
+            "backup blob must be deleted after commit"
+        );
         assert_eq!(
             fs::read(disabled_mod_dir(&h.game_path, "fw").join("winhttp.dll")).unwrap(),
             b"modded-winhttp"
@@ -3927,7 +3962,8 @@ mod tests {
     #[tokio::test]
     async fn cancel_operation_cleans_stage_dir() {
         let h = setup_harness().await;
-        let srv = start_slow_server("/slow.zip".into(), 512 * 1024, Duration::from_millis(20)).await;
+        let srv =
+            start_slow_server("/slow.zip".into(), 512 * 1024, Duration::from_millis(20)).await;
         let cat = Catalog {
             schema_version: 1,
             catalog_id: "test".into(),
@@ -4319,7 +4355,10 @@ mod tests {
             drop(_guard);
 
             // Restored backup over the externally deleted file must have been rolled back.
-            assert!(!f1.exists(), "restored .bak over deleted file must be undone");
+            assert!(
+                !f1.exists(),
+                "restored .bak over deleted file must be undone"
+            );
             assert_eq!(fs::read(&f2).unwrap(), b"mod-b");
             assert_eq!(
                 fs::read(backups_dir(&h.game_path).join(backup_filename("a.dll"))).unwrap(),

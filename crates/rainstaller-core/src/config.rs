@@ -420,8 +420,11 @@ mod tests {
     async fn load_zero_schema_version_normalizes_to_current() {
         let dir = TempDir::new().expect("temp dir");
         let store = ConfigStore::new(dir.path().to_path_buf());
-        fs::write(store.config_path(), "schema_version = 0\ncatalog_url = \"\"\n")
-            .expect("write v0");
+        fs::write(
+            store.config_path(),
+            "schema_version = 0\ncatalog_url = \"\"\n",
+        )
+        .expect("write v0");
 
         let cfg = store.load().await.expect("v0 normalizes");
         assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);

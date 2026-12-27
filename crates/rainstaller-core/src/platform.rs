@@ -168,7 +168,8 @@ fn read_steam_registry_path_os() -> Result<Option<PathBuf>> {
     for _ in 0..MAX_QUERY_ATTEMPTS {
         let word_len = (cb_data as usize).div_ceil(2) + 1;
         let mut buf: Vec<u16> = vec![0; word_len];
-        let mut read_len = u32::try_from(buf.len() * std::mem::size_of::<u16>()).unwrap_or(u32::MAX);
+        let mut read_len =
+            u32::try_from(buf.len() * std::mem::size_of::<u16>()).unwrap_or(u32::MAX);
         // SAFETY: `buf` is writable for `read_len` bytes and aligned to `u16`.
         let status = unsafe {
             RegQueryValueExW(
@@ -219,12 +220,18 @@ fn read_steam_registry_path_os() -> Result<Option<PathBuf>> {
 
 #[cfg(windows)]
 fn launch_swap_script_os(script_path: &Path) -> Result<()> {
-    use std::{os::windows::process::CommandExt, process::Command};
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     Command::new("cmd.exe")
         .arg("/C")
         .arg(script_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|err| map_io_error(err, script_path))?;

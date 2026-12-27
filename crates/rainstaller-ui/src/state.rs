@@ -6,7 +6,7 @@ use std::{
 use gpui_kit::{App, KeyBinding};
 use rainstaller_core::{
     Catalog, CatalogMeta, CatalogSource, Config, CoreEngine, DetectResult, DownloadProgress, Game,
-    GameState, InstalledMod, ModStatus, VerifyResult,
+    GameState, InstalledMod, ModStatus, UpdateInfo, VerifyResult,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -168,6 +168,15 @@ pub enum PendingDialog {
     },
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct AppUpdateState {
+    pub checking: bool,
+    pub applying: bool,
+    pub info: Option<UpdateInfo>,
+    pub progress: Option<DownloadProgress>,
+    pub error: Option<String>,
+}
+
 pub struct AppModel {
     pub engine: CoreEngine,
     pub config: Config,
@@ -193,6 +202,7 @@ pub struct AppModel {
     pub verify_results: BTreeMap<String, VerifyResult>,
     pub pending_dialog: Option<PendingDialog>,
     pub updating_all: bool,
+    pub app_update: AppUpdateState,
 }
 
 impl AppModel {
@@ -222,6 +232,7 @@ impl AppModel {
             verify_results: BTreeMap::new(),
             pending_dialog: None,
             updating_all: false,
+            app_update: AppUpdateState::default(),
         }
     }
 
@@ -385,7 +396,10 @@ impl AppModel {
         {
             return m.name.clone();
         }
-        if let Some(inst) = self.game_states.get(game_id).and_then(|gs| gs.mods.get(mod_id))
+        if let Some(inst) = self
+            .game_states
+            .get(game_id)
+            .and_then(|gs| gs.mods.get(mod_id))
             && !inst.name.is_empty()
         {
             return inst.name.clone();
@@ -627,7 +641,11 @@ impl OpsModel {
             return;
         }
         let inferred_game_id = if self.active_game_ops.len() == 1 {
-            self.active_game_ops.keys().next().cloned().unwrap_or_default()
+            self.active_game_ops
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_default()
         } else {
             String::new()
         };
@@ -727,7 +745,15 @@ mod tests {
         (engine, dir)
     }
 
-    fn catalog_mod(id: &str, name: &str, version: &str, role: Option<&str>, summary: &str, author: Option<&str>, tags: &[&str]) -> Mod {
+    fn catalog_mod(
+        id: &str,
+        name: &str,
+        version: &str,
+        role: Option<&str>,
+        summary: &str,
+        author: Option<&str>,
+        tags: &[&str],
+    ) -> Mod {
         Mod {
             id: id.into(),
             game_id: "gtfo".into(),
@@ -757,7 +783,14 @@ mod tests {
         }
     }
 
-    fn installed_mod(id: &str, name: &str, version: &str, role: &str, enabled: bool, status: ModStatus) -> InstalledMod {
+    fn installed_mod(
+        id: &str,
+        name: &str,
+        version: &str,
+        role: &str,
+        enabled: bool,
+        status: ModStatus,
+    ) -> InstalledMod {
         InstalledMod {
             id: id.into(),
             game_id: "gtfo".into(),
@@ -792,24 +825,77 @@ mod tests {
                 },
             }],
             mods: vec![
-                catalog_mod("z-plugin", "Zeta Plugin", "2.0.0", Some("plugin"), "Adds UI tweaks", Some("Alice"), &["hud"]),
-                catalog_mod("a-lib", "AlphaLib", "1.0.0", Some("library"), "Shared helpers", Some("Bob"), &["core"]),
-                catalog_mod("b-fw", "BepInExPack", "5.4.21", Some("framework"), "Loader", Some("BepInEx"), &["loader"]),
-                catalog_mod("m-other", "Beta Mod", "1.2.0", None, "Gameplay tweak", None, &["coop"]),
+                catalog_mod(
+                    "z-plugin",
+                    "Zeta Plugin",
+                    "2.0.0",
+                    Some("plugin"),
+                    "Adds UI tweaks",
+                    Some("Alice"),
+                    &["hud"],
+                ),
+                catalog_mod(
+                    "a-lib",
+                    "AlphaLib",
+                    "1.0.0",
+                    Some("library"),
+                    "Shared helpers",
+                    Some("Bob"),
+                    &["core"],
+                ),
+                catalog_mod(
+                    "b-fw",
+                    "BepInExPack",
+                    "5.4.21",
+                    Some("framework"),
+                    "Loader",
+                    Some("BepInEx"),
+                    &["loader"],
+                ),
+                catalog_mod(
+                    "m-other",
+                    "Beta Mod",
+                    "1.2.0",
+                    None,
+                    "Gameplay tweak",
+                    None,
+                    &["coop"],
+                ),
             ],
         });
         let mut gs = GameState::default();
         gs.mods.insert(
             "z-plugin".into(),
-            installed_mod("z-plugin", "Zeta Plugin", "1.5.0", "plugin", true, ModStatus::Ok),
+            installed_mod(
+                "z-plugin",
+                "Zeta Plugin",
+                "1.5.0",
+                "plugin",
+                true,
+                ModStatus::Ok,
+            ),
         );
         gs.mods.insert(
             "b-fw".into(),
-            installed_mod("b-fw", "BepInExPack", "5.4.21", "framework", true, ModStatus::Drifted),
+            installed_mod(
+                "b-fw",
+                "BepInExPack",
+                "5.4.21",
+                "framework",
+                true,
+                ModStatus::Drifted,
+            ),
         );
         gs.mods.insert(
             "unlisted-x".into(),
-            installed_mod("unlisted-x", "Old Local Mod", "0.9.0", "", false, ModStatus::MissingPayload),
+            installed_mod(
+                "unlisted-x",
+                "Old Local Mod",
+                "0.9.0",
+                "",
+                false,
+                ModStatus::MissingPayload,
+            ),
         );
         model.game_states.insert("gtfo".into(), gs);
         (model, dir)
@@ -820,7 +906,10 @@ mod tests {
         let (model, dir) = sample_model();
         let merged = model.merged_mods("gtfo");
         let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["b-fw", "a-lib", "m-other", "unlisted-x", "z-plugin"]);
+        assert_eq!(
+            ids,
+            vec!["b-fw", "a-lib", "m-other", "unlisted-x", "z-plugin"]
+        );
 
         assert_eq!(merged[0].status, ModStatus::Drifted);
         assert!(!merged[0].has_update);
@@ -843,11 +932,19 @@ mod tests {
         let (mut model, dir) = sample_model();
 
         model.filter = ModFilter::Installed;
-        let ids: Vec<_> = model.filtered_mods("gtfo").into_iter().map(|m| m.id).collect();
+        let ids: Vec<_> = model
+            .filtered_mods("gtfo")
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, vec!["b-fw", "unlisted-x", "z-plugin"]);
 
         model.filter = ModFilter::Updates;
-        let ids: Vec<_> = model.filtered_mods("gtfo").into_iter().map(|m| m.id).collect();
+        let ids: Vec<_> = model
+            .filtered_mods("gtfo")
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, vec!["z-plugin"]);
 
         model.filter = ModFilter::All;
@@ -905,13 +1002,25 @@ mod tests {
         assert_eq!(ops.op_for("mod-a").expect("op-a").percent, 100.0);
         assert!(ops.op_for("mod-a").expect("op-a").progress.is_some());
 
-        ops.apply_mod_op("gtfo".into(), "mod-b".into(), "verifying".into(), 50.0, "Checking".into());
+        ops.apply_mod_op(
+            "gtfo".into(),
+            "mod-b".into(),
+            "verifying".into(),
+            50.0,
+            "Checking".into(),
+        );
         assert_eq!(ops.active_summary(), (2, Some(75.0)));
 
         assert!(ops.cancel_local("mod-a"));
         assert!(tok_a.is_cancelled());
 
-        ops.apply_mod_op("gtfo".into(), "mod-a".into(), "done".into(), 100.0, "Done".into());
+        ops.apply_mod_op(
+            "gtfo".into(),
+            "mod-a".into(),
+            "done".into(),
+            100.0,
+            "Done".into(),
+        );
         assert!(!ops.is_busy("mod-a"));
         assert_eq!(ops.active_summary(), (1, Some(50.0)));
 
