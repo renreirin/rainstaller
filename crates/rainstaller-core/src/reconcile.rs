@@ -630,10 +630,11 @@ mod tests {
 
     fn sample_catalog(url: String, version: &str, archive_bytes: &[u8]) -> Catalog {
         Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "test".into(),
             catalog_name: "Test".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
             games: vec![Game {
                 id: GAME_ID.into(),
                 name: "Risk of Rain 2".into(),
@@ -653,22 +654,27 @@ mod tests {
                 version: version.into(),
                 role: Some("mod".into()),
                 tags: vec![],
+                min_app_version: None,
                 requires: vec![],
+                conflicts: vec![],
+                recommends: vec![],
                 download: ModDownload {
-                    url,
+                    urls: vec![url],
                     filename: "alpha.zip".into(),
-                    size: Some(archive_bytes.len() as u64),
-                    sha256: Some(sha256_hex(archive_bytes)),
+                    size_bytes: archive_bytes.len() as u64,
+                    sha256: sha256_hex(archive_bytes),
                 },
                 install: ModInstall {
                     install_type: "archive".into(),
                     target_dir: "BepInEx".into(),
                     target_name: None,
-                    strip_prefix: None,
+                    archive_root: None,
+                    strip_components: 0,
                     exclude: vec![],
                     preserve_paths: vec!["BepInEx/config/*.cfg".into()],
                 },
                 unsupported_strategy: false,
+                requires_app_update: false,
             }],
         }
     }

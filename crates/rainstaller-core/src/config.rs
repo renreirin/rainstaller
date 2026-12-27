@@ -19,7 +19,8 @@ const MAX_TMP_ATTEMPTS: usize = 128;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const USER_AGENT: &str = concat!("Rainstaller/", env!("CARGO_PKG_VERSION"));
-pub const DEFAULT_CATALOG_URL: &str =
+pub const DEFAULT_CATALOG_URL: &str = "https://dl.reir.in/rainstaller/v2/catalog.json";
+pub const LEGACY_JSDELIVR_CATALOG_URL: &str =
     "https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json";
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
@@ -168,7 +169,8 @@ fn normalize_config(cfg: &mut Config) -> Result<()> {
             ),
         });
     }
-    if cfg.catalog_url.trim().is_empty() {
+    let trimmed_url = cfg.catalog_url.trim();
+    if trimmed_url.is_empty() || trimmed_url.eq_ignore_ascii_case(LEGACY_JSDELIVR_CATALOG_URL) {
         cfg.catalog_url = DEFAULT_CATALOG_URL.to_string();
     }
     Ok(())
@@ -431,6 +433,35 @@ mod tests {
         assert_eq!(cfg.catalog_url, DEFAULT_CATALOG_URL);
         assert_eq!(cfg.theme, Theme::Dark);
         assert!(cfg.animations);
+    }
+
+    #[tokio::test]
+    async fn load_migrates_legacy_jsdelivr_url_and_keeps_custom() {
+        assert_eq!(
+            DEFAULT_CATALOG_URL,
+            "https://dl.reir.in/rainstaller/v2/catalog.json"
+        );
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.config_path(),
+            format!(
+                "schema_version = 1\ncatalog_url = \"{}\"\n",
+                LEGACY_JSDELIVR_CATALOG_URL.to_ascii_uppercase()
+            ),
+        )
+        .expect("write legacy");
+        let cfg = store.load().await.expect("legacy migrates");
+        assert_eq!(cfg.catalog_url, DEFAULT_CATALOG_URL);
+
+        let custom = "https://example.com/custom-catalog.json";
+        fs::write(
+            store.config_path(),
+            format!("schema_version = 1\ncatalog_url = \"{custom}\"\n"),
+        )
+        .expect("write custom");
+        let cfg = store.load().await.expect("custom kept");
+        assert_eq!(cfg.catalog_url, custom);
     }
 
     #[test]

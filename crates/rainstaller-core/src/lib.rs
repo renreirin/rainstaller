@@ -247,8 +247,9 @@ impl CoreEngine {
         cascade: bool,
         token: CancellationToken,
     ) -> Result<Vec<String>> {
+        let cat = self.get_catalog().await.ok();
         self.deploy
-            .enable_mod(game_id, mod_id, cascade, token)
+            .enable_mod(cat.as_ref(), game_id, mod_id, cascade, token)
             .await
     }
 
@@ -593,10 +594,11 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
 
         let make_catalog = |version: &str, url: String, archive: &[u8]| Catalog {
-            schema_version: 1,
+            schema_version: 2,
             catalog_id: "e2e".into(),
             catalog_name: "E2E".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
             games: vec![Game {
                 id: "ror2".into(),
                 name: "Risk of Rain 2".into(),
@@ -616,22 +618,27 @@ mod tests {
                 version: version.into(),
                 role: Some("mod".into()),
                 tags: vec![],
+                min_app_version: None,
                 requires: vec![],
+                conflicts: vec![],
+                recommends: vec![],
                 download: ModDownload {
-                    url,
+                    urls: vec![url],
                     filename: "sample.zip".into(),
-                    size: Some(archive.len() as u64),
-                    sha256: Some(sha256_hex(archive)),
+                    size_bytes: archive.len() as u64,
+                    sha256: sha256_hex(archive),
                 },
                 install: ModInstall {
                     install_type: "archive".into(),
                     target_dir: "BepInEx".into(),
                     target_name: None,
-                    strip_prefix: None,
+                    archive_root: None,
+                    strip_components: 0,
                     exclude: vec![],
                     preserve_paths: vec!["BepInEx/config/*.cfg".into()],
                 },
                 unsupported_strategy: false,
+                requires_app_update: false,
             }],
         };
 

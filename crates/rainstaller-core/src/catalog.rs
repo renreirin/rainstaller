@@ -26,7 +26,7 @@ use crate::{
     state::now_rfc3339,
 };
 
-pub const SUPPORTED_CATALOG_SCHEMA_VERSION: u32 = 1;
+pub const SUPPORTED_CATALOG_SCHEMA_VERSION: u32 = 2;
 pub const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 10;
@@ -41,6 +41,8 @@ pub struct Catalog {
     pub catalog_name: String,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
     #[serde(default)]
     pub games: Vec<Game>,
     #[serde(default)]
@@ -85,24 +87,34 @@ pub struct Mod {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommends: Vec<String>,
     pub download: ModDownload,
     pub install: ModInstall,
-    #[serde(default)]
+    #[serde(skip)]
     pub unsupported_strategy: bool,
+    #[serde(skip)]
+    pub requires_app_update: bool,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModDownload {
-    pub url: String,
+    pub urls: Vec<String>,
     #[serde(default)]
     pub filename: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
+    pub size_bytes: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +127,9 @@ pub struct ModInstall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strip_prefix: Option<String>,
+    pub archive_root: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub strip_components: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -264,7 +278,7 @@ fn check_redirect_url(
 }
 
 fn is_valid_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
@@ -312,8 +326,8 @@ fn validate_safe_id_segment(val: &str, label: &str, details: serde_json::Value) 
     Ok(())
 }
 
-/// Validates catalog schema version, IDs, HTTPS URLs, optional SHA-256 digests,
-/// dependency references/acyclicity, and flags unknown `install.type` values.
+/// Validates catalog schema v2, version floor, IDs, HTTPS mirror URLs, SHA-256 digests,
+/// install fields, dependency/conflict/recommend relations, and acyclicity.
 pub fn validate_catalog(catalog: &mut Catalog) -> Result<()> {
     if catalog.schema_version > SUPPORTED_CATALOG_SCHEMA_VERSION {
         return Err(AppError::SchemaUnsupported {
@@ -330,6 +344,31 @@ pub fn validate_catalog(catalog: &mut Catalog) -> Result<()> {
             ),
             None,
         ));
+    }
+
+    if !catalog.catalog_id.is_empty() {
+        validate_safe_id_segment(
+            &catalog.catalog_id,
+            &format!("Catalog id {:?}", catalog.catalog_id),
+            json!({ "catalogId": catalog.catalog_id }),
+        )?;
+    }
+
+    let app_ver = crate::updater::parse_semver(crate::config::APP_VERSION)?;
+    if let Some(raw_min) = catalog
+        .min_app_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let min_ver = crate::updater::parse_semver(raw_min)?;
+        if min_ver > app_ver {
+            return Err(AppError::SchemaUnsupported {
+                found: catalog.schema_version,
+                supported: SUPPORTED_CATALOG_SCHEMA_VERSION,
+                message: format!("Catalog requires Rainstaller >= {raw_min}"),
+            });
+        }
     }
 
     let mut game_ids = HashSet::with_capacity(catalog.games.len());
@@ -383,14 +422,42 @@ pub fn validate_catalog(catalog: &mut Catalog) -> Result<()> {
             &format!("Mod {:?} version {:?}", m.id, m.version),
             json!({ "modId": m.id, "version": m.version }),
         )?;
-        validate_https_url(&m.download.url, &format!("Mod {:?} download.url", m.id))?;
-        if let Some(sha) = m.download.sha256.as_deref()
-            && !sha.is_empty()
-            && !is_valid_sha256_hex(sha)
+        m.requires_app_update = match m
+            .min_app_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
+            Some(raw_min) => crate::updater::parse_semver(raw_min)? > app_ver,
+            None => false,
+        };
+        if m.download.urls.is_empty() {
+            return Err(validation_err(
+                format!("Mod {:?} download.urls must not be empty", m.id),
+                Some(json!({ "modId": m.id })),
+            ));
+        }
+        let mut seen_urls = HashSet::with_capacity(m.download.urls.len());
+        for u in &m.download.urls {
+            let clean =
+                validate_https_url(u, &format!("Mod {:?} download.urls", m.id))?.to_string();
+            if !seen_urls.insert(clean) {
+                return Err(validation_err(
+                    format!("Mod {:?} download.urls contains duplicate URL", m.id),
+                    Some(json!({ "modId": m.id, "url": u })),
+                ));
+            }
+        }
+        if m.download.size_bytes == 0 {
+            return Err(validation_err(
+                format!("Mod {:?} download.sizeBytes must be > 0", m.id),
+                Some(json!({ "modId": m.id })),
+            ));
+        }
+        if !is_valid_sha256_hex(&m.download.sha256) {
             return Err(validation_err(
                 format!(
-                    "Mod {:?} has invalid download.sha256 (expected 64 hex characters)",
+                    "Mod {:?} has invalid download.sha256 (expected 64 lowercase hex characters)",
                     m.id
                 ),
                 Some(json!({ "modId": m.id })),
@@ -402,33 +469,126 @@ pub fn validate_catalog(catalog: &mut Catalog) -> Result<()> {
                 Some(json!({ "modId": m.id })),
             ));
         }
-        m.unsupported_strategy = !matches!(m.install.install_type.as_str(), "file" | "archive");
+        if !m.install.target_dir.is_empty() && m.install.target_dir != "." {
+            crate::extract::normalize_rel_path(&m.install.target_dir)?;
+        }
+        match m.install.install_type.as_str() {
+            "file" => {
+                if m.install.archive_root.is_some() || m.install.strip_components > 0 {
+                    return Err(validation_err(
+                        format!(
+                            "Mod {:?} cannot use archiveRoot or stripComponents with install.type 'file'",
+                            m.id
+                        ),
+                        Some(json!({ "modId": m.id })),
+                    ));
+                }
+                if let Some(tn) = m.install.target_name.as_deref()
+                    && !tn.is_empty()
+                {
+                    validate_safe_id_segment(
+                        tn,
+                        &format!("Mod {:?} install.targetName {:?}", m.id, tn),
+                        json!({ "modId": m.id }),
+                    )?;
+                }
+                m.unsupported_strategy = false;
+            }
+            "archive" => {
+                if m.install.target_name.is_some() {
+                    return Err(validation_err(
+                        format!(
+                            "Mod {:?} cannot use targetName with install.type 'archive'",
+                            m.id
+                        ),
+                        Some(json!({ "modId": m.id })),
+                    ));
+                }
+                if let Some(ar) = m.install.archive_root.as_deref() {
+                    if ar.trim().is_empty() || ar.trim() == "." {
+                        return Err(validation_err(
+                            format!(
+                                "Mod {:?} install.archiveRoot must not be empty or '.'",
+                                m.id
+                            ),
+                            Some(json!({ "modId": m.id })),
+                        ));
+                    }
+                    crate::extract::normalize_rel_path(ar)?;
+                }
+                m.unsupported_strategy = false;
+            }
+            _ => {
+                m.unsupported_strategy = true;
+            }
+        }
         mod_index.insert(m.id.clone(), idx);
     }
 
-    for m in &catalog.mods {
-        for dep_id in &m.requires {
-            if dep_id == &m.id {
-                return Err(validation_err(
-                    format!("Mod {:?} cannot depend on itself", m.id),
-                    Some(json!({ "modId": m.id })),
-                ));
+    let mut sym_conflicts: Vec<HashSet<usize>> = vec![HashSet::new(); catalog.mods.len()];
+    for (idx, m) in catalog.mods.iter().enumerate() {
+        for (rel_name, list) in [
+            ("requires", &m.requires),
+            ("conflicts", &m.conflicts),
+            ("recommends", &m.recommends),
+        ] {
+            let mut seen = HashSet::with_capacity(list.len());
+            for target_id in list {
+                if !seen.insert(target_id.as_str()) {
+                    return Err(validation_err(
+                        format!(
+                            "Mod {:?} has duplicate entry {:?} in {rel_name}",
+                            m.id, target_id
+                        ),
+                        Some(json!({ "modId": m.id, "targetId": target_id })),
+                    ));
+                }
+                if target_id == &m.id {
+                    return Err(validation_err(
+                        format!("Mod {:?} cannot reference itself in {rel_name}", m.id),
+                        Some(json!({ "modId": m.id })),
+                    ));
+                }
+                let Some(&target_idx) = mod_index.get(target_id) else {
+                    return Err(validation_err(
+                        format!(
+                            "Mod {:?} references unknown mod {:?} in {rel_name}",
+                            m.id, target_id
+                        ),
+                        Some(json!({ "modId": m.id, "targetId": target_id })),
+                    ));
+                };
+                if catalog.mods[target_idx].game_id != m.game_id {
+                    return Err(validation_err(
+                        format!(
+                            "Mod {:?} ({}) cannot reference cross-game mod {:?} ({}) in {rel_name}",
+                            m.id, m.game_id, target_id, catalog.mods[target_idx].game_id
+                        ),
+                        Some(json!({ "modId": m.id, "targetId": target_id })),
+                    ));
+                }
+                if rel_name == "conflicts" {
+                    sym_conflicts[idx].insert(target_idx);
+                    sym_conflicts[target_idx].insert(idx);
+                }
             }
-            let Some(&dep_idx) = mod_index.get(dep_id) else {
-                return Err(validation_err(
-                    format!("Mod {:?} requires unknown mod {:?}", m.id, dep_id),
-                    Some(json!({ "modId": m.id, "dependencyId": dep_id })),
-                ));
-            };
-            if catalog.mods[dep_idx].game_id != m.game_id {
-                return Err(validation_err(
-                    format!(
-                        "Mod {:?} ({}) cannot depend on cross-game mod {:?} ({})",
-                        m.id, m.game_id, dep_id, catalog.mods[dep_idx].game_id
-                    ),
-                    Some(json!({ "modId": m.id, "dependencyId": dep_id })),
-                ));
-            }
+        }
+    }
+
+    for (idx, m) in catalog.mods.iter().enumerate() {
+        let req_set: HashSet<usize> = m.requires.iter().map(|id| mod_index[id]).collect();
+        let rec_set: HashSet<usize> = m.recommends.iter().map(|id| mod_index[id]).collect();
+        if !req_set.is_disjoint(&sym_conflicts[idx])
+            || !req_set.is_disjoint(&rec_set)
+            || !sym_conflicts[idx].is_disjoint(&rec_set)
+        {
+            return Err(validation_err(
+                format!(
+                    "Mod {:?} has overlapping entries between requires, conflicts, and recommends",
+                    m.id
+                ),
+                Some(json!({ "modId": m.id })),
+            ));
         }
     }
 
@@ -461,6 +621,37 @@ pub fn validate_catalog(catalog: &mut Catalog) -> Result<()> {
     for idx in 0..catalog.mods.len() {
         if color[idx] == 0 {
             dfs(idx, &catalog.mods, &mod_index, &mut color)?;
+        }
+    }
+
+    // Transitive requires conflict check.
+    fn collect_closure(
+        idx: usize,
+        mods: &[Mod],
+        mod_index: &HashMap<String, usize>,
+        out: &mut HashSet<usize>,
+    ) {
+        if !out.insert(idx) {
+            return;
+        }
+        for dep_id in &mods[idx].requires {
+            collect_closure(mod_index[dep_id], mods, mod_index, out);
+        }
+    }
+
+    for idx in 0..catalog.mods.len() {
+        let mut group = HashSet::new();
+        collect_closure(idx, &catalog.mods, &mod_index, &mut group);
+        for &u in &group {
+            if let Some(&v) = sym_conflicts[u].iter().find(|v| group.contains(v)) {
+                return Err(validation_err(
+                    format!(
+                        "Mod {:?} has conflict inside transitive requires closure ({:?} vs {:?})",
+                        catalog.mods[idx].id, catalog.mods[u].id, catalog.mods[v].id
+                    ),
+                    Some(json!({ "modId": catalog.mods[idx].id })),
+                ));
+            }
         }
     }
 
@@ -888,22 +1079,27 @@ mod tests {
             version: "1.0.0".into(),
             role: None,
             tags: vec!["qol".into()],
+            min_app_version: None,
             requires: requires.into_iter().map(String::from).collect(),
+            conflicts: vec![],
+            recommends: vec![],
             download: ModDownload {
-                url: "https://example.com/mod.zip".into(),
+                urls: vec!["https://example.com/mod.zip".into()],
                 filename: "mod.zip".into(),
-                size: Some(123),
-                sha256: Some("a".repeat(64)),
+                size_bytes: 123,
+                sha256: "a".repeat(64),
             },
             install: ModInstall {
                 install_type: "archive".into(),
                 target_dir: "BepInEx/plugins".into(),
                 target_name: None,
-                strip_prefix: None,
+                archive_root: None,
+                strip_components: 0,
                 exclude: vec![],
                 preserve_paths: vec![],
             },
             unsupported_strategy: false,
+            requires_app_update: false,
         }
     }
 
@@ -913,6 +1109,7 @@ mod tests {
             catalog_id: "main".into(),
             catalog_name: "Main Catalog".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
             games: vec![sample_game("ror2")],
             mods: vec![sample_mod("bepinex", "ror2", vec![])],
         }
@@ -940,20 +1137,20 @@ mod tests {
     #[test]
     fn validate_catalog_checks_schema_versions() {
         let mut newer = sample_catalog();
-        newer.schema_version = 2;
-        let err = validate_catalog(&mut newer).expect_err("schema > 1 must fail");
+        newer.schema_version = 3;
+        let err = validate_catalog(&mut newer).expect_err("schema > 2 must fail");
         assert!(matches!(
             err,
             AppError::SchemaUnsupported {
-                found: 2,
-                supported: 1,
+                found: 3,
+                supported: 2,
                 ..
             }
         ));
 
-        let mut zero = sample_catalog();
-        zero.schema_version = 0;
-        let err = validate_catalog(&mut zero).expect_err("schema 0 must fail");
+        let mut old = sample_catalog();
+        old.schema_version = 1;
+        let err = validate_catalog(&mut old).expect_err("schema 1 must fail");
         assert!(matches!(err, AppError::Validation { .. }));
     }
 
@@ -1021,29 +1218,60 @@ mod tests {
 
     #[test]
     fn validate_catalog_rejects_non_https_url_and_bad_sha256() {
+        let mut empty_urls = sample_catalog();
+        empty_urls.mods[0].download.urls.clear();
+        assert!(matches!(
+            validate_catalog(&mut empty_urls),
+            Err(AppError::Validation { .. })
+        ));
+
+        let mut dup_urls = sample_catalog();
+        dup_urls.mods[0].download.urls = vec![
+            "https://example.com/mod.zip".into(),
+            "https://example.com/mod.zip".into(),
+        ];
+        assert!(matches!(
+            validate_catalog(&mut dup_urls),
+            Err(AppError::Validation { .. })
+        ));
+
         let mut http_cat = sample_catalog();
-        http_cat.mods[0].download.url = "http://example.com/mod.zip".into();
+        http_cat.mods[0].download.urls = vec!["http://example.com/mod.zip".into()];
         assert!(matches!(
             validate_catalog(&mut http_cat),
             Err(AppError::Validation { .. })
         ));
 
         let mut no_host = sample_catalog();
-        no_host.mods[0].download.url = "https:///mod.zip".into();
+        no_host.mods[0].download.urls = vec!["https:///mod.zip".into()];
         assert!(matches!(
             validate_catalog(&mut no_host),
             Err(AppError::Validation { .. })
         ));
 
+        let mut zero_size = sample_catalog();
+        zero_size.mods[0].download.size_bytes = 0;
+        assert!(matches!(
+            validate_catalog(&mut zero_size),
+            Err(AppError::Validation { .. })
+        ));
+
         let mut bad_sha_len = sample_catalog();
-        bad_sha_len.mods[0].download.sha256 = Some("abcd".into());
+        bad_sha_len.mods[0].download.sha256 = "abcd".into();
         assert!(matches!(
             validate_catalog(&mut bad_sha_len),
             Err(AppError::Validation { .. })
         ));
 
+        let mut bad_sha_upper = sample_catalog();
+        bad_sha_upper.mods[0].download.sha256 = "A".repeat(64);
+        assert!(matches!(
+            validate_catalog(&mut bad_sha_upper),
+            Err(AppError::Validation { .. })
+        ));
+
         let mut bad_sha_hex = sample_catalog();
-        bad_sha_hex.mods[0].download.sha256 = Some("z".repeat(64));
+        bad_sha_hex.mods[0].download.sha256 = "z".repeat(64);
         assert!(matches!(
             validate_catalog(&mut bad_sha_hex),
             Err(AppError::Validation { .. })
@@ -1055,6 +1283,69 @@ mod tests {
             validate_catalog(&mut empty_type),
             Err(AppError::Validation { .. })
         ));
+
+        let mut file_with_root = sample_catalog();
+        file_with_root.mods[0].install.install_type = "file".into();
+        file_with_root.mods[0].install.archive_root = Some("Pkg".into());
+        assert!(matches!(
+            validate_catalog(&mut file_with_root),
+            Err(AppError::Validation { .. })
+        ));
+
+        let mut archive_with_target = sample_catalog();
+        archive_with_target.mods[0].install.target_name = Some("x.dll".into());
+        assert!(matches!(
+            validate_catalog(&mut archive_with_target),
+            Err(AppError::Validation { .. })
+        ));
+    }
+
+    #[test]
+    fn validate_catalog_checks_min_app_version_conflicts_and_recommends() {
+        let mut cat_floor = sample_catalog();
+        cat_floor.min_app_version = Some("99.0.0".into());
+        assert!(matches!(
+            validate_catalog(&mut cat_floor),
+            Err(AppError::SchemaUnsupported { .. })
+        ));
+
+        let mut mod_floor = sample_catalog();
+        mod_floor.mods[0].min_app_version = Some("99.0.0".into());
+        validate_catalog(&mut mod_floor).expect("mod floor sets flag only");
+        assert!(mod_floor.mods[0].requires_app_update);
+
+        let mut overlap = sample_catalog();
+        overlap.mods.push(sample_mod("other", "ror2", vec![]));
+        overlap.mods[0].requires = vec!["other".into()];
+        overlap.mods[0].conflicts = vec!["other".into()];
+        assert!(matches!(
+            validate_catalog(&mut overlap),
+            Err(AppError::Validation { .. })
+        ));
+
+        let mut trans_conflict = sample_catalog();
+        let mut base = sample_mod("base", "ror2", vec![]);
+        base.conflicts = vec!["leaf".into()];
+        let mid = sample_mod("mid", "ror2", vec!["base"]);
+        let leaf = sample_mod("leaf", "ror2", vec!["mid"]);
+        trans_conflict.mods = vec![base, mid, leaf];
+        assert!(matches!(
+            validate_catalog(&mut trans_conflict),
+            Err(AppError::Validation { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn load_cache_auto_evicts_v1_catalog() {
+        let dir = TempDir::new().expect("temp dir");
+        let cache_path = dir.path().join("catalog-cache.json");
+        std::fs::write(
+            &cache_path,
+            r#"{"url":"https://example.com/catalog.json","etag":"\"v1\"","catalog":{"schemaVersion":1,"games":[],"mods":[]}}"#,
+        )
+        .expect("write v1 cache");
+        let client = CatalogClient::new(cache_path, USER_AGENT).expect("client");
+        assert!(client.load_cache().await.expect("load cache").is_none());
     }
 
     #[test]
@@ -1155,7 +1446,7 @@ mod tests {
     async fn fetch_200_saves_cache_304_revalidates_and_force_sends_no_cache() {
         let dir = TempDir::new().expect("temp dir");
         let cache_path = dir.path().join("catalog-cache.json");
-        let client = CatalogClient::with_http_allowed_for_tests(cache_path.clone(), "Test/1.0")
+        let client = CatalogClient::with_http_allowed_for_tests(cache_path.clone(), USER_AGENT)
             .expect("test client");
         let body = serde_json::to_vec(&sample_catalog()).expect("serialize catalog");
 
@@ -1169,6 +1460,10 @@ mod tests {
             let (mut s1, _) = listener.accept().await.expect("accept 1");
             let req1 = read_http_request(&mut s1).await;
             assert!(!req1.to_ascii_lowercase().contains("if-none-match:"));
+            assert!(
+                req1.to_ascii_lowercase()
+                    .contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase()))
+            );
             let resp1 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body_clone.len()
@@ -1233,7 +1528,7 @@ mod tests {
     async fn fetch_rejects_oversized_and_invalid_without_clobbering_cache() {
         let dir = TempDir::new().expect("temp dir");
         let cache_path = dir.path().join("catalog-cache.json");
-        let client = CatalogClient::with_http_allowed_for_tests(cache_path.clone(), "Test/1.0")
+        let client = CatalogClient::with_http_allowed_for_tests(cache_path.clone(), USER_AGENT)
             .expect("test client");
         let valid_body = serde_json::to_vec(&sample_catalog()).expect("json");
         let token = CancellationToken::new();
@@ -1399,5 +1694,45 @@ mod tests {
             .await
             .expect_err("cancelled must fail");
         assert!(matches!(err, AppError::Cancelled));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_r2_catalog_smoke() {
+        let dir = TempDir::new().expect("temp dir");
+        let client = CatalogClient::new(dir.path().join("catalog-cache.json"), USER_AGENT)
+            .expect("prod client");
+        let token = CancellationToken::new();
+        let r1 = client
+            .fetch(crate::config::DEFAULT_CATALOG_URL, false, &token)
+            .await
+            .expect("first live fetch");
+        assert_eq!(r1.source, CatalogSource::Remote);
+        let etag = r1.etag.clone().expect("live ETag present");
+        let cat = r1.catalog.expect("catalog present");
+        assert_eq!(cat.schema_version, 2);
+        assert!(
+            cat.games.len() >= 2,
+            "expected >= 2 games, got {}",
+            cat.games.len()
+        );
+        assert!(
+            cat.mods.len() >= 21,
+            "expected >= 21 mods, got {}",
+            cat.mods.len()
+        );
+
+        let r2 = client
+            .fetch(crate::config::DEFAULT_CATALOG_URL, false, &token)
+            .await
+            .expect("second live fetch (304)");
+        assert_eq!(r2.source, CatalogSource::Remote);
+        assert_eq!(r2.etag.as_deref(), Some(etag.as_str()));
+        eprintln!(
+            "live smoke ok: v{} games={} mods={} etag={etag}",
+            cat.schema_version,
+            cat.games.len(),
+            cat.mods.len()
+        );
     }
 }

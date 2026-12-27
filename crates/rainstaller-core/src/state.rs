@@ -78,6 +78,8 @@ pub struct InstalledMod {
     pub status: ModStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub installed_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -273,6 +275,7 @@ mod tests {
             enabled: true,
             status: ModStatus::MissingPayload,
             requires: vec!["base".into()],
+            conflicts: vec![],
             installed_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-02T00:00:00Z".into(),
             files: vec![DeployedFile {
@@ -544,5 +547,23 @@ mod tests {
         let ts = now_rfc3339();
         time::OffsetDateTime::parse(&ts, &time::format_description::well_known::Rfc3339)
             .expect("valid rfc3339");
+    }
+
+    #[test]
+    fn installed_mod_deserializes_v0_1_1_without_conflicts() {
+        let raw = r#"{
+            "id": "legacy-mod",
+            "gameId": "gtfo",
+            "name": "Legacy",
+            "version": "1.0.0",
+            "role": "plugin",
+            "enabled": true,
+            "status": "ok",
+            "requires": ["gtfo-bepinexpack"],
+            "files": []
+        }"#;
+        let parsed: InstalledMod = serde_json::from_str(raw).expect("v0.1.1 InstalledMod parses");
+        assert!(parsed.conflicts.is_empty());
+        assert_eq!(parsed.requires, vec!["gtfo-bepinexpack"]);
     }
 }
