@@ -1,8 +1,9 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
-    App, Bounds, BoxShadow, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    App, Bounds, BoxShadow, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
     base::{ElementExt as _, Tab, Tabs, motion::transition},
     canvas, div, hsla, point,
     prelude::FluentBuilder as _,
@@ -18,7 +19,8 @@ struct SegmentState {
     track: Option<Bounds<Pixels>>,
     items: Vec<Option<Bounds<Pixels>>>,
     last_selected: usize,
-    last_target: Option<(f32, f32)>,
+    last_labels: Vec<SharedString>,
+    last_track_width: Option<f32>,
     epoch: u64,
 }
 
@@ -51,19 +53,23 @@ impl SegmentState {
         changed
     }
 
-    fn resolve_target(&mut self, selected: usize, geometry: Option<(f32, f32)>) -> u64 {
-        if let Some((x, w)) = geometry {
-            if let Some((prev_x, prev_w)) = self.last_target {
-                let shifted = (prev_x - x).abs() > GEOM_EPS || (prev_w - w).abs() > GEOM_EPS;
-                if self.last_selected == selected && shifted {
-                    // Counts or container width changed while selection stayed put: snap instead of sliding.
-                    self.epoch = self.epoch.wrapping_add(1);
-                }
+    fn resolve_target(&mut self, selected: usize, labels: &[SharedString]) -> u64 {
+        let track_width = self.track.map(|b| f32::from(b.size.width));
+        if self.last_selected == selected {
+            let labels_changed = !self.last_labels.is_empty() && self.last_labels != labels;
+            let track_resized = self
+                .last_track_width
+                .zip(track_width)
+                .is_some_and(|(old, now)| (old - now).abs() > GEOM_EPS);
+            if labels_changed || track_resized {
+                // Labels or track width changed while selection stayed put: snap instead of sliding.
+                self.epoch = self.epoch.wrapping_add(1);
             }
-            self.last_selected = selected;
-            self.last_target = Some((x, w));
-        } else {
-            self.last_selected = selected;
+        }
+        self.last_selected = selected;
+        self.last_labels = labels.to_vec();
+        if track_width.is_some() {
+            self.last_track_width = track_width;
         }
         self.epoch
     }
@@ -95,6 +101,7 @@ where
     let count = labels.len();
     let on_select = Rc::new(on_select);
     let p = theme::shell_palette(cx);
+    let slow = theme::transition_slow();
 
     let state = window
         .use_keyed_state(SharedString::from(format!("seg-state-{id}")), cx, |_, _| {
@@ -107,15 +114,14 @@ where
         let mut s = state.borrow_mut();
         s.items.truncate(count);
         let geom = s.geometry_for(selected_index);
-        let epoch = s.resolve_target(selected_index, geom);
+        let epoch = s.resolve_target(selected_index, &labels);
         (geom, epoch)
     };
 
     let pill = geometry.map(|(target_x, target_w)| {
         let key = SharedString::from(format!("{id}-pill-{epoch}"));
-        let policy = theme::transition_slow();
-        let pill_x = transition((key.clone(), "x"), target_x, policy.clone(), window, cx);
-        let pill_w = transition((key, "w"), target_w, policy, window, cx);
+        let pill_x = transition((key.clone(), "x"), target_x, slow.clone(), window, cx);
+        let pill_w = transition((key, "w"), target_w, slow.clone(), window, cx);
         div()
             .absolute()
             .top(px(1.0))
@@ -160,7 +166,7 @@ where
             canvas(
                 move |bounds, window, _| {
                     if track_state.borrow_mut().record_track(bounds) {
-                        window.refresh();
+                        window.request_animation_frame();
                     }
                 },
                 |_, _, _, _| {},
@@ -171,6 +177,13 @@ where
         .when_some(pill, |track, pill| track.child(pill))
         .children(labels.into_iter().enumerate().map(|(ix, label)| {
             let chosen = ix == selected_index;
+            let fg_t = transition(
+                (SharedString::from(format!("{id}-fg-{ix}")), "t"),
+                if chosen { 1.0_f32 } else { 0.0_f32 },
+                slow.clone(),
+                window,
+                cx,
+            );
             let on_select = on_select.clone();
             let item_state = state.clone();
             let hover = p.hover;
@@ -190,13 +203,10 @@ where
                 .justify_center()
                 .rounded(theme::RADIUS_SEGMENT_ITEM)
                 .text_size(px(13.0))
-                .font_weight(if chosen {
-                    theme::LABEL_WEIGHT
-                } else {
-                    gpui_kit::FontWeight::NORMAL
-                })
+                // Uniform weight matches Argus so selection never shifts option widths.
+                .font_weight(FontWeight::NORMAL)
                 .whitespace_nowrap()
-                .text_color(if chosen { p.ink } else { p.muted })
+                .text_color(theme::mix(p.muted, p.ink, fg_t))
                 .cursor_pointer()
                 // Frame-0 fallback before first layout measures pill bounds.
                 .when(chosen && geometry.is_none(), |b| b.bg(p.control_checked))
@@ -220,7 +230,7 @@ where
                 .role(gpui_kit::Role::Tab)
                 .on_prepaint(move |bounds, window, _| {
                     if item_state.borrow_mut().record_item(ix, bounds) {
-                        window.refresh();
+                        window.request_animation_frame();
                     }
                 })
                 .on_click(move |_, window, cx| on_select(ix, window, cx))
@@ -245,25 +255,35 @@ mod tests {
     }
 
     #[test]
-    fn segment_state_slides_on_selection_change_and_snaps_on_resize() {
+    fn segment_state_slides_on_selection_change_and_snaps_on_label_change() {
         let mut s = SegmentState::default();
+        let initial: Vec<SharedString> = vec!["All (21)".into(), "Installed (0)".into()];
         assert!(s.record_track(rect(10.0, 10.0, 200.0, 26.0)));
         assert!(!s.record_track(rect(10.2, 10.1, 200.1, 26.0)));
         assert!(s.record_item(0, rect(10.0, 10.0, 60.0, 26.0)));
         assert!(s.record_item(1, rect(72.0, 10.0, 80.0, 26.0)));
 
-        let g0 = s.geometry_for(0);
-        assert_eq!(g0, Some((0.0, 60.0)));
-        let e0 = s.resolve_target(0, g0);
+        let e0 = s.resolve_target(0, &initial);
+        assert_eq!(s.geometry_for(0), Some((0.0, 60.0)));
 
-        // Selection change keeps epoch so pill slides.
-        let g1 = s.geometry_for(1);
-        assert_eq!(g1, Some((62.0, 80.0)));
-        assert_eq!(s.resolve_target(1, g1), e0);
+        // Switching selection keeps epoch stable even if measured item bounds jitter slightly.
+        assert_eq!(s.resolve_target(1, &initial), e0);
+        assert!(s.record_item(1, rect(72.0, 10.0, 82.0, 26.0)));
+        assert_eq!(s.resolve_target(1, &initial), e0);
 
-        // Same selection with shifted width bumps epoch so pill snaps.
-        assert!(s.record_item(1, rect(72.0, 10.0, 96.0, 26.0)));
-        let g1_resized = s.geometry_for(1);
-        assert_ne!(s.resolve_target(1, g1_resized), e0);
+        // Changing labels while selection stays put bumps epoch so the pill snaps.
+        let updated: Vec<SharedString> = vec!["All (4)".into(), "Installed (0)".into()];
+        assert_ne!(s.resolve_target(1, &updated), e0);
+    }
+
+    #[test]
+    fn segment_state_snaps_on_track_resize_without_selection_change() {
+        let mut s = SegmentState::default();
+        let labels: Vec<SharedString> = vec!["System".into(), "Light".into(), "Dark".into()];
+        assert!(s.record_track(rect(0.0, 0.0, 180.0, 26.0)));
+        let e0 = s.resolve_target(0, &labels);
+
+        assert!(s.record_track(rect(0.0, 0.0, 220.0, 26.0)));
+        assert_ne!(s.resolve_target(0, &labels), e0);
     }
 }

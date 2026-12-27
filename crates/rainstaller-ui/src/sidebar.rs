@@ -203,7 +203,7 @@ pub fn render_sidebar(
                 })
                 .on_prepaint(move |bounds, window, _| {
                     if item_geom.borrow_mut().record_item(item_key.clone(), bounds) {
-                        window.refresh();
+                        window.request_animation_frame();
                     }
                 })
                 .on_click(move |_, _, cx| {
@@ -358,7 +358,7 @@ pub fn render_sidebar(
                     canvas(
                         move |bounds, window, _| {
                             if container_geom.borrow_mut().record_container(bounds.top()) {
-                                window.refresh();
+                                window.request_animation_frame();
                             }
                         },
                         |_, _, _, _| {},
@@ -454,7 +454,7 @@ pub fn render_sidebar(
                                 .borrow_mut()
                                 .record_item("settings".into(), bounds)
                             {
-                                window.refresh();
+                                window.request_animation_frame();
                             }
                         })
                         .on_click(move |_, _, cx| {
