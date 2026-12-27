@@ -469,7 +469,7 @@ pub fn open_pending_dialog(
                             .gap_3()
                             .child(
                                 div().text_sm().text_color(muted_fg).child(
-                                    "Managed files for this mod will be removed and any original backups will be restored.",
+                                    "Files installed by this mod will be removed and any backed-up originals will be restored.",
                                 ),
                             )
                             .when(!modified_configs.is_empty(), |this| {
@@ -640,9 +640,9 @@ pub fn open_pending_dialog(
                     ))
                     .footer(
                         DialogFooter::new().child(
-                            Button::new("dlg-unmanaged-ok")
+                                Button::new("dlg-unmanaged-ok")
                                 .primary()
-                                                                .label("Got it")
+                                .label("OK")
                                 .on_click(move |_, _, cx| {
                                     got_it_entity.update(cx, |this, cx| {
                                         this.dismiss_pending_dialog(cx);

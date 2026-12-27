@@ -97,7 +97,17 @@ pub fn render_sidebar(
         .map(|game| {
             let game_id = game.id;
             let game_name = game.name;
-            let tip_name = game_name.clone();
+            let has_updates = game.updates > 0;
+            let tip_name = if has_updates {
+                let noun = if game.updates == 1 {
+                    "update"
+                } else {
+                    "updates"
+                };
+                format!("{game_name} · {} {noun}", game.updates)
+            } else {
+                game_name.clone()
+            };
             let is_active = game.is_active;
             let nav_view = view.clone();
             let active_t = transition(
@@ -167,6 +177,17 @@ pub fn render_sidebar(
                                 .size(px(18.0))
                                 .text_color(if is_active { fg } else { muted_fg }),
                         )
+                        .when(collapsed && has_updates, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .top_2()
+                                    .right_2()
+                                    .size_1p5()
+                                    .rounded_full()
+                                    .bg(warning),
+                            )
+                        })
                         .when(!collapsed, |this| {
                             this.child(
                                 div()
@@ -238,6 +259,14 @@ pub fn render_sidebar(
     let settings_t = transition(
         ("nav-active-settings", "pill"),
         if settings_active { 1.0_f32 } else { 0.0_f32 },
+        fast.clone(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let active_ops_t = transition(
+        ("sidebar-active-ops", "fade"),
+        if active_count > 0 { 1.0_f32 } else { 0.0_f32 },
         fast,
         window,
         cx,
@@ -335,6 +364,7 @@ pub fn render_sidebar(
                             .bg(palette.accent_soft_bg)
                             .border_1()
                             .border_color(palette.active_nav_border)
+                            .opacity(active_ops_t)
                             .child(
                                 h_flex()
                                     .gap_2()

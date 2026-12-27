@@ -206,18 +206,89 @@ pub(crate) fn render_contextual_action(
 
 pub fn render_mod_list(
     view: Entity<RainstallerWindow>,
-    app: &AppModel,
-    ops: &OpsModel,
+    app_entity: &Entity<AppModel>,
+    ops_entity: &Entity<OpsModel>,
     hovered_mod_id: Option<&str>,
     list_scroll: &UniformListScrollHandle,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
+    let (
+        catalog_loading,
+        has_catalog,
+        catalog_error,
+        offline_error,
+        filter,
+        search_query,
+        all_count,
+        rows,
+    ) = {
+        let app = app_entity.read(cx);
+        let ops = ops_entity.read(cx);
+        let active_game_id = app.active_game().map(|g| g.id.as_str());
+        let all_count = active_game_id
+            .map(|gid| app.counts_for_game(gid).all)
+            .unwrap_or(0);
+        let filtered = active_game_id
+            .map(|gid| app.filtered_mods(gid))
+            .unwrap_or_default();
+        let selected_id = if app.inspector_open {
+            app.selected_mod_id.as_deref()
+        } else {
+            None
+        };
+        let total = filtered.len();
+        let rows: Arc<Vec<RowSnapshot>> = Arc::new(
+            filtered
+                .into_iter()
+                .enumerate()
+                .map(|(ix, item)| {
+                    let op = ops.op_for_game(&item.game_id, &item.id).cloned();
+                    let selected = selected_id == Some(item.id.as_str());
+                    let hovered = hovered_mod_id == Some(item.id.as_str());
+                    RowSnapshot {
+                        item,
+                        op,
+                        selected,
+                        hovered,
+                        is_last: ix + 1 == total,
+                    }
+                })
+                .collect(),
+        );
+        (
+            app.catalog_loading,
+            app.catalog.is_some(),
+            app.catalog_error.clone(),
+            app.offline_error.clone(),
+            app.filter,
+            app.search_query.clone(),
+            all_count,
+            rows,
+        )
+    };
+
+    let is_empty_or_offline =
+        (!has_catalog && !catalog_loading) || (has_catalog && (all_count == 0 || rows.is_empty()));
+    let empty_t = transition(
+        ("mod-list-empty", "fade"),
+        if is_empty_or_offline {
+            1.0_f32
+        } else {
+            0.0_f32
+        },
+        theme::fast_transition(cx),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
     let palette = theme::shell_palette(cx);
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
     let radius = cx.theme().radius;
 
-    let inner = if app.catalog_loading && app.catalog.is_none() {
+    let inner = if catalog_loading && !has_catalog {
         v_flex()
             .flex_1()
             .min_w_0()
@@ -293,12 +364,10 @@ pub fn render_mod_list(
                     )
             }))
             .into_any_element()
-    } else if app.catalog.is_none() && !app.catalog_loading {
-        let error_msg = app
-            .catalog_error
-            .clone()
-            .or_else(|| app.offline_error.clone());
-        let retry_view = view;
+    } else if !has_catalog && !catalog_loading {
+        let error_msg = catalog_error.or(offline_error);
+        let retry_view = view.clone();
+        let settings_view = view;
         v_flex()
             .flex_1()
             .min_w_0()
@@ -308,6 +377,7 @@ pub fn render_mod_list(
             .gap_3()
             .items_center()
             .justify_center()
+            .opacity(empty_t)
             .child(
                 h_flex()
                     .w(px(48.0))
@@ -342,175 +412,167 @@ pub fn render_mod_list(
                 )
             })
             .child(
-                Button::new("retry-catalog")
-                    .primary()
-                    .icon(IconName::RefreshCw)
-                    .label("Retry")
-                    .on_click(move |_, _, cx| {
-                        retry_view.update(cx, |this, cx| {
-                            this.refresh_catalog(true, cx);
-                        });
-                    }),
-            )
-            .into_any_element()
-    } else {
-        let active_game_id = app.active_game().map(|g| g.id.as_str());
-        let all_count = active_game_id
-            .map(|gid| app.counts_for_game(gid).all)
-            .unwrap_or(0);
-        let filtered = active_game_id
-            .map(|gid| app.filtered_mods(gid))
-            .unwrap_or_default();
-
-        if all_count == 0 {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .w_full()
-                .p_8()
-                .gap_2p5()
-                .items_center()
-                .justify_center()
-                .child(
-                    h_flex()
-                        .w(px(48.0))
-                        .h(px(48.0))
-                        .rounded(theme::RADIUS_CARD)
-                        .bg(palette.surface_subtle)
-                        .border_1()
-                        .border_color(palette.divider)
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Icon::new(IconName::Package)
-                                .size(px(22.0))
-                                .text_color(muted_fg),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child("No mods listed for this game yet."),
-                )
-                .into_any_element()
-        } else if filtered.is_empty() {
-            let show_up_to_date =
-                app.filter == ModFilter::Updates && app.search_query.trim().is_empty();
-            let clear_view = view;
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .w_full()
-                .p_8()
-                .gap_3()
-                .items_center()
-                .justify_center()
-                .child(
-                    h_flex()
-                        .w(px(48.0))
-                        .h(px(48.0))
-                        .rounded(theme::RADIUS_CARD)
-                        .bg(palette.surface_subtle)
-                        .border_1()
-                        .border_color(palette.divider)
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Icon::new(if show_up_to_date {
-                                IconName::CircleCheck
-                            } else {
-                                IconName::Search
-                            })
-                            .size(px(22.0))
-                            .text_color(if show_up_to_date {
-                                palette.badge_success_fg
-                            } else {
-                                muted_fg
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(if show_up_to_date {
-                            "All mods are up to date"
-                        } else {
-                            "No mods match your filter"
-                        }),
-                )
-                .when(!show_up_to_date, |this| {
-                    this.child(
-                        Button::new("clear-filters")
-                            .outline()
-                            .label("Clear filters")
-                            .on_click(move |_, window, cx| {
-                                clear_view.update(cx, |this, cx| {
-                                    this.clear_filters(window, cx);
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("retry-catalog")
+                            .primary()
+                            .icon(IconName::RefreshCw)
+                            .label("Retry")
+                            .loading(catalog_loading)
+                            .on_click(move |_, _, cx| {
+                                retry_view.update(cx, |this, cx| {
+                                    this.refresh_catalog(true, cx);
                                 });
                             }),
                     )
-                })
-                .into_any_element()
-        } else {
-            let selected_id = if app.inspector_open {
-                app.selected_mod_id.as_deref()
-            } else {
-                None
-            };
-            let total = filtered.len();
-
-            let rows: Arc<Vec<RowSnapshot>> = Arc::new(
-                filtered
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, item)| {
-                        let op = ops.op_for_game(&item.game_id, &item.id).cloned();
-                        let selected = selected_id == Some(item.id.as_str());
-                        let hovered = hovered_mod_id == Some(item.id.as_str());
-                        RowSnapshot {
-                            item,
-                            op,
-                            selected,
-                            hovered,
-                            is_last: ix + 1 == total,
-                        }
-                    })
-                    .collect(),
-            );
-
-            let count = rows.len();
-            let list_rows = Arc::clone(&rows);
-            let list_view = view;
-
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .size_full()
-                .child(
-                    uniform_list("mod-list", count, move |range, window, cx| {
-                        range
-                            .filter_map(|ix| {
-                                let snap = list_rows.get(ix)?;
-                                Some(
-                                    render_mod_row(list_view.clone(), snap, window, cx)
-                                        .into_any_element(),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .track_scroll(list_scroll)
-                    .size_full(),
+                    .child(
+                        Button::new("offline-catalog-settings")
+                            .outline()
+                            .icon(IconName::Settings)
+                            .label("Catalog settings")
+                            .on_click(move |_, _, cx| {
+                                settings_view.update(cx, |this, cx| {
+                                    this.open_settings(cx);
+                                });
+                            }),
+                    ),
+            )
+            .into_any_element()
+    } else if all_count == 0 {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .p_8()
+            .gap_2p5()
+            .items_center()
+            .justify_center()
+            .opacity(empty_t)
+            .child(
+                h_flex()
+                    .w(px(48.0))
+                    .h(px(48.0))
+                    .rounded(theme::RADIUS_CARD)
+                    .bg(palette.surface_subtle)
+                    .border_1()
+                    .border_color(palette.divider)
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Package)
+                            .size(px(22.0))
+                            .text_color(muted_fg),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child("No mods listed for this game yet."),
+            )
+            .into_any_element()
+    } else if rows.is_empty() {
+        let query_empty = search_query.trim().is_empty();
+        let show_up_to_date = filter == ModFilter::Updates && query_empty;
+        let show_none_installed = filter == ModFilter::Installed && query_empty;
+        let clear_view = view;
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .p_8()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .opacity(empty_t)
+            .child(
+                h_flex()
+                    .w(px(48.0))
+                    .h(px(48.0))
+                    .rounded(theme::RADIUS_CARD)
+                    .bg(palette.surface_subtle)
+                    .border_1()
+                    .border_color(palette.divider)
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(if show_up_to_date {
+                            IconName::CircleCheck
+                        } else if show_none_installed {
+                            IconName::Package
+                        } else {
+                            IconName::Search
+                        })
+                        .size(px(22.0))
+                        .text_color(if show_up_to_date {
+                            palette.badge_success_fg
+                        } else {
+                            muted_fg
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(if show_up_to_date {
+                        "All mods are up to date"
+                    } else if show_none_installed {
+                        "No mods installed yet"
+                    } else {
+                        "No mods match your filter"
+                    }),
+            )
+            .when(!show_up_to_date, |this| {
+                this.child(
+                    Button::new("clear-filters")
+                        .outline()
+                        .label(if show_none_installed {
+                            "Browse all mods"
+                        } else {
+                            "Clear filters"
+                        })
+                        .on_click(move |_, window, cx| {
+                            clear_view.update(cx, |this, cx| {
+                                this.clear_filters(window, cx);
+                            });
+                        }),
                 )
-                .vertical_scrollbar(list_scroll)
-                .into_any_element()
-        }
+            })
+            .into_any_element()
+    } else {
+        let count = rows.len();
+        let list_rows = Arc::clone(&rows);
+        let list_view = view;
+
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .size_full()
+            .child(
+                uniform_list("mod-list", count, move |range, window, cx| {
+                    range
+                        .filter_map(|ix| {
+                            let snap = list_rows.get(ix)?;
+                            Some(
+                                render_mod_row(list_view.clone(), snap, window, cx)
+                                    .into_any_element(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .track_scroll(list_scroll)
+                .size_full(),
+            )
+            .vertical_scrollbar(list_scroll)
+            .into_any_element()
     };
 
     // Single elevated rounded card wrapping the mod list & empty/loading states.
@@ -608,7 +670,7 @@ fn render_mod_row(
         (op_readout(op), true, primary)
     } else if item.unlisted {
         (
-            "Removed from catalog · managed locally".to_string(),
+            "Removed from catalog · installed locally".to_string(),
             false,
             muted_fg,
         )
@@ -773,7 +835,7 @@ fn render_mod_row(
                                 is_installed && item.status == ModStatus::MissingPayload,
                                 |this| {
                                     this.child(pill(
-                                        "Missing payload",
+                                        "Missing files",
                                         palette.badge_danger_bg,
                                         palette.badge_danger_fg,
                                         cx,

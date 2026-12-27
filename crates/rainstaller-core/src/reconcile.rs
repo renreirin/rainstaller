@@ -1,4 +1,4 @@
-//! Fast reconciliation, deep SHA-256 verification, and zero-vault repair.
+//! Fast reconciliation, deep SHA-256 verification, and direct-install repair.
 
 use std::{
     collections::{HashMap, HashSet},

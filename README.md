@@ -17,7 +17,7 @@ Windows desktop mod installer for curated remote JSON catalogs.
 
 Rainstaller installs, toggles, updates, and removes PC game mods from a remote HTTPS JSON catalog. It is built in Rust 2024 with GPUI (`gpui-kit`) and ships as a single native Windows executable with no WebView2 or Electron runtime.
 
-Mods install straight into the game folder. Toggling a mod off moves its files into `<game>/.rainstaller/disabled/` on the same volume, so switching between modded and vanilla is a local rename with no duplicate app-wide vault.
+Mods install directly into the game folder. Toggling a mod off moves its files into `<game>/.rainstaller/disabled/` on the same volume, so switching between modded and vanilla is a local rename.
 
 ## Install
 
@@ -35,7 +35,7 @@ Get-Content .\Rainstaller.exe.sha256
 
 ## Features
 
-- Fetches a schema v1 JSON catalog over HTTPS, caches it offline, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json` (editable in Settings).
+- Fetches a schema v1 JSON catalog over HTTPS, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json` (editable in Settings).
 - Installs single-file entries (`file`) and `.zip` archives (`archive`) with `stripPrefix` filtering, `exclude` globs, and automatic removal of root-level Thunderstore metadata (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license*`).
 - Resolves dependencies topologically on install and prompts before cascading enable, disable, or uninstall.
 - Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel, moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
@@ -52,7 +52,7 @@ Get-Content .\Rainstaller.exe.sha256
 %APPDATA%\Rainstaller\
 ├── config.toml           # theme, animations, catalog_url, game_folders
 ├── catalog-cache.json    # validated offline catalog copy + ETag metadata
-└── state.json            # installed mod manifests (schema v2), enabled flags, backup index
+└── state.json            # installed mod manifests, enabled flags, backup index
 
 <GameDir>\.rainstaller\
 ├── tmp\<op-id>\          # per-op staging (removed on exit/error/cancel)
@@ -101,10 +101,10 @@ Pushing a `v*` tag triggers [.github/workflows/release.yml](.github/workflows/re
 ```text
 Cargo.toml                    # Rust workspace and release profile
 crates/
-├── rainstaller-core/         # async core library (AppError, Tokio, zero-vault deploy, updater)
+├── rainstaller-core/         # async core library (AppError, Tokio, direct deploy, updater)
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
-├── DESIGN.md                 # architecture, zero-vault lifecycle, and Fluent UI tokens
+├── DESIGN.md                 # architecture, mod lifecycle, and Fluent UI tokens
 ├── PRODUCT.md                # v0.1.0 scope and user journeys
 └── catalog.example.json      # schema v1 catalog sample
 build/appicon.png             # icon rendered above

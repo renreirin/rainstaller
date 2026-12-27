@@ -67,13 +67,40 @@ pub fn render_inspector(
     };
     let op = op.as_ref();
     let verify_result = verify_result.as_ref();
+    let fast = theme::fast_transition(cx);
     let prog_op = transition(
         (
             SharedString::from(format!("insp-prog-op-{}", item.id)),
             "op",
         ),
         if op.is_some() { 1.0_f32 } else { 0.0_f32 },
-        theme::fast_transition(cx),
+        fast.clone(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let files_t = transition(
+        (
+            SharedString::from(format!("insp-files-{}", item.id)),
+            "fade",
+        ),
+        if files_open { 1.0_f32 } else { 0.0_f32 },
+        fast.clone(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let verify_t = transition(
+        (
+            SharedString::from(format!("insp-verify-{}", item.id)),
+            "fade",
+        ),
+        if verify_result.is_some() {
+            1.0_f32
+        } else {
+            0.0_f32
+        },
+        fast,
         window,
         cx,
     )
@@ -89,6 +116,8 @@ pub fn render_inspector(
     let hover_bg = palette.row_hover_bg;
 
     let is_busy = op.is_some();
+    let is_verifying = op.is_some_and(|op| op.stage.eq_ignore_ascii_case("verifying"));
+    let is_repairing = op.is_some_and(|op| op.stage.eq_ignore_ascii_case("repairing"));
     let has_progress = op.is_some_and(|op| op.progress.is_some());
     let is_downloading =
         has_progress || op.is_some_and(|op| op.stage.eq_ignore_ascii_case("downloading"));
@@ -134,17 +163,16 @@ pub fn render_inspector(
         true,
     );
 
-    let about_text = if let Some(desc) =
-        item.description.as_deref().filter(|s| !s.trim().is_empty())
-    {
-        desc.to_string()
-    } else if !item.summary.trim().is_empty() {
-        item.summary.clone()
-    } else if item.unlisted {
-        "Removed from catalog. Managed locally using its stored payload and manifest.".to_string()
-    } else {
-        "No description provided.".to_string()
-    };
+    let about_text =
+        if let Some(desc) = item.description.as_deref().filter(|s| !s.trim().is_empty()) {
+            desc.to_string()
+        } else if !item.summary.trim().is_empty() {
+            item.summary.clone()
+        } else if item.unlisted {
+            "No longer in the catalog. You can still toggle or uninstall it locally.".to_string()
+        } else {
+            "No description provided.".to_string()
+        };
 
     let files = item
         .installed
@@ -278,7 +306,7 @@ pub fn render_inspector(
                     is_installed && item.status == ModStatus::MissingPayload,
                     |this| {
                         this.child(mod_list::pill(
-                            "Missing payload",
+                            "Missing files",
                             palette.badge_danger_bg,
                             palette.badge_danger_fg,
                             cx,
@@ -597,85 +625,87 @@ pub fn render_inspector(
                     ),
             )
             .when(files_open, |this| {
-                if files.is_empty() {
-                    this.child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .border_t_1()
-                            .border_color(palette.divider)
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("No deployed file entries recorded."),
-                    )
+                let body = if files.is_empty() {
+                    div()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(palette.divider)
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("No deployed file entries recorded.")
+                        .into_any_element()
                 } else {
-                    this.children(files.iter().map(|file| {
-                        v_flex()
-                            .gap_1()
-                            .px_4()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(palette.divider)
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .items_start()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_family(mono_family.clone())
-                                            .text_xs()
-                                            .text_color(fg)
-                                            .child(file.rel_path.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_family(mono_family.clone())
-                                            .text_xs()
-                                            .text_color(muted_fg)
-                                            .child(state::format_bytes(file.size)),
-                                    ),
-                            )
-                            .when(
-                                file.backed_up || file.preserve || file.preserved_on_disable,
-                                |this| {
-                                    this.child(
-                                        h_flex()
-                                            .gap_1()
-                                            .flex_wrap()
-                                            .when(file.backed_up, |this| {
-                                                this.child(mod_list::pill(
-                                                    "Backup",
-                                                    palette.badge_neutral_bg,
-                                                    palette.badge_neutral_fg,
-                                                    cx,
-                                                ))
-                                            })
-                                            .when(file.preserve, |this| {
-                                                this.child(mod_list::pill(
-                                                    "Preserved",
-                                                    palette.badge_neutral_bg,
-                                                    palette.badge_neutral_fg,
-                                                    cx,
-                                                ))
-                                            })
-                                            .when(file.preserved_on_disable, |this| {
-                                                this.child(mod_list::pill(
-                                                    "Kept on disable",
-                                                    palette.badge_warning_bg,
-                                                    palette.badge_warning_fg,
-                                                    cx,
-                                                ))
-                                            }),
-                                    )
-                                },
-                            )
-                    }))
-                }
+                    v_flex()
+                        .children(files.iter().map(|file| {
+                            v_flex()
+                                .gap_1()
+                                .px_4()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(palette.divider)
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_start()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(mono_family.clone())
+                                                .text_xs()
+                                                .text_color(fg)
+                                                .child(file.rel_path.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_family(mono_family.clone())
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .child(state::format_bytes(file.size)),
+                                        ),
+                                )
+                                .when(
+                                    file.backed_up || file.preserve || file.preserved_on_disable,
+                                    |this| {
+                                        this.child(
+                                            h_flex()
+                                                .gap_1()
+                                                .flex_wrap()
+                                                .when(file.backed_up, |this| {
+                                                    this.child(mod_list::pill(
+                                                        "Backup",
+                                                        palette.badge_neutral_bg,
+                                                        palette.badge_neutral_fg,
+                                                        cx,
+                                                    ))
+                                                })
+                                                .when(file.preserve, |this| {
+                                                    this.child(mod_list::pill(
+                                                        "Preserved",
+                                                        palette.badge_neutral_bg,
+                                                        palette.badge_neutral_fg,
+                                                        cx,
+                                                    ))
+                                                })
+                                                .when(file.preserved_on_disable, |this| {
+                                                    this.child(mod_list::pill(
+                                                        "Kept on disable",
+                                                        palette.badge_warning_bg,
+                                                        palette.badge_warning_fg,
+                                                        cx,
+                                                    ))
+                                                }),
+                                        )
+                                    },
+                                )
+                        }))
+                        .into_any_element()
+                };
+                this.child(div().opacity(files_t).child(body))
             })
     });
 
@@ -739,6 +769,7 @@ pub fn render_inspector(
                         .bg(box_bg)
                         .border_1()
                         .border_color(box_border)
+                        .opacity(verify_t)
                         .child(
                             h_flex()
                                 .gap_1p5()
@@ -762,7 +793,9 @@ pub fn render_inspector(
                                     .font_family(mono_family.clone())
                                     .text_xs()
                                     .text_color(danger)
-                                    .child("Disabled payload missing from .rainstaller/disabled/"),
+                                    .child(
+                                        "Disabled mod files missing from .rainstaller/disabled/",
+                                    ),
                             )
                         })
                         .when(!res.missing.is_empty(), |this| {
@@ -801,6 +834,7 @@ pub fn render_inspector(
                             .justify_start()
                             .icon(IconName::ShieldCheck)
                             .label("Verify integrity")
+                            .loading(is_verifying)
                             .disabled(is_busy)
                             .on_click(move |_, _, cx| {
                                 let gid = verify_gid.clone();
@@ -817,6 +851,7 @@ pub fn render_inspector(
                             .justify_start()
                             .icon(IconName::Wrench)
                             .label("Repair")
+                            .loading(is_repairing)
                             .disabled(is_busy)
                             .on_click(move |_, _, cx| {
                                 let gid = repair_gid.clone();

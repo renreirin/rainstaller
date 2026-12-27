@@ -1,6 +1,12 @@
-.superpowers/
-*.exe
-.DS_Store
+# Rust
 /target/
+
+# Build artifacts
+*.exe
+
+# Agent & editor files
+.superpowers/
 .agents
 skills-lock.json
+.DS_Store
+Thumbs.db

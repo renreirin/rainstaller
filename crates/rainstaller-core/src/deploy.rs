@@ -1,4 +1,4 @@
-//! Zero-vault Managed Toggle deployment engine with transactional rollback.
+//! Direct-install deployment engine with transactional rollback.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -284,7 +284,7 @@ struct UndeployOutcome {
     deleted_backup_paths: Vec<PathBuf>,
 }
 
-/// Zero-vault Managed Toggle deployment engine.
+/// Direct-install deployment engine.
 #[derive(Clone)]
 pub struct DeployEngine {
     cfg_store: ConfigStore,
@@ -1969,7 +1969,7 @@ impl DeployEngine {
 
     /// Sets the configured game folder override for `game_id`.
     /// Rejects switching when enabled mods exist (including when `deployed_root` is unset).
-    /// In zero-vault mode, switching folders with disabled-only mods leaves disabled payloads
+    /// With game-local storage, switching folders with disabled-only mods leaves disabled payloads
     /// in the previous folder's `.rainstaller/disabled/` directory.
     pub async fn set_game_folder(&self, game_id: &str, path: PathBuf) -> Result<()> {
         if game_id.trim().is_empty() {

@@ -15,18 +15,18 @@ Audience:
 ## 2. Principles
 
 1. Native executable: single Windows binary (`Rainstaller.exe`) built with Rust 2024 and GPUI (`gpui-kit`). No WebView2 or Electron.
-2. Zero-vault and reversible: temp staging, disabled mods, and overwritten backups stay in `<GameDir>\.rainstaller\`. Nothing piles up in `%APPDATA%` or `%TEMP%`.
+2. Direct and reversible: mods install straight into the game folder, while temp staging, disabled mods, and overwritten backups stay in `<GameDir>\.rainstaller\`. Nothing piles up in `%APPDATA%` or `%TEMP%`.
 3. Windows 11 Fluent UI: follows system light/dark mode, Windows accent color, and Mica backdrop.
-4. Clear errors and offline fallback: caches the last valid catalog offline, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
+4. Clear errors and offline fallback: keeps the last valid catalog for offline use, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
 
 ## 3. Scope (`v0.1.0`)
 
 Included:
 
-- Remote HTTPS catalog (`https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json`) with offline cache (`%APPDATA%\Rainstaller\catalog-cache.json`), ETag revalidation, and an editable URL in Settings.
+- Remote HTTPS catalog (`https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json`) with an offline copy (`%APPDATA%\Rainstaller\catalog-cache.json`), ETag revalidation, and an editable URL in Settings.
 - Single-file and `.zip` archive installs with `stripPrefix`, `exclude` globs, and automatic removal of root-level Thunderstore metadata.
 - Topological dependency install order and confirmation dialogs before cascading disable or uninstall.
-- Managed Toggle lifecycle: install with speed/ETA progress and cancel, same-volume enable/disable, backup and restore of overwritten files, config preservation (`BepInEx/config/**` and `preservePaths`), Update and Update All, clean uninstall (with opt-in removal of modified configs), fast drift detection, SHA-256 verification, and repair.
+- Direct install and toggle lifecycle: install with speed/ETA progress and cancel, same-volume enable/disable, backup and restore of overwritten files, config preservation (`BepInEx/config/**` and `preservePaths`), Update and Update All, clean uninstall (with opt-in removal of modified configs), fast drift detection, SHA-256 verification, and repair.
 - Steam auto-detection across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), executable checks, manual overrides, open-in-Explorer, and reset-to-detected.
 - Settings controls for theme (`System`, `Light`, `Dark`), backdrop (`Mica`, `Mica Alt`, `Solid`), and animations (honoring Windows reduced motion).
 - Self-updater for `renreirin/Rainstaller` stable GitHub Releases with strict SHA-256 verification and detached swap-and-relaunch.

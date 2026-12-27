@@ -353,7 +353,7 @@ impl CoreEngine {
     }
 }
 
-/// Zero-vault staging directory rooted at `<GameDir>\.rainstaller\tmp\<op-id>\`.
+/// Game-local staging directory rooted at `<GameDir>\.rainstaller\tmp\<op-id>\`.
 /// Removes `<op-id>` on explicit cleanup, normal return, error, or unwind.
 pub struct StageDir {
     path: PathBuf,

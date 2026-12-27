@@ -9,13 +9,13 @@
 
 Rainstaller is a Windows desktop mod installer for curated PC game catalogs (GTFO, R.E.P.O., Lethal Company, and other BepInEx/DLL/archive games). The workspace has two crates:
 
-- `rainstaller-core`: async engine for catalogs, Steam detection, HTTPS streaming downloads, archive extraction, zero-vault deployment, integrity checks, config/state persistence, and self-updates.
+- `rainstaller-core`: async engine for catalogs, Steam detection, HTTPS streaming downloads, archive extraction, direct-install deployment, integrity checks, config/state persistence, and self-updates.
 - `rainstaller-ui`: native Windows 11 Fluent desktop app built with GPUI (`gpui-kit`). A shared Tokio runtime in `bridge.rs` runs core tasks and forwards events into GPUI.
 
 Goals:
 
 - Single native Windows executable (`Rainstaller.exe`), no WebView2 or Electron.
-- Zero-vault storage: downloads, extracted temp files, disabled mods, and backups stay inside `<GameDir>\.rainstaller\` on the same volume as the game.
+- Same-volume storage: downloads, extracted temp files, disabled mods, and backups stay inside `<GameDir>\.rainstaller\` alongside the game.
 - Reversible lifecycle: `state.json` tracks every deployed file so disabling or uninstalling restores backed-up original game files cleanly.
 - Explicit failures: typed `AppError` codes, RAII staging cleanup, HTTPS-only requests and redirects, and `CancellationToken` checks in async and blocking loops.
 
@@ -32,11 +32,11 @@ crates/
 │       ├── lib.rs          # CoreEngine facade and StageDir RAII helper
 │       ├── error.rs        # thiserror AppError and Windows lock-error mapping
 │       ├── config.rs       # atomic config.toml persistence (ConfigStore)
-│       ├── catalog.rs      # HTTPS catalog fetch, ETag cache, schema v1 DAG validation
+│       ├── catalog.rs      # HTTPS catalog fetch, ETag revalidation and offline copy, schema v1 DAG validation
 │       ├── steam.rs        # SteamPath registry read, libraryfolders.vdf, appmanifest parser
 │       ├── download.rs     # streaming HTTPS downloader, .part file, SHA-256, cancel
 │       ├── extract.rs      # archive/file staging, zip-slip and metadata filtering
-│       ├── state.rs        # state.json v2 store, deployed manifests, backup index
+│       ├── state.rs        # state.json store, deployed manifests, backup index
 │       ├── deploy.rs       # DeployEngine (install, enable, disable, update, uninstall, repair)
 │       ├── reconcile.rs    # fast drift check and deep SHA-256 verification
 │       ├── updater.rs      # GitHub Releases check and SHA-256 verified Windows swap
@@ -44,6 +44,7 @@ crates/
 └── rainstaller-ui/
     ├── Cargo.toml          # [[bin]] name = "Rainstaller", winresource build dep
     ├── build.rs            # embeds icon.ico and version metadata via winresource
+    ├── assets/appicon-64.png # top-bar and Settings About icon
     ├── assets/icon.ico     # squircle Snowberry White + mint-teal geometric icon (16–256px)
     └── src/
         ├── main.rs         # GPUI entry, bundled icons, transparent root plugin
@@ -68,7 +69,7 @@ crates/
 - `tokio_util::sync::CancellationToken` threads through async awaits (`tokio::select! { biased; ... }`) and blocking loops (checked per chunk and archive entry).
 - `bridge.rs` hosts one multi-threaded Tokio runtime and forwards `CoreEvent` variants (`DownloadProgress`, `AppUpdateProgress`, `ModOp`, `StateChanged`, `CatalogSource`) to GPUI over `async-channel`.
 
-## 4. Storage layout (zero-vault)
+## 4. Storage layout
 
 Only metadata sits in `%APPDATA%\Rainstaller\`:
 
@@ -76,7 +77,7 @@ Only metadata sits in `%APPDATA%\Rainstaller\`:
 %APPDATA%\Rainstaller\
 ├── config.toml          # schema_version = 1, theme, animations, catalog_url, game_folders
 ├── catalog-cache.json   # last validated catalog + ETag metadata
-└── state.json           # schema v2 installed mod manifests, enabled flags, backup index
+└── state.json           # installed mod manifests, enabled flags, backup index
 ```
 
 Staging, disabled mods, and backups stay inside the game directory:
@@ -94,7 +95,7 @@ Same-volume placement lets installs and toggles rename files directly instead of
 
 Default URL: `https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json`
 
-`catalog_url` lives in `config.toml` and can be edited or reset in Settings. Normal fetches send `If-None-Match` with the cached `ETag`; manual refresh skips conditional cache. On network failure, `CatalogClient` falls back to `catalog-cache.json` and emits `CatalogSource::Cache`.
+`catalog_url` lives in `config.toml` and can be edited or reset in Settings. Normal fetches send `If-None-Match` with the saved `ETag`; manual refresh requests a fresh copy. On network failure, `CatalogClient` falls back to `catalog-cache.json` and emits `CatalogSource::Cache`.
 
 Validation rules:
 
@@ -109,7 +110,7 @@ Validation rules:
 
 See [catalog.example.json](catalog.example.json) for a full sample.
 
-## 6. Managed Toggle lifecycle
+## 6. Install and toggle lifecycle
 
 Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::DownloadProgress`.
 
@@ -145,11 +146,11 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 - `crates/rainstaller-ui/Cargo.toml` sets `[[bin]] name = "Rainstaller"`, outputting `target/release/Rainstaller.exe`.
 - `crates/rainstaller-ui/build.rs` uses `winresource` on Windows to embed `assets/icon.ico` (squircle Snowberry White and mint-teal raindrop-arrow, 16–256px) plus `ProductName`, `FileDescription`, `CompanyName`, `OriginalFilename`, and `InternalName`.
 - `gpui` embeds the Windows manifest declaring `Common-Controls` v6, `asInvoker`, Windows 10/11 compatibility, `PerMonitorV2` DPI awareness, and `SegmentHeap`. `build.rs` omits a custom manifest to avoid a duplicate `RT_MANIFEST` (ID 24/1) linker error.
-- Window defaults: title `Rainstaller`, initial size `1080 × 720`, minimum `880 × 600`. `WS_SYSMENU` is stripped so GPUI's `TitleBar` renders without duplicate Win32 caption buttons, with rounded corners requested via `DWMWCP_ROUND`.
+- Window defaults: title `Rainstaller`, initial size `1160 × 760`, minimum `920 × 620`. `WS_SYSMENU` is stripped so GPUI's `TitleBar` renders without duplicate Win32 caption buttons, with rounded corners requested via `DWMWCP_ROUND`.
 
 ### 9.2 Backdrop, theme, and accent
 
-`TransparentRootSurface` clears `gpui-component`'s opaque root background on frame 0 so native Windows 11 DWM backdrop materials show through.
+`TransparentRootSurface` clears `gpui-kit`'s opaque root background on frame 0 so native Windows 11 DWM backdrop materials show through.
 
 | Mode | Enum | Win32 backdrop |
 | :--- | :--- | :--- |

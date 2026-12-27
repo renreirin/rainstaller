@@ -3,15 +3,17 @@ use std::path::PathBuf;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    PathPromptOptions, Render, Styled as _, StyledImage as _, Subscription, Task,
-    UniformListScrollHandle, Window,
+    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Task, UniformListScrollHandle, Window,
     assets::IconName,
+    base::transition,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
         dialog::DialogId,
         h_flex,
         input::{InputEvent, InputState},
         notification::Notification,
+        tooltip::Tooltip,
         v_flex,
     },
     div, img,
@@ -155,6 +157,18 @@ impl RainstallerWindow {
                             cx.notify();
                         }
                     });
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &catalog_url_input,
+            window,
+            |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && !this.app.read(cx).catalog_loading
+                {
+                    let url = input.read(cx).value().to_string();
+                    this.save_catalog_url(url, cx);
                 }
             },
         ));
@@ -1108,10 +1122,14 @@ impl RainstallerWindow {
                         if summary.failed.is_empty() {
                             let count = summary.updated.len();
                             if count > 0 {
+                                let msg = if count == 1 {
+                                    "Updated 1 mod.".to_string()
+                                } else {
+                                    format!("Updated {count} mods.")
+                                };
                                 push_toast(
                                     handle,
-                                    Notification::success(format!("Updated {count} mod(s)."))
-                                        .title("Updates complete"),
+                                    Notification::success(msg).title("Updates complete"),
                                     cx,
                                 );
                             }
@@ -1315,7 +1333,7 @@ impl RainstallerWindow {
                 match res {
                     Ok(verify) => {
                         let key = AppModel::verify_result_key(&game_id, &mod_id);
-                        let ok = verify.ok;
+                        let ok = verify.ok && !verify.missing_payload;
                         this.app.update(cx, |app, cx| {
                             app.verify_results.insert(key, verify);
                             cx.notify();
@@ -1323,7 +1341,7 @@ impl RainstallerWindow {
                         if ok {
                             push_toast(
                                 handle,
-                                Notification::success("All managed files match expected state.")
+                                Notification::success("All installed files match expected state.")
                                     .title("Integrity verified"),
                                 cx,
                             );
@@ -1786,7 +1804,10 @@ impl RainstallerWindow {
             }
             _ => {
                 let title = match mod_id {
-                    Some(id) => format!("Operation failed ({id})"),
+                    Some(id) => {
+                        let name = self.app.read(cx).mod_display_name(game_id, id);
+                        format!("Operation failed ({name})")
+                    }
                     None => match intent {
                         ErrorIntent::Enable => "Failed to enable mod".to_string(),
                         ErrorIntent::Disable => "Failed to disable mod".to_string(),
@@ -1804,20 +1825,71 @@ impl RainstallerWindow {
         }
     }
 
-    fn render_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let palette = theme::shell_palette(cx);
-        let app = self.app.read(cx);
-        let (status_label, status_color, offline_icon) = match app.catalog_source {
-            CatalogSource::Remote => ("Online", cx.theme().success, false),
-            CatalogSource::Cache if app.offline_error.is_some() => {
-                ("Offline cache", cx.theme().warning, true)
-            }
-            CatalogSource::Cache => ("Cached", cx.theme().muted_foreground, false),
-            CatalogSource::None if app.catalog_loading => {
-                ("Loading…", cx.theme().muted_foreground, false)
-            }
-            CatalogSource::None => ("Offline", cx.theme().muted_foreground, true),
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (catalog_source, catalog_loading, offline_error) = {
+            let app = self.app.read(cx);
+            (
+                app.catalog_source,
+                app.catalog_loading,
+                app.offline_error.clone(),
+            )
         };
+        let is_offline_warning = catalog_source == CatalogSource::Cache && offline_error.is_some();
+        let offline_t = transition(
+            ("titlebar-offline-tint", "fade"),
+            if is_offline_warning { 1.0_f32 } else { 0.0_f32 },
+            theme::fast_transition(cx),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let palette = theme::shell_palette(cx);
+        let (status_label, status_color, offline_icon, status_tip) = match catalog_source {
+            CatalogSource::Remote => (
+                "Online",
+                cx.theme().success,
+                false,
+                "Connected to remote catalog".to_string(),
+            ),
+            CatalogSource::Cache if offline_error.is_some() => (
+                "Offline copy",
+                cx.theme().warning,
+                true,
+                format!(
+                    "Offline — showing saved catalog: {}",
+                    offline_error.as_deref().unwrap_or_default()
+                ),
+            ),
+            CatalogSource::Cache => (
+                "Saved copy",
+                cx.theme().muted_foreground,
+                false,
+                "Showing saved catalog copy".to_string(),
+            ),
+            CatalogSource::None if catalog_loading => (
+                "Loading…",
+                cx.theme().muted_foreground,
+                false,
+                "Loading catalog…".to_string(),
+            ),
+            CatalogSource::None => (
+                "Offline",
+                cx.theme().muted_foreground,
+                true,
+                offline_error
+                    .as_deref()
+                    .map(|err| format!("Offline — no saved catalog available: {err}"))
+                    .unwrap_or_else(|| "Offline — no saved catalog available".to_string()),
+            ),
+        };
+        let blend = |a: Hsla, b: Hsla, t: f32| Hsla {
+            h: a.h + (b.h - a.h) * t,
+            s: a.s + (b.s - a.s) * t,
+            l: a.l + (b.l - a.l) * t,
+            a: a.a + (b.a - a.a) * t,
+        };
+        let pill_bg = blend(palette.surface_subtle, palette.banner_warning_bg, offline_t);
+        let pill_border = blend(cx.theme().border, palette.banner_warning_border, offline_t);
 
         TitleBar::new()
             .h(px(42.0))
@@ -1850,14 +1922,18 @@ impl RainstallerWindow {
                     )
                     .child(
                         h_flex()
+                            .id("titlebar-catalog-status")
                             .gap_1p5()
                             .items_center()
                             .px_2p5()
                             .py_1()
                             .rounded(cx.theme().radius)
-                            .bg(palette.surface_subtle)
+                            .bg(pill_bg)
                             .border_1()
-                            .border_color(cx.theme().border)
+                            .border_color(pill_border)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(status_tip.clone()).build(window, cx)
+                            })
                             .when(offline_icon, |this| {
                                 this.child(
                                     Icon::new(IconName::WifiOff)
@@ -1885,22 +1961,26 @@ impl RainstallerWindow {
     ) -> impl IntoElement {
         let view = cx.entity();
         let hovered = self.hovered_mod_id.as_deref();
-        let (header_el, toolbar_el, list_el) = {
+        let counts = {
             let app = self.app.read(cx);
-            let ops = self.ops.read(cx);
-            let active_game_id = app.active_game().map(|g| g.id.clone());
-            let counts = active_game_id
-                .as_deref()
-                .map(|id| app.counts_for_game(id))
-                .unwrap_or_default();
-
-            let header_el = game_header::render_game_header(view.clone(), app, cx);
-            let toolbar_el =
-                mod_toolbar::render_mod_toolbar(view.clone(), app, &self.search_input, counts, cx);
-            let list_el =
-                mod_list::render_mod_list(view.clone(), app, ops, hovered, &self.list_scroll, cx);
-            (header_el, toolbar_el, list_el)
+            app.active_game()
+                .map(|g| app.counts_for_game(&g.id))
+                .unwrap_or_default()
         };
+        let header_el = game_header::render_game_header(view.clone(), &self.app, window, cx);
+        let toolbar_el = {
+            let app = self.app.read(cx);
+            mod_toolbar::render_mod_toolbar(view.clone(), app, &self.search_input, counts, cx)
+        };
+        let list_el = mod_list::render_mod_list(
+            view.clone(),
+            &self.app,
+            &self.ops,
+            hovered,
+            &self.list_scroll,
+            window,
+            cx,
+        );
         let inspector_el = inspector::render_inspector(
             view,
             &self.app,
@@ -1935,10 +2015,13 @@ impl RainstallerWindow {
             .when_some(inspector_el, |this, el| this.child(el))
     }
 
-    fn render_settings_workspace(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_settings_workspace(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let view = cx.entity();
-        let app = self.app.read(cx);
-        settings::render_settings(view, app, &self.catalog_url_input, cx)
+        settings::render_settings(view, &self.app, &self.catalog_url_input, window, cx)
     }
 }
 
@@ -1951,7 +2034,9 @@ impl Render for RainstallerWindow {
 
         let content_body = match active_view {
             WorkspaceView::Game => self.render_game_workspace(window, cx).into_any_element(),
-            WorkspaceView::Settings => self.render_settings_workspace(cx).into_any_element(),
+            WorkspaceView::Settings => self
+                .render_settings_workspace(window, cx)
+                .into_any_element(),
         };
 
         let content_sheet = v_flex()
@@ -2015,6 +2100,17 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
+                if !in_game_view {
+                    if this.catalog_url_input.focus_handle(cx).is_focused(window) {
+                        this.focus_handle.focus(window, cx);
+                    } else {
+                        this.app.update(cx, |app, cx| {
+                            app.active_view = WorkspaceView::Game;
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
                 if this.search_input.focus_handle(cx).is_focused(window) {
                     if !this.search_input.read(cx).value().is_empty() {
                         this.search_input.update(cx, |input, cx| {
@@ -2035,7 +2131,7 @@ impl Render for RainstallerWindow {
             }))
             .bg(palette.chrome_bg)
             .text_color(cx.theme().foreground)
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(
                 h_flex()
                     .items_stretch()
