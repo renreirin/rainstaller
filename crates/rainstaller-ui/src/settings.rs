@@ -1,35 +1,29 @@
 use std::path::Path;
 
 use gpui_kit::{
-    App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
     assets::IconName,
-    base::transition,
+    base::motion::transition,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        input::{Input, InputState},
-        kbd::Kbd,
-        progress::Progress,
-        scroll::ScrollableElement as _,
-        switch::Switch,
-        tooltip::Tooltip,
-        v_flex,
+        ActiveTheme as _, Icon, Sizable as _, Size, h_flex, input::Input, input::InputState,
+        progress::Progress, scroll::ScrollableElement as _, v_flex,
     },
     div, img,
     prelude::FluentBuilder as _,
-    px, rems,
+    px,
 };
 use rainstaller_core::{APP_VERSION, CatalogSource, DEFAULT_CATALOG_URL};
 
 use crate::{
+    controls::{self, StateTone, Tone},
     mod_list, segmented,
     state::{AppModel, format_bytes, format_eta, format_speed, format_version},
-    theme::{self, BackdropMode, ThemePreference},
+    theme::{self, BackdropMode, ShellPalette, ThemePreference},
     window::RainstallerWindow,
 };
+
+const CARD_GAP: f32 = 4.0;
 
 fn format_fetched_at(raw: Option<&str>) -> String {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -44,28 +38,78 @@ fn format_fetched_at(raw: Option<&str>) -> String {
     raw.to_string()
 }
 
-fn section_heading(title: &'static str, fg: Hsla) -> impl IntoElement {
+fn section_heading(title: &'static str, first: bool, p: &ShellPalette) -> impl IntoElement {
     div()
-        .px_1()
-        .mb_2p5()
-        .text_base()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
+        .mt(px(if first { 6.0 } else { 24.0 }))
+        .mb(px(6.0))
+        .text_size(px(14.0))
+        .font_weight(theme::LABEL_WEIGHT)
+        .text_color(p.ink)
         .child(title)
 }
 
-fn icon_tile(icon: IconName, icon_color: Hsla, bg: Hsla, border: Hsla) -> impl IntoElement {
+/// Argus single setting card: bare 20px icon, title + description, trailing controls.
+fn setting_card(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    desc: Option<AnyElement>,
+    controls: Vec<AnyElement>,
+    p: &ShellPalette,
+) -> AnyElement {
     h_flex()
-        .w(px(36.0))
-        .h(px(36.0))
-        .flex_shrink_0()
-        .rounded(theme::RADIUS_PILL)
-        .bg(bg)
-        .border_1()
-        .border_color(border)
+        .w_full()
+        .min_h(px(66.0))
+        .px(px(16.0))
+        .py(px(12.0))
+        .gap(px(16.0))
         .items_center()
-        .justify_center()
-        .child(Icon::new(icon).size(px(18.0)).text_color(icon_color))
+        .justify_between()
+        .flex_wrap()
+        .rounded(theme::RADIUS_CARD)
+        .bg(p.layer)
+        .border_1()
+        .border_color(p.stroke)
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w(px(180.0))
+                .gap(px(16.0))
+                .items_center()
+                .child(
+                    div()
+                        .w(px(20.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(20.0)).text_color(p.ink)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .text_color(p.ink)
+                                .child(title.into()),
+                        )
+                        .when_some(desc, |d, el| d.child(el)),
+                ),
+        )
+        .when(!controls.is_empty(), |this| {
+            this.child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_shrink_0()
+                    .children(controls),
+            )
+        })
+        .into_any_element()
 }
 
 pub fn render_settings(
@@ -131,7 +175,7 @@ pub fn render_settings(
         )
     };
 
-    let fast = theme::fast_transition(cx);
+    let med = theme::transition_med();
     let has_update_info = app_update.info.as_ref().is_some_and(|i| i.has_update);
     let cat_err_t = transition(
         ("settings-cat-err", "fade"),
@@ -140,7 +184,7 @@ pub fn render_settings(
         } else {
             0.0_f32
         },
-        fast.clone(),
+        med.clone(),
         window,
         cx,
     )
@@ -152,7 +196,7 @@ pub fn render_settings(
         } else {
             0.0_f32
         },
-        fast.clone(),
+        med.clone(),
         window,
         cx,
     )
@@ -160,7 +204,7 @@ pub fn render_settings(
     let upd_avail_t = transition(
         ("settings-upd-avail", "fade"),
         if has_update_info { 1.0_f32 } else { 0.0_f32 },
-        fast.clone(),
+        med.clone(),
         window,
         cx,
     )
@@ -172,7 +216,7 @@ pub fn render_settings(
         } else {
             0.0_f32
         },
-        fast.clone(),
+        med.clone(),
         window,
         cx,
     )
@@ -184,35 +228,23 @@ pub fn render_settings(
         } else {
             0.0_f32
         },
-        fast,
+        med,
         window,
         cx,
     )
     .clamp(0.0, 1.0);
 
-    let palette = theme::shell_palette(cx);
-    let fg = cx.theme().foreground;
-    let muted_fg = cx.theme().muted_foreground;
-    let success = palette.badge_success_fg;
-    let warning = palette.badge_warning_fg;
+    let p = theme::shell_palette(cx);
     let mono_family = cx.theme().mono_font_family.clone();
 
     let game_noun = if game_count == 1 { "game" } else { "games" };
     let mod_noun = if mod_count == 1 { "mod" } else { "mods" };
     let counts_label = format!("{game_count} {game_noun} · {mod_count} {mod_noun}");
 
-    let (source_label, source_bg, source_fg) = match catalog_source {
-        CatalogSource::Remote => ("Remote", palette.badge_success_bg, palette.badge_success_fg),
-        CatalogSource::Cache => (
-            "Offline copy",
-            palette.badge_warning_bg,
-            palette.badge_warning_fg,
-        ),
-        CatalogSource::None => (
-            "Unavailable",
-            palette.badge_neutral_bg,
-            palette.badge_neutral_fg,
-        ),
+    let (source_label, source_tone) = match catalog_source {
+        CatalogSource::Remote => ("Remote", StateTone::Ok),
+        CatalogSource::Cache => ("Offline copy", StateTone::Warn),
+        CatalogSource::None => ("Unavailable", StateTone::Neutral),
     };
     let is_default_url =
         input_url.trim() == DEFAULT_CATALOG_URL && saved_url == DEFAULT_CATALOG_URL;
@@ -236,51 +268,20 @@ pub fn render_settings(
     let refresh_view = view.clone();
     let os_reduced = theme::system_prefers_reduced_motion();
 
-    let appearance_card = v_flex()
-        .rounded(theme::RADIUS_CARD)
-        .bg(palette.surface_card)
-        .border_1()
-        .border_color(palette.card_border)
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .px_5()
-                .py_4()
-                .justify_between()
-                .items_center()
-                .gap_4()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_3()
-                        .items_center()
-                        .child(icon_tile(
-                            IconName::SunMoon,
-                            muted_fg,
-                            palette.surface_subtle,
-                            palette.divider,
-                        ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_size(rems(0.95))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child("Theme"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(rems(0.84))
-                                        .text_color(muted_fg)
-                                        .child("Match Windows or choose a fixed mode"),
-                                ),
-                        ),
-                )
-                .child(segmented::segmented_switcher(
+    let appearance_section = v_flex()
+        .gap(px(CARD_GAP))
+        .child(setting_card(
+            IconName::SunMoon,
+            "Theme",
+            Some(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(p.muted)
+                    .child("Match Windows or choose a fixed mode")
+                    .into_any_element(),
+            ),
+            vec![
+                segmented::segmented_switcher(
                     "settings-theme",
                     ["System", "Light", "Dark"],
                     theme_index,
@@ -296,56 +297,35 @@ pub fn render_settings(
                     },
                     window,
                     cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .px_5()
-                .py_4()
-                .border_t_1()
-                .border_color(palette.divider)
-                .justify_between()
-                .items_center()
-                .gap_4()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_3()
-                        .items_center()
-                        .child(icon_tile(
-                            IconName::Layers,
-                            muted_fg,
-                            palette.surface_subtle,
-                            palette.divider,
-                        ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_size(rems(0.95))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child("Window backdrop"),
-                                )
-                                .child(
-                                    div().text_size(rems(0.84)).text_color(muted_fg).child(
-                                        "Windows 11 translucent surface material",
-                                    ),
-                                )
-                                .when(effective != requested, |this| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(warning)
-                                            .child(format!("Using {} (fallback)", effective.label())),
-                                    )
-                                }),
-                        ),
                 )
-                .child(segmented::segmented_switcher(
+                .into_any_element(),
+            ],
+            &p,
+        ))
+        .child(setting_card(
+            IconName::Layers,
+            "Window backdrop",
+            Some(
+                v_flex()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.muted)
+                            .child("Windows 11 translucent surface material"),
+                    )
+                    .when(effective != requested, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.warning)
+                                .child(format!("Using {} (fallback)", effective.label())),
+                        )
+                    })
+                    .into_any_element(),
+            ),
+            vec![
+                segmented::segmented_switcher(
                     "settings-backdrop",
                     ["Mica", "Mica Alt", "Solid"],
                     backdrop_index,
@@ -361,398 +341,351 @@ pub fn render_settings(
                     },
                     window,
                     cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .px_5()
-                .py_4()
-                .border_t_1()
-                .border_color(palette.divider)
-                .justify_between()
-                .items_center()
-                .gap_4()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_3()
-                        .items_center()
-                        .child(icon_tile(
-                            IconName::Sparkles,
-                            muted_fg,
-                            palette.surface_subtle,
-                            palette.divider,
-                        ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_size(rems(0.95))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child("Animations"),
-                                )
-                                .child(
-                                    div().text_size(rems(0.84)).text_color(muted_fg).child(
-                                        "Subtle ease-out transitions for navigation, toggles, and panels",
-                                    ),
-                                )
-                                .when(os_reduced, |this| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(warning)
-                                            .child("Paused while Windows animation effects are off"),
-                                    )
-                                }),
-                        ),
                 )
-                .child(
-                    Switch::new("settings-animations")
-                        .checked(animations_enabled)
-                        .color(cx.theme().primary)
-                        .accessibility_label("Toggle animations")
-                        .on_change(move |checked, _, cx| {
-                            let enabled = *checked;
-                            anim_view.update(cx, |this, cx| {
-                                this.set_animations_enabled(enabled, cx);
-                            });
-                        }),
-                ),
-        );
-
-    let folders_card = v_flex()
-        .rounded(theme::RADIUS_CARD)
-        .bg(palette.surface_card)
-        .border_1()
-        .border_color(palette.card_border)
-        .overflow_hidden()
-        .when(game_rows.is_empty(), |this| {
-            this.child(
-                h_flex()
-                    .px_5()
-                    .py_4()
-                    .gap_4()
-                    .items_center()
-                    .child(icon_tile(
-                        IconName::FolderOpen,
-                        muted_fg,
-                        palette.surface_subtle,
-                        palette.divider,
-                    ))
+                .into_any_element(),
+            ],
+            &p,
+        ))
+        .child(setting_card(
+            IconName::Sparkles,
+            "Animations",
+            Some(
+                v_flex()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Load a catalog to configure game folders."),
-                    ),
-            )
+                            .text_size(px(12.0))
+                            .text_color(p.muted)
+                            .child("Smooth transitions for navigation, toggles, and panels"),
+                    )
+                    .when(os_reduced, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.warning)
+                                .child("Paused while Windows animation effects are off"),
+                        )
+                    })
+                    .into_any_element(),
+            ),
+            vec![controls::toggle(
+                "settings-animations",
+                "Toggle animations",
+                animations_enabled,
+                false,
+                move |enabled, _, cx| {
+                    anim_view.update(cx, |this, cx| {
+                        this.set_animations_enabled(enabled, cx);
+                    });
+                },
+                window,
+                cx,
+            )],
+            &p,
+        ));
+
+    let folders_section = v_flex()
+        .gap(px(CARD_GAP))
+        .when(game_rows.is_empty(), |this| {
+            this.child(setting_card(
+                IconName::FolderOpen,
+                "No games configured",
+                Some(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.muted)
+                        .child("Load a catalog to configure game folders.")
+                        .into_any_element(),
+                ),
+                Vec::new(),
+                &p,
+            ))
         })
         .when(!game_rows.is_empty(), |this| {
-            this.children(game_rows.into_iter().enumerate().map(
-                |(ix, (game_id, game_name, folder))| {
-                    let active_path = folder.active_path().map(Path::to_path_buf);
-                    let is_override = folder.is_override();
-                    let is_verified = active_path.is_some() && folder.is_verified();
+            this.children(game_rows.into_iter().map(|(game_id, game_name, folder)| {
+                let active_path = folder.active_path().map(Path::to_path_buf);
+                let is_override = folder.is_override();
+                let is_verified = active_path.is_some() && folder.is_verified();
 
-                    let (tile_icon, tile_color, tile_bg, status_label, status_bg, status_fg) =
-                        if active_path.is_none() {
-                            (
-                                IconName::FolderOpen,
-                                muted_fg,
-                                palette.surface_subtle,
-                                "Not found",
-                                palette.badge_neutral_bg,
-                                palette.badge_neutral_fg,
-                            )
-                        } else if is_verified {
-                            (
-                                IconName::FolderCheck,
-                                success,
-                                palette.badge_success_bg,
-                                "Verified",
-                                palette.badge_success_bg,
-                                palette.badge_success_fg,
-                            )
-                        } else {
-                            (
-                                IconName::FolderOpen,
-                                warning,
-                                palette.banner_warning_bg,
-                                "Unverified",
-                                palette.badge_warning_bg,
-                                palette.badge_warning_fg,
-                            )
-                        };
+                let (tile_icon, status_label, status_tone) = if active_path.is_none() {
+                    (IconName::FolderOpen, "Not found", StateTone::Neutral)
+                } else if is_verified {
+                    (IconName::FolderCheck, "Verified", StateTone::Ok)
+                } else {
+                    (IconName::FolderOpen, "Unverified", StateTone::Warn)
+                };
 
-                    let path_text = active_path
-                        .as_deref()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "Not detected".to_string());
+                let path_text = active_path
+                    .as_deref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Not detected".to_string());
 
-                    let browse_view = view.clone();
-                    let browse_gid = game_id.clone();
-                    let open_view = view.clone();
-                    let open_path = active_path.clone();
-                    let reset_view = view.clone();
-                    let reset_gid = game_id.clone();
+                let browse_view = view.clone();
+                let browse_gid = game_id.clone();
+                let open_view = view.clone();
+                let open_path = active_path.clone();
+                let reset_view = view.clone();
+                let reset_gid = game_id.clone();
 
-                    h_flex()
-                        .px_5()
-                        .py_4()
-                        .gap_3()
-                        .items_center()
-                        .justify_between()
-                        .when(ix > 0, |this| {
-                            this.border_t_1().border_color(palette.divider)
+                let mut controls: Vec<AnyElement> = vec![
+                    controls::state_pill(
+                        SharedString::from(format!("settings-folder-state-{game_id}")),
+                        status_label,
+                        status_tone,
+                        &p,
+                    ),
+                    controls::button(
+                        SharedString::from(format!("settings-browse-{game_id}")),
+                        "Browse…",
+                        Some(IconName::FolderOpen),
+                        Tone::Plain,
+                        false,
+                        false,
+                        &p,
+                    )
+                    .on_click(move |_, window, cx| {
+                        let gid = browse_gid.clone();
+                        browse_view.update(cx, |this, cx| {
+                            this.pick_game_folder(gid, window, cx);
+                        });
+                    })
+                    .into_any_element(),
+                    controls::button(
+                        SharedString::from(format!("settings-open-{game_id}")),
+                        "Open",
+                        Some(IconName::ExternalLink),
+                        Tone::Plain,
+                        false,
+                        open_path.is_none(),
+                        &p,
+                    )
+                    .on_click(move |_, _, cx| {
+                        if let Some(path) = open_path.clone() {
+                            open_view.update(cx, |this, cx| {
+                                this.open_folder(path, cx);
+                            });
+                        }
+                    })
+                    .into_any_element(),
+                ];
+                if is_override {
+                    controls.push(
+                        controls::button(
+                            SharedString::from(format!("settings-reset-folder-{game_id}")),
+                            "Reset",
+                            Some(IconName::RotateCcw),
+                            Tone::Ghost,
+                            false,
+                            false,
+                            &p,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let gid = reset_gid.clone();
+                            reset_view.update(cx, |this, cx| {
+                                this.reset_game_folder(gid, cx);
+                            });
                         })
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_3()
-                                .items_center()
-                                .child(icon_tile(tile_icon, tile_color, tile_bg, palette.divider))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(rems(0.95))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(fg)
-                                                        .child(game_name),
-                                                )
-                                                .child(mod_list::pill(
-                                                    status_label,
-                                                    status_bg,
-                                                    status_fg,
-                                                    cx,
-                                                ))
-                                                .when(is_override, |this| {
-                                                    this.child(mod_list::pill(
-                                                        "Override",
-                                                        palette.badge_neutral_bg,
-                                                        palette.badge_neutral_fg,
-                                                        cx,
-                                                    ))
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family(mono_family.clone())
-                                                .text_size(rems(0.82))
-                                                .text_color(muted_fg)
-                                                .child(path_text),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .flex_shrink_0()
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "settings-browse-{game_id}"
-                                    )))
-                                    .outline()
-                                    .icon(IconName::FolderOpen)
-                                    .label("Browse…")
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let gid = browse_gid.clone();
-                                            browse_view.update(cx, |this, cx| {
-                                                this.pick_game_folder(gid, window, cx);
-                                            });
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "settings-open-{game_id}"
-                                    )))
-                                    .outline()
-                                    .icon(IconName::ExternalLink)
-                                    .label("Open")
-                                    .disabled(open_path.is_none())
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            if let Some(path) = open_path.clone() {
-                                                open_view.update(cx, |this, cx| {
-                                                    this.open_folder(path, cx);
-                                                });
-                                            }
-                                        },
-                                    ),
-                                )
-                                .when(is_override, |this| {
-                                    this.child(
-                                        Button::new(SharedString::from(format!(
-                                            "settings-reset-folder-{game_id}"
-                                        )))
-                                        .ghost()
-                                        .icon(IconName::RotateCcw)
-                                        .label("Reset")
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                let gid = reset_gid.clone();
-                                                reset_view.update(cx, |this, cx| {
-                                                    this.reset_game_folder(gid, cx);
-                                                });
-                                            },
-                                        ),
-                                    )
-                                }),
-                        )
-                },
-            ))
+                        .into_any_element(),
+                    );
+                }
+
+                setting_card(
+                    tile_icon,
+                    game_name,
+                    Some(
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(mono_family.clone())
+                                    .text_size(px(12.0))
+                                    .text_color(p.muted)
+                                    .child(path_text),
+                            )
+                            .when(is_override, |d| {
+                                d.child(mod_list::pill(
+                                    "Override",
+                                    p.badge_neutral_bg,
+                                    p.badge_neutral_fg,
+                                    cx,
+                                ))
+                            })
+                            .into_any_element(),
+                    ),
+                    controls,
+                    &p,
+                )
+            }))
         });
 
     let catalog_card = v_flex()
         .rounded(theme::RADIUS_CARD)
-        .bg(palette.surface_card)
+        .bg(p.layer)
         .border_1()
-        .border_color(palette.card_border)
+        .border_color(p.stroke)
         .overflow_hidden()
         .child(
             v_flex()
-                .px_5()
-                .py_4()
-                .gap_3()
+                .px(px(16.0))
+                .py(px(14.0))
+                .gap(px(12.0))
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap(px(16.0))
                         .items_center()
-                        .child(icon_tile(
-                            IconName::Globe,
-                            muted_fg,
-                            palette.surface_subtle,
-                            palette.divider,
-                        ))
+                        .justify_between()
+                        .flex_wrap()
                         .child(
-                            v_flex()
+                            h_flex()
                                 .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
+                                .min_w(px(180.0))
+                                .gap(px(16.0))
+                                .items_center()
                                 .child(
                                     div()
-                                        .text_size(rems(0.95))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child("Catalog URL"),
+                                        .w(px(20.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(IconName::Globe)
+                                                .size(px(20.0))
+                                                .text_color(p.ink),
+                                        ),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(rems(0.84))
-                                        .text_color(muted_fg)
-                                        .child("Remote HTTPS mod catalog endpoint"),
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .text_color(p.ink)
+                                                .child("Catalog URL"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(p.muted)
+                                                .child("Remote HTTPS mod catalog endpoint"),
+                                        ),
                                 ),
-                        ),
+                        )
+                        .child(controls::state_pill(
+                            "settings-cat-source",
+                            source_label,
+                            source_tone,
+                            &p,
+                        )),
                 )
                 .child(
                     h_flex()
-                        .gap_2()
+                        .pl(px(36.0))
+                        .gap(px(8.0))
                         .items_center()
+                        .child(div().flex_1().min_w_0().child(controls::text_field(
+                            catalog_url_input,
+                            Input::new(catalog_url_input),
+                            !catalog_loading,
+                            window,
+                            cx,
+                        )))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(catalog_url_input)),
-                        )
-                        .child(
-                            Button::new("save-catalog-url")
-                                .outline()
-                                .label("Save & refresh")
-                                .loading(catalog_loading)
-                                .disabled(catalog_loading)
-                                .on_click(move |_, _, cx| {
-                                    save_view.update(cx, |this, cx| {
-                                        let url =
-                                            this.catalog_url_input.read(cx).value().to_string();
-                                        this.save_catalog_url(url, cx);
-                                    });
-                                }),
+                            controls::button(
+                                "save-catalog-url",
+                                "Save & refresh",
+                                None,
+                                Tone::Plain,
+                                catalog_loading,
+                                false,
+                                &p,
+                            )
+                            .on_click(move |_, _, cx| {
+                                save_view.update(cx, |this, cx| {
+                                    let url = this.catalog_url_input.read(cx).value().to_string();
+                                    this.save_catalog_url(url, cx);
+                                });
+                            }),
                         ),
                 ),
         )
         .child(
             h_flex()
-                .px_5()
-                .py_3p5()
+                .min_h(px(52.0))
+                .pl(px(52.0))
+                .pr(px(16.0))
+                .py(px(8.0))
                 .border_t_1()
-                .border_color(palette.divider)
+                .border_color(p.stroke)
                 .justify_between()
                 .items_center()
-                .gap_4()
+                .gap(px(12.0))
                 .flex_wrap()
                 .child(
                     h_flex()
-                        .gap_2p5()
+                        .gap(px(10.0))
                         .items_center()
                         .flex_wrap()
-                        .child(icon_tile(
-                            IconName::Info,
-                            muted_fg,
-                            palette.surface_subtle,
-                            palette.divider,
-                        ))
-                        .child(mod_list::pill(source_label, source_bg, source_fg, cx))
                         .child(
                             div()
                                 .font_family(mono_family.clone())
-                                .text_size(rems(0.82))
-                                .text_color(muted_fg)
+                                .font_features(theme::tabular())
+                                .text_size(px(12.0))
+                                .text_color(p.muted)
                                 .child(counts_label),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(muted_fg)
+                                .text_size(px(12.0))
+                                .text_color(p.faint)
                                 .child(format!("Fetched {fetched_label}")),
                         ),
                 )
                 .child(
                     h_flex()
-                        .gap_1p5()
+                        .gap(px(8.0))
                         .flex_shrink_0()
                         .child(
-                            Button::new("reset-catalog-url")
-                                .ghost()
-                                .icon(IconName::RotateCcw)
-                                .label("Reset default")
-                                .disabled(catalog_loading || is_default_url)
-                                .on_click(move |_, window, cx| {
-                                    reset_url_view.update(cx, |this, cx| {
-                                        this.catalog_url_input.update(cx, |input, cx| {
-                                            input.set_value(DEFAULT_CATALOG_URL, window, cx);
-                                        });
-                                        this.save_catalog_url(DEFAULT_CATALOG_URL.to_string(), cx);
+                            controls::button(
+                                "reset-catalog-url",
+                                "Reset default",
+                                Some(IconName::RotateCcw),
+                                Tone::Ghost,
+                                false,
+                                catalog_loading || is_default_url,
+                                &p,
+                            )
+                            .on_click(move |_, window, cx| {
+                                reset_url_view.update(cx, |this, cx| {
+                                    this.catalog_url_input.update(cx, |input, cx| {
+                                        input.set_value(DEFAULT_CATALOG_URL, window, cx);
                                     });
-                                }),
+                                    this.save_catalog_url(DEFAULT_CATALOG_URL.to_string(), cx);
+                                });
+                            }),
                         )
                         .child(
-                            Button::new("settings-refresh-catalog")
-                                .outline()
-                                .icon(IconName::RefreshCw)
-                                .label("Refresh")
-                                .loading(catalog_loading)
-                                .on_click(move |_, _, cx| {
-                                    refresh_view.update(cx, |this, cx| {
-                                        this.refresh_catalog(true, cx);
-                                    });
-                                }),
+                            controls::button(
+                                "settings-refresh-catalog",
+                                "Refresh",
+                                Some(IconName::RefreshCw),
+                                Tone::Plain,
+                                catalog_loading,
+                                false,
+                                &p,
+                            )
+                            .on_click(move |_, _, cx| {
+                                refresh_view.update(cx, |this, cx| {
+                                    this.refresh_catalog(true, cx);
+                                });
+                            }),
                         ),
                 ),
         )
@@ -761,26 +694,26 @@ pub fn render_settings(
             this.child(
                 h_flex()
                     .id("settings-cat-err-banner")
-                    .px_5()
-                    .py_2p5()
-                    .gap_2()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .gap(px(8.0))
                     .items_center()
                     .border_t_1()
-                    .border_color(palette.divider)
-                    .bg(palette.banner_danger_bg)
+                    .border_color(p.stroke)
+                    .bg(p.banner_danger_bg)
                     .opacity(cat_err_t)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
                     .child(
                         Icon::new(IconName::TriangleAlert)
-                            .xsmall()
-                            .text_color(palette.banner_danger_fg),
+                            .size(px(14.0))
+                            .text_color(p.banner_danger_fg),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
-                            .text_color(palette.banner_danger_fg)
+                            .text_size(px(12.0))
+                            .text_color(p.banner_danger_fg)
                             .child(format!("Catalog error: {err}")),
                     ),
             )
@@ -790,26 +723,26 @@ pub fn render_settings(
             this.child(
                 h_flex()
                     .id("settings-offline-banner")
-                    .px_5()
-                    .py_2p5()
-                    .gap_2()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .gap(px(8.0))
                     .items_center()
                     .border_t_1()
-                    .border_color(palette.divider)
-                    .bg(palette.banner_warning_bg)
+                    .border_color(p.stroke)
+                    .bg(p.banner_warning_bg)
                     .opacity(offline_t)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
                     .child(
                         Icon::new(IconName::WifiOff)
-                            .xsmall()
-                            .text_color(palette.banner_warning_fg),
+                            .size(px(14.0))
+                            .text_color(p.banner_warning_fg),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
-                            .text_color(palette.banner_warning_fg)
+                            .text_size(px(12.0))
+                            .text_color(p.banner_warning_fg)
                             .child(format!("Offline — showing saved catalog: {err}")),
                     ),
             )
@@ -823,9 +756,9 @@ pub fn render_settings(
         !app_update.checking && app_update.info.as_ref().is_some_and(|i| !i.has_update);
     let update_progress = app_update.progress.as_ref();
     let update_pct = update_progress
-        .map(|p| {
-            if p.percent.is_finite() {
-                p.percent.clamp(0.0, 100.0)
+        .map(|prog| {
+            if prog.percent.is_finite() {
+                prog.percent.clamp(0.0, 100.0)
             } else {
                 0.0
             }
@@ -833,18 +766,18 @@ pub fn render_settings(
         .unwrap_or(0.0);
     let update_status = match update_progress {
         Some(_) if update_pct >= 100.0 => "Verifying checksum & preparing restart…".to_string(),
-        Some(p) if p.total_bytes > 0 => format!(
+        Some(prog) if prog.total_bytes > 0 => format!(
             "Downloading update… {}% · {} / {} · {} · {}",
             update_pct.round() as u32,
-            format_bytes(p.bytes_downloaded),
-            format_bytes(p.total_bytes),
-            format_speed(p.speed_bytes_per_sec),
-            format_eta(p.eta_seconds),
+            format_bytes(prog.bytes_downloaded),
+            format_bytes(prog.total_bytes),
+            format_speed(prog.speed_bytes_per_sec),
+            format_eta(prog.eta_seconds),
         ),
-        Some(p) => format!(
+        Some(prog) => format!(
             "Downloading update… {} · {}",
-            format_bytes(p.bytes_downloaded),
-            format_speed(p.speed_bytes_per_sec),
+            format_bytes(prog.bytes_downloaded),
+            format_speed(prog.speed_bytes_per_sec),
         ),
         None => "Preparing download…".to_string(),
     };
@@ -862,238 +795,292 @@ pub fn render_settings(
         }
     });
 
-    let about_card = v_flex()
-        .rounded(theme::RADIUS_CARD)
-        .bg(palette.surface_card)
-        .border_1()
-        .border_color(palette.card_border)
-        .overflow_hidden()
+    let about_state_pill = if app_update.checking {
+        Some(controls::state_pill(
+            "about-upd-spin",
+            "Checking…",
+            StateTone::Busy,
+            &p,
+        ))
+    } else if up_to_date {
+        Some(controls::state_pill(
+            "about-upd-ok",
+            "Up to date",
+            StateTone::Ok,
+            &p,
+        ))
+    } else if update_info.is_some() {
+        Some(controls::state_pill(
+            "about-upd-avail",
+            "Update available",
+            StateTone::Warn,
+            &p,
+        ))
+    } else {
+        None
+    };
+
+    let about_section = v_flex()
+        .gap(px(CARD_GAP))
         .child(
-            h_flex()
-                .px_5()
-                .py_4()
-                .gap_3()
-                .justify_between()
-                .items_center()
+            v_flex()
+                .rounded(theme::RADIUS_CARD)
+                .bg(p.layer)
+                .border_1()
+                .border_color(p.stroke)
+                .overflow_hidden()
                 .child(
                     h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_3()
+                        .px(px(16.0))
+                        .py(px(14.0))
+                        .gap(px(16.0))
+                        .justify_between()
                         .items_center()
+                        .flex_wrap()
                         .child(
-                            img(crate::APP_ICON_ASSET_PATH)
-                                .size(px(36.0))
-                                .flex_shrink_0()
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .gap_0p5()
+                            h_flex()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .gap(px(16.0))
+                                .items_center()
                                 .child(
-                                    div()
-                                        .font_family(mono_family.clone())
-                                        .text_size(rems(0.95))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child(format!("Rainstaller v{APP_VERSION}")),
+                                    img(crate::APP_ICON_ASSET_PATH)
+                                        .size(px(32.0))
+                                        .flex_shrink_0()
+                                        .object_fit(ObjectFit::Contain),
                                 )
-                                .child(div().text_size(rems(0.84)).text_color(muted_fg).child(
-                                    "Installs mods directly into the game folder. Disabled mods and original backups stay in <game>/.rainstaller/.",
-                                )),
-                        ),
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .font_family(mono_family.clone())
+                                                .text_size(px(13.0))
+                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .text_color(p.ink)
+                                                .child(format!("Rainstaller v{APP_VERSION}")),
+                                        )
+                                        .child(
+                                            div().text_size(px(12.0)).text_color(p.muted).child(
+                                                "Installs mods directly into the game folder. Disabled mods and backups stay in <game>/.rainstaller/.",
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .when_some(about_state_pill, |this, pill| this.child(pill)),
                 )
                 .child(
                     h_flex()
-                        .flex_shrink_0()
-                        .gap_2()
+                        .min_h(px(52.0))
+                        .pl(px(64.0))
+                        .pr(px(16.0))
+                        .py(px(8.0))
+                        .border_t_1()
+                        .border_color(p.stroke)
+                        .justify_between()
                         .items_center()
-                        .when(up_to_date, |this| {
-                            this.child(mod_list::pill(
-                                "Up to date",
-                                palette.badge_success_bg,
-                                palette.badge_success_fg,
-                                cx,
-                            ))
-                        })
+                        .gap(px(12.0))
+                        .flex_wrap()
                         .child(
-                            Button::new("check-for-updates")
-                                .outline()
-                                                                .icon(IconName::RefreshCw)
-                                .label(if app_update.checking {
-                                    "Checking…"
+                            div().text_size(px(12.0)).text_color(p.muted).child(
+                                if let Some(info) = update_info {
+                                    format!("Latest release: {}", format_version(&info.latest_version))
                                 } else {
-                                    "Check for updates"
-                                })
-                                .loading(app_update.checking)
-                                .disabled(app_update.checking || app_update.applying)
-                                .on_click(move |_, _, cx| {
-                                    check_update_view.update(cx, |this, cx| {
-                                        this.check_for_update(cx);
-                                    });
-                                }),
-                        ),
-                ),
-        )
-        .when_some(update_info, |this, info| {
-            let latest_label = format!("Update available: {}", format_version(&info.latest_version));
-            this.child(
-                v_flex()
-                    .px_5()
-                    .py_4()
-                    .gap_2p5()
-                    .border_t_1()
-                    .border_color(palette.divider)
-                    .opacity(upd_avail_t)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .gap_3()
-                            .child(mod_list::pill(
-                                latest_label,
-                                palette.badge_warning_bg,
-                                palette.badge_warning_fg,
-                                cx,
-                            ))
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .when(app_update.applying, |this| {
-                                        let cancel_view = cancel_update_view.clone();
-                                        this.child(
-                                            Button::new("cancel-app-update")
-                                                .ghost()
-                                                                                                .label("Cancel")
-                                                .on_click(move |_, _, cx| {
-                                                    cancel_view.update(cx, |this, cx| {
-                                                        this.cancel_app_update(cx);
-                                                    });
-                                                }),
+                                    "Checks GitHub Releases with SHA-256 verification.".to_string()
+                                },
+                            ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .items_center()
+                                .when(app_update.applying, |this| {
+                                    let cancel_view = cancel_update_view.clone();
+                                    this.child(
+                                        controls::button(
+                                            "cancel-app-update",
+                                            "Cancel",
+                                            None,
+                                            Tone::Ghost,
+                                            false,
+                                            false,
+                                            &p,
                                         )
-                                    })
-                                    .child(
-                                        Button::new("apply-app-update")
-                                            .primary()
-                                                                                        .icon(IconName::Download)
-                                            .label(if app_update.applying {
+                                        .on_click(move |_, _, cx| {
+                                            cancel_view.update(cx, |this, cx| {
+                                                this.cancel_app_update(cx);
+                                            });
+                                        }),
+                                    )
+                                })
+                                .when(update_info.is_some(), |this| {
+                                    this.child(
+                                        controls::button(
+                                            "apply-app-update",
+                                            if app_update.applying {
                                                 "Updating…"
                                             } else {
                                                 "Download & install"
-                                            })
-                                            .loading(app_update.applying)
-                                            .disabled(app_update.applying)
-                                            .on_click(move |_, _, cx| {
-                                                apply_update_view.update(cx, |this, cx| {
-                                                    this.apply_app_update(cx);
-                                                });
-                                            }),
-                                    ),
+                                            },
+                                            Some(IconName::Download),
+                                            Tone::Accent,
+                                            app_update.applying,
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            apply_update_view.update(cx, |this, cx| {
+                                                this.apply_app_update(cx);
+                                            });
+                                        }),
+                                    )
+                                })
+                                .child(
+                                    controls::button(
+                                        "check-for-updates",
+                                        if app_update.checking {
+                                            "Checking…"
+                                        } else {
+                                            "Check for updates"
+                                        },
+                                        Some(IconName::RefreshCw),
+                                        Tone::Plain,
+                                        app_update.checking,
+                                        app_update.applying,
+                                        &p,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        check_update_view.update(cx, |this, cx| {
+                                            this.check_for_update(cx);
+                                        });
+                                    }),
+                                ),
+                        ),
+                )
+                .when_some(update_info, |this, _| {
+                    this.when(
+                        update_notes_preview.is_some() || app_update.applying,
+                        |this| {
+                            this.child(
+                                v_flex()
+                                    .px(px(16.0))
+                                    .py(px(12.0))
+                                    .gap(px(10.0))
+                                    .border_t_1()
+                                    .border_color(p.stroke)
+                                    .opacity(upd_avail_t)
+                                    .when_some(update_notes_preview.clone(), |this, notes| {
+                                        this.child(
+                                            div()
+                                                .id("app-update-notes")
+                                                .max_h(px(120.0))
+                                                .overflow_y_scrollbar()
+                                                .text_size(px(12.0))
+                                                .text_color(p.muted)
+                                                .child(notes),
+                                        )
+                                    })
+                                    .when(app_update.applying, |this| {
+                                        this.child(
+                                            v_flex()
+                                                .gap(px(6.0))
+                                                .opacity(upd_prog_t)
+                                                .child(
+                                                    Progress::new("app-update-progress")
+                                                        .with_size(Size::XSmall)
+                                                        .color(p.accent)
+                                                        .value(update_pct as f32)
+                                                        .loading(update_progress.is_none()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(mono_family.clone())
+                                                        .font_features(theme::tabular())
+                                                        .text_size(px(11.0))
+                                                        .text_color(p.accent)
+                                                        .child(update_status.clone()),
+                                                ),
+                                        )
+                                    }),
+                            )
+                        },
+                    )
+                })
+                .when_some(app_update.error.as_deref(), |this, err| {
+                    let tip = format!("Update error: {err}");
+                    this.child(
+                        h_flex()
+                            .id("settings-upd-err-banner")
+                            .px(px(16.0))
+                            .py(px(10.0))
+                            .gap(px(8.0))
+                            .items_center()
+                            .border_t_1()
+                            .border_color(p.stroke)
+                            .bg(p.banner_danger_bg)
+                            .opacity(upd_err_t)
+                            .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(px(14.0))
+                                    .text_color(p.banner_danger_fg),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .text_color(p.banner_danger_fg)
+                                    .child(format!("Update error: {err}")),
                             ),
                     )
-                    .when_some(update_notes_preview.clone(), |this, notes| {
-                        this.child(
-                            div()
-                                .id("app-update-notes")
-                                .max_h(px(120.0))
-                                .overflow_y_scrollbar()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(notes),
-                        )
-                    })
-                    .when(app_update.applying, |this| {
-                        this.child(
-                            v_flex()
-                                .gap_1p5()
-                                .opacity(upd_prog_t)
-                                .child(
-                                    Progress::new("app-update-progress")
-                                        .with_size(Size::XSmall)
-                                        .color(cx.theme().primary)
-                                        .value(update_pct as f32)
-                                        .loading(update_progress.is_none()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(mono_family.clone())
-                                        .text_xs()
-                                        .text_color(cx.theme().primary)
-                                        .child(update_status.clone()),
-                                ),
-                        )
-                    }),
-            )
-        })
-        .when_some(app_update.error.as_deref(), |this, err| {
-            let tip = format!("Update error: {err}");
-            this.child(
-                h_flex()
-                    .id("settings-upd-err-banner")
-                    .px_5()
-                    .py_2p5()
-                    .gap_2()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(palette.divider)
-                    .bg(palette.banner_danger_bg)
-                    .opacity(upd_err_t)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .xsmall()
-                            .text_color(palette.banner_danger_fg),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(palette.banner_danger_fg)
-                            .child(format!("Update error: {err}")),
-                    ),
-            )
-        })
+                }),
+        )
         .child(
             v_flex()
-                .px_5()
-                .py_4()
-                .gap_3()
-                .border_t_1()
-                .border_color(palette.divider)
+                .px(px(16.0))
+                .py(px(14.0))
+                .gap(px(10.0))
+                .rounded(theme::RADIUS_CARD)
+                .bg(p.layer)
+                .border_1()
+                .border_color(p.stroke)
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap(px(16.0))
                         .items_center()
-                        .child(icon_tile(
-                            IconName::Keyboard,
-                            muted_fg,
-                            palette.surface_subtle,
-                            palette.divider,
-                        ))
                         .child(
                             div()
-                                .text_size(rems(0.95))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
+                                .w(px(20.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::Keyboard).size(px(20.0)).text_color(p.ink),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .text_color(p.ink)
                                 .child("Keyboard shortcuts"),
                         ),
                 )
                 .child(
                     v_flex()
-                        .gap_2p5()
-                        .pl_12()
-                        .child(shortcut_row("Refresh catalog", &["Ctrl+R"], muted_fg, fg))
-                        .child(shortcut_row("Open settings", &["Ctrl+,"], muted_fg, fg))
-                        .child(shortcut_row("Search mods", &["/", "Ctrl+F"], muted_fg, fg))
-                        .child(shortcut_row("Toggle sidebar", &["Ctrl+B"], muted_fg, fg))
+                        .gap(px(8.0))
+                        .pl(px(36.0))
+                        .child(shortcut_row("Refresh catalog", &["Ctrl+R"], &p))
+                        .child(shortcut_row("Open settings", &["Ctrl+,"], &p))
+                        .child(shortcut_row("Search mods", &["/", "Ctrl+F"], &p))
+                        .child(shortcut_row("Toggle sidebar", &["Ctrl+B"], &p))
                         .child(shortcut_row(
                             "Dismiss dialog, inspector, or settings",
                             &["Esc"],
-                            muted_fg,
-                            fg,
+                            &p,
                         )),
                 ),
         );
@@ -1110,76 +1097,59 @@ pub fn render_settings(
                 .w_full()
                 .max_w(px(860.0))
                 .mx_auto()
-                .px_8()
-                .pt_6()
-                .pb_12()
-                .gap_6()
+                .px(px(24.0))
+                .pt(px(16.0))
+                .pb(px(36.0))
                 .child(
                     v_flex()
-                        .gap_1()
+                        .gap(px(4.0))
+                        .mb(px(16.0))
                         .child(
                             div()
-                                .text_size(rems(1.64))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
+                                .font_family(theme::DISPLAY_FONT)
+                                .text_size(px(24.0))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .text_color(p.ink)
                                 .child("Settings"),
                         )
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(muted_fg)
+                                .text_size(px(13.0))
+                                .text_color(p.muted)
                                 .child("Configure appearance, game folders, and catalog source."),
                         ),
                 )
-                .child(
-                    v_flex()
-                        .child(section_heading("Appearance", fg))
-                        .child(appearance_card),
-                )
-                .child(
-                    v_flex()
-                        .child(section_heading("Game Folders", fg))
-                        .child(folders_card),
-                )
-                .child(
-                    v_flex()
-                        .child(section_heading("Catalog Source", fg))
-                        .child(catalog_card),
-                )
-                .child(
-                    v_flex()
-                        .child(section_heading("About", fg))
-                        .child(about_card),
-                ),
+                .child(section_heading("Appearance", true, &p))
+                .child(appearance_section)
+                .child(section_heading("Game Folders", false, &p))
+                .child(folders_section)
+                .child(section_heading("Catalog Source", false, &p))
+                .child(catalog_card)
+                .child(section_heading("About", false, &p))
+                .child(about_section),
         )
 }
 
-fn shortcut_row(
-    desc: &'static str,
-    keys: &[&'static str],
-    muted_fg: Hsla,
-    fg: Hsla,
-) -> impl IntoElement {
+fn shortcut_row(desc: &'static str, keys: &[&'static str], p: &ShellPalette) -> impl IntoElement {
     h_flex()
         .justify_between()
         .items_center()
         .gap_4()
-        .child(div().text_sm().text_color(fg).child(desc))
+        .child(div().text_size(px(13.0)).text_color(p.ink).child(desc))
         .child(
             h_flex()
-                .gap_1()
+                .gap(px(4.0))
                 .items_center()
                 .children(keys.iter().enumerate().flat_map(|(ix, key)| {
                     let sep = (ix > 0).then(|| {
                         div()
-                            .text_xs()
-                            .text_color(muted_fg)
+                            .text_size(px(11.0))
+                            .text_color(p.faint)
                             .child("or")
                             .into_any_element()
                     });
-                    sep.into_iter().chain(std::iter::once(
-                        Kbd::label(*key).outline().into_any_element(),
-                    ))
+                    sep.into_iter()
+                        .chain(std::iter::once(controls::keycap(key, p).into_any_element()))
                 })),
         )
 }

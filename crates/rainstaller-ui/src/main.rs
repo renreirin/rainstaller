@@ -2,6 +2,7 @@
 
 mod action_dialog;
 mod bridge;
+mod controls;
 mod game_header;
 mod inspector;
 mod mod_list;

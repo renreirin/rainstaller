@@ -1,18 +1,11 @@
 use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, Styled as _, Window,
-    assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _, h_flex,
-        input::{Input, InputState},
-        kbd::Kbd,
-    },
-    div,
-    prelude::FluentBuilder as _,
-    px,
+    component::{h_flex, input::InputState},
+    div, px,
 };
 
 use crate::{
-    segmented,
+    controls, segmented,
     state::{AppModel, GameCounts, ModFilter},
     window::RainstallerWindow,
 };
@@ -25,23 +18,18 @@ pub fn render_mod_toolbar(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let (filter, search_empty) = {
-        let app = app_entity.read(cx);
-        (app.filter, app.search_query.is_empty())
-    };
+    let filter = app_entity.read(cx).filter;
     let selected_index = match filter {
         ModFilter::All => 0,
         ModFilter::Installed => 1,
         ModFilter::Updates => 2,
     };
-    let muted_fg = cx.theme().muted_foreground;
 
     h_flex()
         .w_full()
         .min_w_0()
-        .px_7()
-        .pt_1()
-        .pb_4()
+        .px(px(16.0))
+        .pb(px(10.0))
         .flex_wrap()
         .justify_between()
         .items_center()
@@ -69,13 +57,10 @@ pub fn render_mod_toolbar(
             cx,
         )))
         .child(
-            div().flex_1().min_w(px(180.0)).max_w(px(300.0)).child(
-                Input::new(search_input)
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).small().text_color(muted_fg))
-                    .when(search_empty, |input| {
-                        input.suffix(Kbd::label("/").outline())
-                    }),
-            ),
+            div()
+                .flex_1()
+                .min_w(px(180.0))
+                .max_w(px(300.0))
+                .child(controls::search_field(search_input, window, cx)),
         )
 }
