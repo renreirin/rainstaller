@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, rems,
+    px,
 };
 use rainstaller_core::ModStatus;
 
@@ -27,7 +27,7 @@ use crate::{
     window::RainstallerWindow,
 };
 
-pub const INSPECTOR_WIDTH: Pixels = px(380.0);
+pub const INSPECTOR_WIDTH: Pixels = px(400.0);
 
 pub fn render_inspector(
     view: Entity<RainstallerWindow>,
@@ -156,8 +156,8 @@ pub fn render_inspector(
     let header = v_flex()
         .flex_shrink_0()
         .px_5()
-        .py_4()
-        .gap_2p5()
+        .py_5()
+        .gap_3()
         .child(
             h_flex()
                 .items_start()
@@ -171,8 +171,8 @@ pub fn render_inspector(
                         .items_start()
                         .child(
                             h_flex()
-                                .w(px(36.0))
-                                .h(px(36.0))
+                                .w(px(42.0))
+                                .h(px(42.0))
                                 .flex_shrink_0()
                                 .rounded(theme::RADIUS_PILL)
                                 .bg(tile_bg)
@@ -182,7 +182,7 @@ pub fn render_inspector(
                                 .justify_center()
                                 .child(
                                     Icon::new(mod_list::role_icon(item.role.as_deref()))
-                                        .small()
+                                        .size(px(20.0))
                                         .text_color(tile_fg),
                                 ),
                         )
@@ -227,7 +227,7 @@ pub fn render_inspector(
                 .child(
                     Button::new("close-inspector")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Close)
                         .tooltip("Close inspector (Esc)")
                         .on_click(move |_, _, cx| {
@@ -387,7 +387,7 @@ pub fn render_inspector(
                 .text_color(muted_fg)
                 .child("About"),
         )
-        .child(div().text_size(rems(0.9)).text_color(fg).child(about_text))
+        .child(div().text_sm().text_color(fg).child(about_text))
         .when(!item.tags.is_empty(), |this| {
             this.child(
                 h_flex()
@@ -481,8 +481,8 @@ pub fn render_inspector(
                     )))
                     .w_full()
                     .px_4()
-                    .py_2p5()
-                    .gap_2p5()
+                    .py_3()
+                    .gap_3()
                     .items_center()
                     .justify_between()
                     .when(ix > 0, |this| {
@@ -505,25 +505,25 @@ pub fn render_inspector(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2p5()
+                        .gap_3()
                         .items_center()
                         .child(
                             h_flex()
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(px(30.0))
+                                .h(px(30.0))
                                 .flex_shrink_0()
                                 .rounded(cx.theme().radius)
                                 .bg(palette.surface_subtle)
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(dep_icon).xsmall().text_color(muted_fg)),
+                                .child(Icon::new(dep_icon).small().text_color(muted_fg)),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(fg)
                                 .child(dep_name),
@@ -538,7 +538,7 @@ pub fn render_inspector(
                         .when(clickable, |this| {
                             this.child(
                                 Icon::new(IconName::ChevronRight)
-                                    .xsmall()
+                                    .small()
                                     .text_color(muted_fg),
                             )
                         }),
@@ -558,7 +558,7 @@ pub fn render_inspector(
                     .id(SharedString::from(format!("insp-files-toggle-{}", item.id)))
                     .w_full()
                     .px_4()
-                    .py_2p5()
+                    .py_3()
                     .justify_between()
                     .items_center()
                     .cursor_pointer()
@@ -592,7 +592,7 @@ pub fn render_inspector(
                         } else {
                             IconName::ChevronRight
                         })
-                        .xsmall()
+                        .small()
                         .text_color(muted_fg),
                     ),
             )
@@ -797,7 +797,6 @@ pub fn render_inspector(
                     .child(
                         Button::new(SharedString::from(format!("insp-verify-{}", item.id)))
                             .outline()
-                            .small()
                             .w_full()
                             .justify_start()
                             .icon(IconName::ShieldCheck)
@@ -814,7 +813,6 @@ pub fn render_inspector(
                     .child(
                         Button::new(SharedString::from(format!("insp-maint-repair-{}", item.id)))
                             .outline()
-                            .small()
                             .w_full()
                             .justify_start()
                             .icon(IconName::Wrench)
@@ -831,7 +829,6 @@ pub fn render_inspector(
                     .child(
                         Button::new(SharedString::from(format!("insp-uninstall-{}", item.id)))
                             .danger()
-                            .small()
                             .w_full()
                             .justify_start()
                             .icon(IconName::Trash)
@@ -870,9 +867,9 @@ pub fn render_inspector(
                             .id("inspector-scroll")
                             .flex_1()
                             .min_h_0()
-                            .px_4()
-                            .pb_5()
-                            .gap_3()
+                            .px_5()
+                            .pb_6()
+                            .gap_3p5()
                             .overflow_y_scrollbar()
                             .child(status_card)
                             .child(about_card)

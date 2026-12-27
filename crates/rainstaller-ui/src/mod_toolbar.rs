@@ -35,13 +35,13 @@ pub fn render_mod_toolbar(
     h_flex()
         .w_full()
         .min_w_0()
-        .px_6()
+        .px_7()
         .pt_1()
         .pb_4()
         .flex_wrap()
         .justify_between()
         .items_center()
-        .gap_x_3()
+        .gap_x_4()
         .gap_y_2()
         .child(
             div().flex_shrink_0().child(
@@ -64,11 +64,10 @@ pub fn render_mod_toolbar(
             ),
         )
         .child(
-            div().flex_1().min_w(px(150.0)).max_w(px(260.0)).child(
+            div().flex_1().min_w(px(180.0)).max_w(px(300.0)).child(
                 Input::new(search_input)
-                    .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg))
+                    .prefix(Icon::new(IconName::Search).small().text_color(muted_fg))
                     .when(search_empty, |input| {
                         input.suffix(Kbd::label("/").outline())
                     }),

@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    PathPromptOptions, Render, Styled as _, StyledImage as _, Subscription, Task,
+    UniformListScrollHandle, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
@@ -13,7 +14,7 @@ use gpui_kit::{
         notification::Notification,
         v_flex,
     },
-    div,
+    div, img,
     prelude::FluentBuilder as _,
     px,
 };
@@ -21,7 +22,8 @@ use rainstaller_core::{AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEve
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    action_dialog, bridge, game_header, inspector, mod_list, mod_toolbar, settings, sidebar,
+    APP_ICON_ASSET_PATH, action_dialog, bridge, game_header, inspector, mod_list, mod_toolbar,
+    settings, sidebar,
     state::{
         APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo, ModFilter,
         OpenSettings, OpsModel, PendingDialog, RefreshCatalog, ToggleSidebar, WorkspaceView,
@@ -1818,6 +1820,8 @@ impl RainstallerWindow {
         };
 
         TitleBar::new()
+            .h(px(42.0))
+            .pl(px(14.0))
             .bg(Hsla::transparent_black())
             .border_color(Hsla::transparent_black())
             .child(
@@ -1825,19 +1829,20 @@ impl RainstallerWindow {
                     .w_full()
                     .justify_between()
                     .items_center()
-                    .pr_2()
+                    .pr_3()
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap_2p5()
                             .items_center()
                             .child(
-                                Icon::new(IconName::Package)
-                                    .small()
-                                    .text_color(cx.theme().primary),
+                                img(APP_ICON_ASSET_PATH)
+                                    .size(px(22.0))
+                                    .flex_shrink_0()
+                                    .object_fit(ObjectFit::Contain),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().foreground)
                                     .child("Rainstaller"),
@@ -1847,8 +1852,8 @@ impl RainstallerWindow {
                         h_flex()
                             .gap_1p5()
                             .items_center()
-                            .px_2()
-                            .py_0p5()
+                            .px_2p5()
+                            .py_1()
                             .rounded(cx.theme().radius)
                             .bg(palette.surface_subtle)
                             .border_1()
@@ -1861,7 +1866,7 @@ impl RainstallerWindow {
                                 )
                             })
                             .when(!offline_icon, |this| {
-                                this.child(div().size_1p5().rounded_full().bg(status_color))
+                                this.child(div().size_2().rounded_full().bg(status_color))
                             })
                             .child(
                                 div()
@@ -1920,7 +1925,7 @@ impl RainstallerWindow {
                         .min_h_0()
                         .h_full()
                         .w_full()
-                        .max_w(px(1040.0))
+                        .max_w(px(1160.0))
                         .mx_auto()
                         .child(header_el)
                         .child(toolbar_el)

@@ -15,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 use rainstaller_core::APP_VERSION;
 
@@ -25,8 +25,8 @@ use crate::{
     window::RainstallerWindow,
 };
 
-const SIDEBAR_WIDTH: f32 = 228.0;
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 52.0;
+const SIDEBAR_WIDTH: f32 = 248.0;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 60.0;
 
 struct SidebarGameRow {
     id: String,
@@ -117,9 +117,9 @@ pub fn render_sidebar(
                 .id(SharedString::from(format!("nav-game-{game_id}")))
                 .relative()
                 .w_full()
-                .h_9()
+                .h_10()
                 .px_3()
-                .gap_2p5()
+                .gap_3()
                 .items_center()
                 .when(collapsed, |this| {
                     this.justify_center()
@@ -144,7 +144,7 @@ pub fn render_sidebar(
                             .child(
                                 div()
                                     .w(px(3.0))
-                                    .h(px(16.0 * active_t))
+                                    .h(px(18.0 * active_t))
                                     .rounded_full()
                                     .bg(primary)
                                     .opacity(active_t),
@@ -159,12 +159,12 @@ pub fn render_sidebar(
                 })
                 .child(
                     h_flex()
-                        .gap_2p5()
+                        .gap_3()
                         .items_center()
                         .when(!collapsed, |this| this.flex_1().min_w_0())
                         .child(
                             Icon::new(IconName::Gamepad2)
-                                .small()
+                                .size(px(18.0))
                                 .text_color(if is_active { fg } else { muted_fg }),
                         )
                         .when(!collapsed, |this| {
@@ -173,7 +173,7 @@ pub fn render_sidebar(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_base()
+                                    .text_size(rems(0.92))
                                     .font_weight(if is_active {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -195,7 +195,7 @@ pub fn render_sidebar(
                                 .when(game.installed > 0, |this| {
                                     this.child(
                                         div()
-                                            .px_1p5()
+                                            .px_2()
                                             .py_0p5()
                                             .rounded(theme::RADIUS_PILL)
                                             .bg(palette.surface_subtle)
@@ -254,10 +254,10 @@ pub fn render_sidebar(
         .w(width)
         .flex_shrink_0()
         .h_full()
-        .px_2p5()
-        .py_3()
+        .px_3()
+        .py_3p5()
         .justify_between()
-        .gap_3()
+        .gap_3p5()
         .child(
             v_flex()
                 .flex_1()
@@ -272,7 +272,6 @@ pub fn render_sidebar(
                         .child(
                             Button::new("toggle-sidebar")
                                 .ghost()
-                                .small()
                                 .icon(IconName::PanelLeft)
                                 .tooltip("Toggle sidebar (Ctrl+B)")
                                 .on_click(move |_, _, cx| {
@@ -295,7 +294,7 @@ pub fn render_sidebar(
                     v_flex()
                         .flex_1()
                         .min_h_0()
-                        .gap_1()
+                        .gap_1p5()
                         .overflow_hidden()
                         .when(no_games && !collapsed, |this| {
                             this.child(div().px_2p5().py_2().text_xs().text_color(muted_fg).child(
@@ -329,21 +328,21 @@ pub fn render_sidebar(
                                     Tooltip::new(tip.clone()).build(window, cx)
                                 })
                             })
-                            .when(!collapsed, |this| this.justify_between().px_2p5())
-                            .py_1p5()
-                            .gap_1p5()
+                            .when(!collapsed, |this| this.justify_between().px_3())
+                            .py_2()
+                            .gap_2()
                             .rounded(theme::RADIUS_PILL)
                             .bg(palette.accent_soft_bg)
                             .border_1()
                             .border_color(palette.active_nav_border)
                             .child(
                                 h_flex()
-                                    .gap_1p5()
+                                    .gap_2()
                                     .items_center()
                                     .min_w_0()
                                     .child(
                                         Icon::new(IconName::ArrowDownToLine)
-                                            .xsmall()
+                                            .small()
                                             .text_color(primary),
                                     )
                                     .when(!collapsed, |this| {
@@ -382,9 +381,9 @@ pub fn render_sidebar(
                                 .id("nav-settings")
                                 .relative()
                                 .w_full()
-                                .h_9()
+                                .h_10()
                                 .px_3()
-                                .gap_2p5()
+                                .gap_3()
                                 .items_center()
                                 .when(collapsed, |this| {
                                     this.justify_center().tooltip(|window, cx| {
@@ -409,7 +408,7 @@ pub fn render_sidebar(
                                             .child(
                                                 div()
                                                     .w(px(3.0))
-                                                    .h(px(16.0 * settings_t))
+                                                    .h(px(18.0 * settings_t))
                                                     .rounded_full()
                                                     .bg(primary)
                                                     .opacity(settings_t),
@@ -423,7 +422,7 @@ pub fn render_sidebar(
                                 })
                                 .child(
                                     Icon::new(IconName::Settings)
-                                        .small()
+                                        .size(px(18.0))
                                         .text_color(if settings_active { fg } else { muted_fg }),
                                 )
                                 .when(!collapsed, |this| {
@@ -432,7 +431,7 @@ pub fn render_sidebar(
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_base()
+                                            .text_size(rems(0.92))
                                             .font_weight(if settings_active {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -446,7 +445,7 @@ pub fn render_sidebar(
                         .when(!collapsed, |this| {
                             this.child(
                                 div()
-                                    .px_2p5()
+                                    .px_3()
                                     .font_family(mono_family)
                                     .text_xs()
                                     .text_color(muted_fg)

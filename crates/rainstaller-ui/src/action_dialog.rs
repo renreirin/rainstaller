@@ -7,7 +7,7 @@ use gpui_kit::{
     App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window,
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         dialog::{DialogEntrance, DialogFooter, DialogId},
@@ -96,7 +96,7 @@ pub fn open_pending_dialog(
         let on_close_id = Rc::clone(&on_close_slot);
 
         let base = dialog
-            .width(px(460.0))
+            .width(px(480.0))
             .centered()
             .entrance(DialogEntrance::FadeSlide)
             .overlay_closable(true)
@@ -126,8 +126,7 @@ pub fn open_pending_dialog(
             let entity = dismiss_entity.clone();
             Button::new(id)
                 .outline()
-                .small()
-                .label(label)
+                                .label(label)
                 .on_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| {
                         this.dismiss_pending_dialog(cx);
@@ -187,8 +186,7 @@ pub fn open_pending_dialog(
                             .child(
                                 Button::new("dlg-confirm-dep-disable")
                                     .danger()
-                                    .small()
-                                    .label(format!("Disable all {total}"))
+                                                                        .label(format!("Disable all {total}"))
                                     .on_click(move |_, _, cx| {
                                         let gid = confirm_gid.clone();
                                         let mid = confirm_mid.clone();
@@ -255,8 +253,7 @@ pub fn open_pending_dialog(
                             .child(
                                 Button::new("dlg-confirm-dep-uninstall")
                                     .danger()
-                                    .small()
-                                    .label(format!("Uninstall all {total}"))
+                                                                        .label(format!("Uninstall all {total}"))
                                     .on_click(move |_, _, cx| {
                                         let gid = confirm_gid.clone();
                                         let mid = confirm_mid.clone();
@@ -375,8 +372,7 @@ pub fn open_pending_dialog(
                             .child(
                                 Button::new("dlg-enable-all-deps")
                                     .primary()
-                                    .small()
-                                    .label("Enable all")
+                                                                        .label("Enable all")
                                     .on_click(move |_, _, cx| {
                                         let gid = confirm_gid.clone();
                                         let mid = confirm_mid.clone();
@@ -531,8 +527,7 @@ pub fn open_pending_dialog(
                             .child(
                                 Button::new("dlg-confirm-uninstall")
                                     .danger()
-                                    .small()
-                                    .label("Uninstall")
+                                                                        .label("Uninstall")
                                     .on_click(move |_, _, cx| {
                                         let gid = confirm_gid.clone();
                                         let mid = confirm_mid.clone();
@@ -620,8 +615,7 @@ pub fn open_pending_dialog(
                             .child(
                                 Button::new("dlg-confirm-folder-switch")
                                     .primary()
-                                    .small()
-                                    .label("Disable mods & switch folder")
+                                                                        .label("Disable mods & switch folder")
                                     .on_click(move |_, _, cx| {
                                         let gid = confirm_gid.clone();
                                         let target = confirm_target.clone();
@@ -648,8 +642,7 @@ pub fn open_pending_dialog(
                         DialogFooter::new().child(
                             Button::new("dlg-unmanaged-ok")
                                 .primary()
-                                .small()
-                                .label("Got it")
+                                                                .label("Got it")
                                 .on_click(move |_, _, cx| {
                                     got_it_entity.update(cx, |this, cx| {
                                         this.dismiss_pending_dialog(cx);

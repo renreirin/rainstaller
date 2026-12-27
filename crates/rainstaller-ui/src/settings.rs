@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use gpui_kit::{
-    App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _,
+    App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, SharedString, Styled as _, StyledImage as _,
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
@@ -16,7 +16,7 @@ use gpui_kit::{
         tab::{Tab, TabBar},
         v_flex,
     },
-    div,
+    div, img,
     prelude::FluentBuilder as _,
     px, rems,
 };
@@ -45,7 +45,7 @@ fn format_fetched_at(raw: Option<&str>) -> String {
 fn section_heading(title: &'static str, fg: Hsla) -> impl IntoElement {
     div()
         .px_1()
-        .mb_2()
+        .mb_2p5()
         .text_base()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
@@ -54,8 +54,8 @@ fn section_heading(title: &'static str, fg: Hsla) -> impl IntoElement {
 
 fn icon_tile(icon: IconName, icon_color: Hsla, bg: Hsla, border: Hsla) -> impl IntoElement {
     h_flex()
-        .w(px(32.0))
-        .h(px(32.0))
+        .w(px(36.0))
+        .h(px(36.0))
         .flex_shrink_0()
         .rounded(theme::RADIUS_PILL)
         .bg(bg)
@@ -63,7 +63,7 @@ fn icon_tile(icon: IconName, icon_color: Hsla, bg: Hsla, border: Hsla) -> impl I
         .border_color(border)
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).small().text_color(icon_color))
+        .child(Icon::new(icon).size(px(18.0)).text_color(icon_color))
 }
 
 pub fn render_settings(
@@ -145,8 +145,8 @@ pub fn render_settings(
         .overflow_hidden()
         .child(
             h_flex()
-                .px_4()
-                .py_3p5()
+                .px_5()
+                .py_4()
                 .justify_between()
                 .items_center()
                 .gap_4()
@@ -168,14 +168,14 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(rems(0.95))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Theme"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(rems(0.9))
+                                        .text_size(rems(0.84))
                                         .text_color(muted_fg)
                                         .child("Match Windows or choose a fixed mode"),
                                 ),
@@ -202,8 +202,8 @@ pub fn render_settings(
         )
         .child(
             h_flex()
-                .px_4()
-                .py_3p5()
+                .px_5()
+                .py_4()
                 .border_t_1()
                 .border_color(palette.divider)
                 .justify_between()
@@ -227,20 +227,20 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(rems(0.95))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Window backdrop"),
                                 )
                                 .child(
-                                    div().text_size(rems(0.9)).text_color(muted_fg).child(
+                                    div().text_size(rems(0.84)).text_color(muted_fg).child(
                                         "Windows 11 translucent surface material",
                                     ),
                                 )
                                 .when(effective != requested, |this| {
                                     this.child(
                                         div()
-                                            .text_size(rems(0.84))
+                                            .text_xs()
                                             .text_color(warning)
                                             .child(format!("Using {} (fallback)", effective.label())),
                                     )
@@ -268,8 +268,8 @@ pub fn render_settings(
         )
         .child(
             h_flex()
-                .px_4()
-                .py_3p5()
+                .px_5()
+                .py_4()
                 .border_t_1()
                 .border_color(palette.divider)
                 .justify_between()
@@ -293,20 +293,20 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(rems(0.95))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Animations"),
                                 )
                                 .child(
-                                    div().text_size(rems(0.9)).text_color(muted_fg).child(
+                                    div().text_size(rems(0.84)).text_color(muted_fg).child(
                                         "Subtle ease-out transitions for navigation, toggles, and panels",
                                     ),
                                 )
                                 .when(os_reduced, |this| {
                                     this.child(
                                         div()
-                                            .text_size(rems(0.84))
+                                            .text_xs()
                                             .text_color(warning)
                                             .child("Paused while Windows animation effects are off"),
                                     )
@@ -336,9 +336,9 @@ pub fn render_settings(
         .when(games.is_empty(), |this| {
             this.child(
                 h_flex()
-                    .px_4()
+                    .px_5()
                     .py_4()
-                    .gap_3()
+                    .gap_4()
                     .items_center()
                     .child(icon_tile(
                         IconName::FolderOpen,
@@ -404,8 +404,8 @@ pub fn render_settings(
                 let reset_gid = game.id.clone();
 
                 h_flex()
-                    .px_4()
-                    .py_3p5()
+                    .px_5()
+                    .py_4()
                     .gap_3()
                     .items_center()
                     .justify_between()
@@ -431,7 +431,7 @@ pub fn render_settings(
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_base()
+                                                    .text_size(rems(0.95))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(fg)
                                                     .child(game.name.clone()),
@@ -456,7 +456,7 @@ pub fn render_settings(
                                             .min_w_0()
                                             .truncate()
                                             .font_family(mono_family.clone())
-                                            .text_size(rems(0.85))
+                                            .text_size(rems(0.82))
                                             .text_color(muted_fg)
                                             .child(path_text),
                                     ),
@@ -472,7 +472,6 @@ pub fn render_settings(
                                     game.id
                                 )))
                                 .outline()
-                                .small()
                                 .icon(IconName::FolderOpen)
                                 .label("Browse…")
                                 .on_click(
@@ -490,7 +489,6 @@ pub fn render_settings(
                                     game.id
                                 )))
                                 .outline()
-                                .small()
                                 .icon(IconName::ExternalLink)
                                 .label("Open")
                                 .disabled(open_path.is_none())
@@ -509,7 +507,6 @@ pub fn render_settings(
                                         game.id
                                     )))
                                     .ghost()
-                                    .small()
                                     .icon(IconName::RotateCcw)
                                     .label("Reset")
                                     .on_click(
@@ -534,8 +531,8 @@ pub fn render_settings(
         .overflow_hidden()
         .child(
             v_flex()
-                .px_4()
-                .py_3p5()
+                .px_5()
+                .py_4()
                 .gap_3()
                 .child(
                     h_flex()
@@ -554,14 +551,14 @@ pub fn render_settings(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(rems(0.95))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child("Catalog URL"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(rems(0.9))
+                                        .text_size(rems(0.84))
                                         .text_color(muted_fg)
                                         .child("Remote HTTPS mod catalog endpoint"),
                                 ),
@@ -575,12 +572,11 @@ pub fn render_settings(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(catalog_url_input).small()),
+                                .child(Input::new(catalog_url_input)),
                         )
                         .child(
                             Button::new("save-catalog-url")
                                 .outline()
-                                .small()
                                 .label("Save & refresh")
                                 .loading(app.catalog_loading)
                                 .disabled(app.catalog_loading)
@@ -596,13 +592,13 @@ pub fn render_settings(
         )
         .child(
             h_flex()
-                .px_4()
-                .py_3()
+                .px_5()
+                .py_3p5()
                 .border_t_1()
                 .border_color(palette.divider)
                 .justify_between()
                 .items_center()
-                .gap_3()
+                .gap_4()
                 .flex_wrap()
                 .child(
                     h_flex()
@@ -619,7 +615,7 @@ pub fn render_settings(
                         .child(
                             div()
                                 .font_family(mono_family.clone())
-                                .text_size(rems(0.85))
+                                .text_size(rems(0.82))
                                 .text_color(muted_fg)
                                 .child(counts_label),
                         )
@@ -637,7 +633,6 @@ pub fn render_settings(
                         .child(
                             Button::new("reset-catalog-url")
                                 .ghost()
-                                .small()
                                 .icon(IconName::RotateCcw)
                                 .label("Reset default")
                                 .on_click(move |_, window, cx| {
@@ -652,7 +647,6 @@ pub fn render_settings(
                         .child(
                             Button::new("settings-refresh-catalog")
                                 .outline()
-                                .small()
                                 .icon(IconName::RefreshCw)
                                 .label("Refresh")
                                 .loading(app.catalog_loading)
@@ -667,7 +661,7 @@ pub fn render_settings(
         .when_some(app.catalog_error.as_deref(), |this, err| {
             this.child(
                 h_flex()
-                    .px_4()
+                    .px_5()
                     .py_2p5()
                     .gap_2()
                     .items_center()
@@ -692,7 +686,7 @@ pub fn render_settings(
         .when_some(app.offline_error.as_deref(), |this, err| {
             this.child(
                 h_flex()
-                    .px_4()
+                    .px_5()
                     .py_2p5()
                     .gap_2()
                     .items_center()
@@ -771,8 +765,8 @@ pub fn render_settings(
         .overflow_hidden()
         .child(
             h_flex()
-                .px_4()
-                .py_3p5()
+                .px_5()
+                .py_4()
                 .gap_3()
                 .justify_between()
                 .items_center()
@@ -782,12 +776,12 @@ pub fn render_settings(
                         .min_w_0()
                         .gap_3()
                         .items_center()
-                        .child(icon_tile(
-                            IconName::Package,
-                            cx.theme().primary,
-                            palette.accent_soft_bg,
-                            palette.active_nav_border,
-                        ))
+                        .child(
+                            img(crate::APP_ICON_ASSET_PATH)
+                                .size(px(36.0))
+                                .flex_shrink_0()
+                                .object_fit(ObjectFit::Contain),
+                        )
                         .child(
                             v_flex()
                                 .min_w_0()
@@ -795,12 +789,12 @@ pub fn render_settings(
                                 .child(
                                     div()
                                         .font_family(mono_family.clone())
-                                        .text_base()
+                                        .text_size(rems(0.95))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child(format!("Rainstaller v{APP_VERSION}")),
                                 )
-                                .child(div().text_size(rems(0.9)).text_color(muted_fg).child(
+                                .child(div().text_size(rems(0.84)).text_color(muted_fg).child(
                                     "Zero-vault Managed Toggle engine — disabled mods and original backups live in <game>/.rainstaller/.",
                                 )),
                         ),
@@ -821,8 +815,7 @@ pub fn render_settings(
                         .child(
                             Button::new("check-for-updates")
                                 .outline()
-                                .small()
-                                .icon(IconName::RefreshCw)
+                                                                .icon(IconName::RefreshCw)
                                 .label(if app_update.checking {
                                     "Checking…"
                                 } else {
@@ -842,8 +835,8 @@ pub fn render_settings(
             let latest_label = format!("Update available: {}", format_version(&info.latest_version));
             this.child(
                 v_flex()
-                    .px_4()
-                    .py_3p5()
+                    .px_5()
+                    .py_4()
                     .gap_2p5()
                     .border_t_1()
                     .border_color(palette.divider)
@@ -867,8 +860,7 @@ pub fn render_settings(
                                         this.child(
                                             Button::new("cancel-app-update")
                                                 .ghost()
-                                                .small()
-                                                .label("Cancel")
+                                                                                                .label("Cancel")
                                                 .on_click(move |_, _, cx| {
                                                     cancel_view.update(cx, |this, cx| {
                                                         this.cancel_app_update(cx);
@@ -879,8 +871,7 @@ pub fn render_settings(
                                     .child(
                                         Button::new("apply-app-update")
                                             .primary()
-                                            .small()
-                                            .icon(IconName::Download)
+                                                                                        .icon(IconName::Download)
                                             .label(if app_update.applying {
                                                 "Updating…"
                                             } else {
@@ -931,7 +922,7 @@ pub fn render_settings(
         .when_some(app_update.error.as_deref(), |this, err| {
             this.child(
                 h_flex()
-                    .px_4()
+                    .px_5()
                     .py_2p5()
                     .gap_2()
                     .items_center()
@@ -955,8 +946,8 @@ pub fn render_settings(
         })
         .child(
             v_flex()
-                .px_4()
-                .py_3p5()
+                .px_5()
+                .py_4()
                 .gap_3()
                 .border_t_1()
                 .border_color(palette.divider)
@@ -972,7 +963,7 @@ pub fn render_settings(
                         ))
                         .child(
                             div()
-                                .text_base()
+                                .text_size(rems(0.95))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
                                 .child("Keyboard shortcuts"),
@@ -980,8 +971,8 @@ pub fn render_settings(
                 )
                 .child(
                     v_flex()
-                        .gap_2()
-                        .pl_10()
+                        .gap_2p5()
+                        .pl_12()
                         .child(shortcut_row("Refresh catalog", &["Ctrl+R"], muted_fg, fg))
                         .child(shortcut_row("Open settings", &["Ctrl+,"], muted_fg, fg))
                         .child(shortcut_row("Search mods", &["/", "Ctrl+F"], muted_fg, fg))
@@ -1005,9 +996,9 @@ pub fn render_settings(
         .child(
             v_flex()
                 .w_full()
-                .max_w(px(780.0))
+                .max_w(px(860.0))
                 .mx_auto()
-                .px_7()
+                .px_8()
                 .pt_6()
                 .pb_12()
                 .gap_6()
@@ -1023,7 +1014,7 @@ pub fn render_settings(
                         )
                         .child(
                             div()
-                                .text_size(rems(0.92))
+                                .text_sm()
                                 .text_color(muted_fg)
                                 .child("Configure appearance, game folders, and catalog source."),
                         ),
@@ -1061,7 +1052,7 @@ fn shortcut_row(
         .justify_between()
         .items_center()
         .gap_4()
-        .child(div().text_xs().text_color(fg).child(desc))
+        .child(div().text_sm().text_color(fg).child(desc))
         .child(
             h_flex()
                 .gap_1()

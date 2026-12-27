@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// Spacious Fluent grouped-card row height.
-pub const MOD_ROW_HEIGHT: Pixels = px(76.0);
+pub const MOD_ROW_HEIGHT: Pixels = px(84.0);
 const SKELETON_ROW_COUNT: usize = 5;
 
 struct RowSnapshot {
@@ -52,7 +52,7 @@ pub(crate) fn pill(
         .py_0p5()
         .rounded(cx.theme().radius)
         .bg(bg)
-        .text_size(rems(0.84))
+        .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .child(label.into())
@@ -71,7 +71,7 @@ pub(crate) fn mono_pill(
         .rounded(cx.theme().radius)
         .bg(bg)
         .font_family(cx.theme().mono_font_family.clone())
-        .text_size(rems(0.84))
+        .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .child(label.into())
@@ -128,7 +128,6 @@ pub(crate) fn render_contextual_action(
         return Some(
             Button::new(SharedString::from(format!("{id_prefix}-cancel-{mod_id}")))
                 .ghost()
-                .small()
                 .label("Cancel")
                 .on_click(move |_, _, cx| {
                     let mod_id = mod_id.clone();
@@ -143,7 +142,6 @@ pub(crate) fn render_contextual_action(
     if item.installed.is_none() {
         let install_view = view;
         let btn = Button::new(SharedString::from(format!("{id_prefix}-install-{mod_id}")))
-            .small()
             .label("Install")
             .disabled(item.unsupported_strategy || is_busy)
             .on_click(move |_, _, cx| {
@@ -166,7 +164,6 @@ pub(crate) fn render_contextual_action(
     if item.has_update && !item.unsupported_strategy {
         let update_view = view;
         let btn = Button::new(SharedString::from(format!("{id_prefix}-update-{mod_id}")))
-            .small()
             .label("Update")
             .disabled(is_busy)
             .on_click(move |_, _, cx| {
@@ -191,7 +188,6 @@ pub(crate) fn render_contextual_action(
         return Some(
             Button::new(SharedString::from(format!("{id_prefix}-repair-{mod_id}")))
                 .outline()
-                .small()
                 .label("Repair")
                 .disabled(is_busy)
                 .on_click(move |_, _, cx| {
@@ -231,9 +227,9 @@ pub fn render_mod_list(
                 h_flex()
                     .w_full()
                     .h(MOD_ROW_HEIGHT)
-                    .px_4()
-                    .py_3()
-                    .gap_3p5()
+                    .px_5()
+                    .py_3p5()
+                    .gap_4()
                     .items_center()
                     .justify_between()
                     .relative()
@@ -242,8 +238,8 @@ pub fn render_mod_list(
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .left(px(62.0))
-                                .right(px(16.0))
+                                .left(px(76.0))
+                                .right(px(20.0))
                                 .h(px(1.0))
                                 .bg(palette.divider),
                         )
@@ -252,12 +248,12 @@ pub fn render_mod_list(
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_3p5()
+                            .gap_4()
                             .items_center()
                             .child(
                                 Skeleton::new()
-                                    .w(px(34.0))
-                                    .h(px(34.0))
+                                    .w(px(40.0))
+                                    .h(px(40.0))
                                     .rounded(theme::RADIUS_PILL)
                                     .flex_shrink_0(),
                             )
@@ -314,15 +310,19 @@ pub fn render_mod_list(
             .justify_center()
             .child(
                 h_flex()
-                    .w(px(44.0))
-                    .h(px(44.0))
+                    .w(px(48.0))
+                    .h(px(48.0))
                     .rounded(theme::RADIUS_CARD)
                     .bg(palette.surface_subtle)
                     .border_1()
                     .border_color(palette.divider)
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(IconName::WifiOff).text_color(muted_fg)),
+                    .child(
+                        Icon::new(IconName::WifiOff)
+                            .size(px(22.0))
+                            .text_color(muted_fg),
+                    ),
             )
             .child(
                 div()
@@ -344,7 +344,6 @@ pub fn render_mod_list(
             .child(
                 Button::new("retry-catalog")
                     .primary()
-                    .small()
                     .icon(IconName::RefreshCw)
                     .label("Retry")
                     .on_click(move |_, _, cx| {
@@ -375,15 +374,19 @@ pub fn render_mod_list(
                 .justify_center()
                 .child(
                     h_flex()
-                        .w(px(44.0))
-                        .h(px(44.0))
+                        .w(px(48.0))
+                        .h(px(48.0))
                         .rounded(theme::RADIUS_CARD)
                         .bg(palette.surface_subtle)
                         .border_1()
                         .border_color(palette.divider)
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(IconName::Package).text_color(muted_fg)),
+                        .child(
+                            Icon::new(IconName::Package)
+                                .size(px(22.0))
+                                .text_color(muted_fg),
+                        ),
                 )
                 .child(
                     div()
@@ -407,8 +410,8 @@ pub fn render_mod_list(
                 .justify_center()
                 .child(
                     h_flex()
-                        .w(px(44.0))
-                        .h(px(44.0))
+                        .w(px(48.0))
+                        .h(px(48.0))
                         .rounded(theme::RADIUS_CARD)
                         .bg(palette.surface_subtle)
                         .border_1()
@@ -421,6 +424,7 @@ pub fn render_mod_list(
                             } else {
                                 IconName::Search
                             })
+                            .size(px(22.0))
                             .text_color(if show_up_to_date {
                                 palette.badge_success_fg
                             } else {
@@ -430,7 +434,7 @@ pub fn render_mod_list(
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
                         .child(if show_up_to_date {
@@ -443,7 +447,6 @@ pub fn render_mod_list(
                     this.child(
                         Button::new("clear-filters")
                             .outline()
-                            .small()
                             .label("Clear filters")
                             .on_click(move |_, window, cx| {
                                 clear_view.update(cx, |this, cx| {
@@ -516,8 +519,8 @@ pub fn render_mod_list(
         .min_w_0()
         .min_h_0()
         .h_full()
-        .px_6()
-        .pb_5()
+        .px_7()
+        .pb_6()
         .flex()
         .flex_col()
         .child(
@@ -656,9 +659,9 @@ fn render_mod_row(
         .id(SharedString::from(format!("mod-row-{}", item.id)))
         .w_full()
         .h(MOD_ROW_HEIGHT)
-        .px_4()
-        .py_3()
-        .gap_3p5()
+        .px_5()
+        .py_3p5()
+        .gap_4()
         .items_center()
         .justify_between()
         .relative()
@@ -688,8 +691,8 @@ fn render_mod_row(
                 div()
                     .absolute()
                     .bottom(px(-1.0))
-                    .left(px(62.0))
-                    .right(px(16.0))
+                    .left(px(76.0))
+                    .right(px(20.0))
                     .h(px(1.0))
                     .bg(palette.divider)
                     .opacity(1.0 - sel_t),
@@ -700,12 +703,12 @@ fn render_mod_row(
         h_flex()
             .flex_1()
             .min_w_0()
-            .gap_3p5()
+            .gap_4()
             .items_center()
             .child(
                 h_flex()
-                    .w(px(34.0))
-                    .h(px(34.0))
+                    .w(px(40.0))
+                    .h(px(40.0))
                     .flex_shrink_0()
                     .rounded(theme::RADIUS_PILL)
                     .bg(tile_bg)
@@ -715,7 +718,7 @@ fn render_mod_row(
                     .justify_center()
                     .child(
                         Icon::new(role_icon(item.role.as_deref()))
-                            .small()
+                            .size(px(18.0))
                             .text_color(tile_fg),
                     ),
             )
@@ -733,7 +736,7 @@ fn render_mod_row(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_base()
+                                    .text_size(rems(0.95))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(item.name.clone()),
@@ -798,7 +801,7 @@ fn render_mod_row(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(rems(0.9))
+                            .text_size(rems(0.84))
                             .text_color(line2_color)
                             .when(line2_mono, |this| this.font_family(mono_family.clone()))
                             .child(line2_text),
@@ -813,7 +816,7 @@ fn render_mod_row(
             .child(
                 div()
                     .font_family(mono_family)
-                    .text_size(rems(0.85))
+                    .text_size(rems(0.82))
                     .text_color(muted_fg)
                     .child(meta_text),
             )
@@ -849,7 +852,7 @@ fn render_mod_row(
             })
             .child(
                 Icon::new(IconName::ChevronRight)
-                    .xsmall()
+                    .small()
                     .text_color(muted_fg),
             ),
     )

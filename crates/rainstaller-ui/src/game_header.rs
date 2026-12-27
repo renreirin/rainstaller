@@ -57,7 +57,7 @@ pub fn render_game_header(
     let update_all_game_id = game_id.clone();
 
     let header_row = h_flex()
-        .px_6()
+        .px_7()
         .pt_6()
         .pb_4()
         .justify_between()
@@ -87,12 +87,12 @@ pub fn render_game_header(
                                 div()
                                     .flex_shrink_0()
                                     .px_2p5()
-                                    .py_0p5()
+                                    .py_1()
                                     .rounded(theme::RADIUS_PILL)
                                     .bg(palette.surface_subtle)
                                     .border_1()
                                     .border_color(palette.divider)
-                                    .text_size(rems(0.84))
+                                    .text_xs()
                                     .text_color(muted_fg)
                                     .child(format!("{}/{} enabled", counts.enabled, counts.all)),
                             )
@@ -124,9 +124,9 @@ pub fn render_game_header(
                                 h_flex()
                                     .id(SharedString::from(format!("folder-chip-{gid}")))
                                     .min_w_0()
-                                    .gap_1p5()
-                                    .px_2p5()
-                                    .py_1()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_1p5()
                                     .rounded(theme::RADIUS_PILL)
                                     .bg(palette.surface_subtle)
                                     .border_1()
@@ -155,7 +155,7 @@ pub fn render_game_header(
                                         } else {
                                             IconName::TriangleAlert
                                         })
-                                        .xsmall()
+                                        .small()
                                         .text_color(if is_verified { success } else { warning }),
                                     )
                                     .child(
@@ -171,7 +171,7 @@ pub fn render_game_header(
                             .child(
                                 Button::new(SharedString::from(format!("folder-pick-{gid}")))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(if has_path {
                                         IconName::Pencil
                                     } else {
@@ -200,7 +200,6 @@ pub fn render_game_header(
                 .child(
                     Button::new("refresh-catalog")
                         .outline()
-                        .small()
                         .icon(IconName::RefreshCw)
                         .label("Refresh")
                         .loading(app.catalog_loading)
@@ -216,7 +215,6 @@ pub fn render_game_header(
                     this.child(
                         Button::new("update-all")
                             .primary()
-                            .small()
                             .icon(IconName::ArrowDownToLine)
                             .label(format!("Update All ({})", counts.updates))
                             .disabled(app.updating_all)
@@ -235,11 +233,11 @@ pub fn render_game_header(
         let retry_view = view.clone();
         Some(
             h_flex()
-                .mx_6()
+                .mx_7()
                 .mb_4()
-                .px_3p5()
-                .py_2()
-                .gap_2p5()
+                .px_4()
+                .py_2p5()
+                .gap_3()
                 .items_center()
                 .justify_between()
                 .rounded(theme::RADIUS_BANNER)
@@ -250,18 +248,18 @@ pub fn render_game_header(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
+                        .gap_2p5()
                         .items_center()
                         .child(
                             Icon::new(IconName::TriangleAlert)
-                                .xsmall()
+                                .small()
                                 .text_color(palette.banner_danger_fg),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(palette.banner_danger_fg)
                                 .child(format!("Catalog error: {err}")),
                         ),
@@ -269,7 +267,7 @@ pub fn render_game_header(
                 .child(
                     Button::new("retry-catalog-error")
                         .outline()
-                        .xsmall()
+                        .small()
                         .label("Retry")
                         .on_click(move |_, _, cx| {
                             retry_view.update(cx, |this, cx| {
@@ -291,11 +289,11 @@ pub fn render_game_header(
         let retry_view = view.clone();
         Some(
             h_flex()
-                .mx_6()
+                .mx_7()
                 .mb_4()
-                .px_3p5()
-                .py_2()
-                .gap_2p5()
+                .px_4()
+                .py_2p5()
+                .gap_3()
                 .items_center()
                 .justify_between()
                 .rounded(theme::RADIUS_BANNER)
@@ -306,18 +304,18 @@ pub fn render_game_header(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
+                        .gap_2p5()
                         .items_center()
                         .child(
                             Icon::new(IconName::WifiOff)
-                                .xsmall()
+                                .small()
                                 .text_color(palette.banner_warning_fg),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(palette.banner_warning_fg)
                                 .child(notice),
                         ),
@@ -325,7 +323,7 @@ pub fn render_game_header(
                 .child(
                     Button::new("retry-catalog-offline")
                         .outline()
-                        .xsmall()
+                        .small()
                         .label("Retry")
                         .on_click(move |_, _, cx| {
                             retry_view.update(cx, |this, cx| {
@@ -340,11 +338,11 @@ pub fn render_game_header(
         let pick_view = view;
         Some(
             h_flex()
-                .mx_6()
+                .mx_7()
                 .mb_4()
-                .px_3p5()
-                .py_2()
-                .gap_2p5()
+                .px_4()
+                .py_2p5()
+                .gap_3()
                 .items_center()
                 .justify_between()
                 .rounded(theme::RADIUS_BANNER)
@@ -355,18 +353,18 @@ pub fn render_game_header(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
+                        .gap_2p5()
                         .items_center()
                         .child(
                             Icon::new(IconName::TriangleAlert)
-                                .xsmall()
+                                .small()
                                 .text_color(palette.banner_warning_fg),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(palette.banner_warning_fg)
                                 .child(
                                     "Game folder not verified — choose your installation folder before installing mods.",
@@ -376,7 +374,7 @@ pub fn render_game_header(
                 .child(
                     Button::new(SharedString::from(format!("strip-pick-folder-{gid}")))
                         .outline()
-                        .xsmall()
+                        .small()
                         .label("Choose folder…")
                         .on_click(move |_, window, cx| {
                             let gid = gid.clone();
