@@ -1,0 +1,550 @@
+use std::time::Duration;
+
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, AnyView, App, BoxShadow, Div, ElementId, Entity,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    PathBuilder, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    assets::IconName,
+    base::{Button as BaseButton, RoleOverride, motion::transition},
+    canvas,
+    component::{
+        Icon,
+        input::{Input, InputState},
+        tooltip::Tooltip,
+    },
+    div, hsla, point,
+    prelude::FluentBuilder as _,
+    px, relative,
+};
+
+use crate::theme::{self, ShellPalette};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Accent,
+    Danger,
+    Ghost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateTone {
+    Ok,
+    Warn,
+    Danger,
+    Busy,
+    Neutral,
+}
+
+/// Lighten by 8% for Fluent accent/danger hover (matches Argus `brighter`).
+pub fn brighter(color: Hsla) -> Hsla {
+    Hsla {
+        l: (color.l * 1.08).min(1.0),
+        ..color
+    }
+}
+
+/// Stronger 1px bottom edge overlaid on a Fluent control's stroke (`relative` parent required).
+pub fn control_edge(p: &ShellPalette) -> Div {
+    div()
+        .absolute()
+        .left(px(3.0))
+        .right(px(3.0))
+        .bottom(px(-1.0))
+        .h(px(1.0))
+        .bg(p.control_edge)
+}
+
+/// Accent bottom bar of a Fluent text/search box (`relative` wrapper required).
+pub fn accent_edge(color: Hsla, height: Pixels) -> Div {
+    div()
+        .absolute()
+        .left(px(3.0))
+        .right(px(3.0))
+        .bottom_0()
+        .h(height)
+        .bg(color)
+}
+
+/// Fluent 3×16px vertical selection indicator (`relative` parent required).
+pub fn selection_mark(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .child(div().w(px(3.0)).h(px(16.0)).rounded(px(2.0)).bg(color))
+}
+
+/// Two-layer dialog shadow matching Argus `flyout_shadow`.
+pub fn flyout_shadow(dark: bool) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.42 } else { 0.14 }),
+            offset: point(px(0.0), px(if dark { 12.0 } else { 8.0 })),
+            blur_radius: px(if dark { 32.0 } else { 28.0 }),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.25 } else { 0.06 }),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(if dark { 8.0 } else { 6.0 }),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
+}
+
+/// Shadow-free tooltip matching Argus to avoid halo artifacts over Mica.
+pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    let mut tip = Tooltip::new(text.into())
+        .shadow_none()
+        .font_family("Segoe UI")
+        .font_features(theme::tabular())
+        .text_size(px(12.0))
+        .line_height(relative(4.0 / 3.0));
+    tip.text_style().font_fallbacks = Some(theme::font_fallbacks());
+    tip.build(window, cx)
+}
+
+/// Indeterminate circular progress ring matching Argus `spinner`.
+pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
+    let track = color.opacity(0.22);
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(800)).repeat(),
+            move |element, delta| {
+                element.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let stroke = (size / 8.0).max(1.5);
+                            let center = bounds.center();
+                            let radius = f32::from(bounds.size.width) / 2.0 - stroke / 2.0;
+                            let ring = |from: f32, sweep: f32| {
+                                let mut path = PathBuilder::stroke(px(stroke));
+                                let steps = 24;
+                                for step in 0..=steps {
+                                    let angle = from + sweep * step as f32 / steps as f32;
+                                    let at = point(
+                                        center.x + px(radius * angle.cos()),
+                                        center.y + px(radius * angle.sin()),
+                                    );
+                                    if step == 0 {
+                                        path.move_to(at);
+                                    } else {
+                                        path.line_to(at);
+                                    }
+                                }
+                                path.build().ok()
+                            };
+                            let tau = std::f32::consts::TAU;
+                            if let Some(path) = ring(0.0, tau) {
+                                window.paint_path(path, track);
+                            }
+                            if let Some(path) = ring(delta * tau - tau / 4.0, tau / 4.0) {
+                                window.paint_path(path, color);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+            },
+        )
+        .into_any_element()
+}
+
+/// Standard 32px Fluent button matching Argus `Desktop::btn`.
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    tone: Tone,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        tone,
+        false,
+        loading,
+        disabled,
+        p,
+    )
+}
+
+/// Compact 24px Fluent button matching Argus `Desktop::btn_small`.
+pub fn button_small(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    tone: Tone,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        tone,
+        true,
+        loading,
+        disabled,
+        p,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button_face(
+    id: ElementId,
+    label: SharedString,
+    icon: Option<IconName>,
+    tone: Tone,
+    small: bool,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    let p = *p;
+    let clear = Hsla::transparent_black();
+    let (bg, fg, border) = match tone {
+        Tone::Plain => (p.control_face, p.ink, p.stroke),
+        Tone::Accent => (p.accent, p.on_accent, clear),
+        Tone::Danger => (p.danger, p.on_danger, clear),
+        Tone::Ghost => (clear, p.ink, clear),
+    };
+    let icon_only = label.is_empty() && (icon.is_some() || loading);
+    let height = if small { px(24.0) } else { px(32.0) };
+    let glyph_px = if small { 12.0 } else { 14.0 };
+    let inert = disabled || loading;
+
+    BaseButton::new(id.clone())
+        .relative()
+        .h(height)
+        .when(icon_only, |b| b.w(height))
+        .when(!icon_only, |b| b.px(if small { px(8.0) } else { px(12.0) }))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .rounded(theme::RADIUS_CONTROL)
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(13.0))
+        .font_weight(theme::LABEL_WEIGHT)
+        .whitespace_nowrap()
+        .when(!inert, |b| {
+            b.cursor_pointer()
+                .hover(move |s| match tone {
+                    Tone::Plain => s.bg(p.control_hover),
+                    Tone::Ghost => s.bg(p.hover),
+                    Tone::Accent => s.bg(brighter(p.accent)),
+                    Tone::Danger => s.bg(brighter(p.danger)),
+                })
+                .active(move |s| match tone {
+                    Tone::Plain | Tone::Ghost => s.bg(p.press).text_color(p.muted),
+                    Tone::Accent => s.bg(p.accent.opacity(0.9)),
+                    Tone::Danger => s.bg(p.danger.opacity(0.9)),
+                })
+        })
+        .focus_visible(move |s| {
+            s.shadow(vec![BoxShadow {
+                color: p.accent,
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(2.0),
+                inset: false,
+            }])
+        })
+        .when(tone == Tone::Plain, |b| b.child(control_edge(&p)))
+        .disabled(inert)
+        .when(disabled && !loading, |b| b.opacity(0.5))
+        .accessibility_label(label.clone())
+        .when(loading, |b| {
+            b.child(spinner((id.clone(), "spin"), glyph_px, fg))
+        })
+        .when(!loading, |b| {
+            b.when_some(icon, |b, name| {
+                b.child(Icon::new(name).size(px(glyph_px)).text_color(fg))
+            })
+        })
+        .when(!label.is_empty(), |b| b.child(label))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Argus 40×20px Fluent toggle switch with growing/stretching thumb.
+pub fn switch(
+    id: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let p = theme::shell_palette(cx);
+    let offset = transition(
+        (ElementId::Name(id.clone()), "thumb"),
+        if checked { 20.0_f32 } else { 0.0_f32 },
+        theme::fluent(theme::MOTION_MED_MS, theme::ease_move),
+        window,
+        cx,
+    );
+    let group: SharedString = format!("sw-grp-{id}").into();
+    let thumb = if checked { p.on_accent } else { p.muted };
+
+    BaseButton::new(ElementId::Name(id))
+        .group(group.clone())
+        .role(RoleOverride::from(gpui_kit::Role::Switch))
+        .accessibility_label(aria_label.into())
+        .relative()
+        .w(px(40.0))
+        .h(px(20.0))
+        .flex_shrink_0()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(if checked { p.accent } else { p.muted })
+        .bg(if checked {
+            p.accent
+        } else {
+            Hsla::transparent_black()
+        })
+        .when(!disabled, |b| b.cursor_pointer())
+        .when(checked && !disabled, |b| {
+            b.hover(move |s| s.bg(brighter(p.accent)))
+        })
+        .focus_visible(move |s| {
+            s.shadow(vec![BoxShadow {
+                color: p.accent,
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(2.0),
+                inset: false,
+            }])
+        })
+        .disabled(disabled)
+        .when(disabled, |b| b.opacity(0.5))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(offset))
+                .w(px(18.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("switch-thumb")
+                        .size(px(12.0))
+                        .rounded_full()
+                        .bg(thumb)
+                        .group_hover(group.clone(), |s| s.size(px(14.0)))
+                        .group_active(group, |s| s.w(px(17.0)).h(px(14.0))),
+                ),
+        )
+        .on_click(move |_, window, cx| on_change(!checked, window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .into_any_element()
+}
+
+/// Argus settings toggle: muted `"On"` / `"Off"` label beside `switch`.
+pub fn toggle(
+    id: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let p = theme::shell_palette(cx);
+    let sw = switch(id, aria_label, checked, disabled, on_change, window, cx);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .min_w(px(26.0))
+                .flex()
+                .justify_end()
+                .text_size(px(13.0))
+                .text_color(p.muted)
+                .child(if checked { "On" } else { "Off" }),
+        )
+        .child(sw)
+        .into_any_element()
+}
+
+/// Argus 32px Fluent text box wrapper with bottom bevel and 2px focus accent bar.
+pub fn text_field(
+    state: &Entity<InputState>,
+    input: Input,
+    enabled: bool,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let p = theme::shell_palette(cx);
+    let focused = enabled && state.read(cx).focus_handle(cx).is_focused(window);
+    let face = div()
+        .relative()
+        .size_full()
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(p.stroke)
+        .rounded(theme::RADIUS_CONTROL)
+        .bg(p.control_face)
+        .when(!focused, |d| d.child(control_edge(&p)))
+        .child(
+            input
+                .appearance(false)
+                .px_0()
+                .py_0()
+                .w_full()
+                .text_size(px(13.0)),
+        );
+    div()
+        .relative()
+        .h(px(32.0))
+        .child(face)
+        .when(focused, |d| d.child(accent_edge(p.accent, px(2.0))))
+}
+
+/// Argus 32px Fluent search box with active-filter accent tint and `/` keycap hint.
+pub fn search_field(state: &Entity<InputState>, window: &Window, cx: &App) -> Div {
+    let p = theme::shell_palette(cx);
+    let st = state.read(cx);
+    let value = st.value();
+    let empty = value.is_empty();
+    let filled = !value.trim().is_empty();
+    let focused = st.focus_handle(cx).is_focused(window);
+    let (border, bg) = if filled {
+        (
+            p.accent.opacity(0.55),
+            theme::mix(p.control_face, p.accent, 0.09),
+        )
+    } else if focused {
+        (p.stroke, p.layer_strong)
+    } else {
+        (p.stroke, p.control_face)
+    };
+    let edge = if focused {
+        Some(px(2.0))
+    } else {
+        filled.then_some(px(1.0))
+    };
+    let hover = p.control_hover;
+
+    let face = div()
+        .relative()
+        .size_full()
+        .flex()
+        .items_center()
+        .rounded(theme::RADIUS_CONTROL)
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .when(!filled && !focused, |d| d.hover(move |s| s.bg(hover)))
+        .when(edge.is_none(), |d| d.child(control_edge(&p)))
+        .child(
+            Input::new(state)
+                .appearance(false)
+                .cleanable(true)
+                .h_full()
+                .w_full()
+                .pl(px(9.0))
+                .pr(px(6.0))
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .prefix(
+                    Icon::new(IconName::Search)
+                        .size(px(14.0))
+                        .text_color(if filled { p.accent } else { p.muted }),
+                )
+                .when(empty, |input| input.suffix(keycap("/", &p))),
+        );
+
+    div()
+        .relative()
+        .h(px(32.0))
+        .child(face)
+        .when_some(edge, |d, h| d.child(accent_edge(p.accent, h)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Argus raised capsule state pill (`26px`, dot or spinner).
+pub fn state_pill(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    tone: StateTone,
+    p: &ShellPalette,
+) -> AnyElement {
+    let dot_color = match tone {
+        StateTone::Ok => p.success,
+        StateTone::Warn => p.warning,
+        StateTone::Danger => p.danger,
+        StateTone::Busy => p.accent,
+        StateTone::Neutral => p.faint,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .h(px(26.0))
+        .px(px(11.0))
+        .flex_shrink_0()
+        .border_1()
+        .border_color(p.stroke)
+        .rounded(theme::RADIUS_PILL)
+        .bg(p.layer_strong)
+        .text_size(px(12.0))
+        .text_color(p.ink)
+        .whitespace_nowrap()
+        .child(if tone == StateTone::Busy {
+            spinner(id, 10.0, p.accent)
+        } else {
+            div()
+                .size(px(8.0))
+                .rounded_full()
+                .bg(dot_color)
+                .into_any_element()
+        })
+        .child(text.into())
+        .into_any_element()
+}
+
+/// Argus keyboard shortcut keycap with 2px bottom edge.
+pub fn keycap(text: &'static str, p: &ShellPalette) -> Div {
+    div()
+        .px(px(6.0))
+        .py(px(1.0))
+        .border_1()
+        .border_b_2()
+        .border_color(p.stroke_strong)
+        .rounded(theme::RADIUS_CONTROL)
+        .bg(p.control_face)
+        .font_family(theme::MONO_FONT)
+        .text_size(px(11.0))
+        .text_color(p.ink)
+        .whitespace_nowrap()
+        .child(text)
+}

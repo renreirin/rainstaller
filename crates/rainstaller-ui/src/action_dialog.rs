@@ -4,11 +4,10 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Window,
+    App, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window,
     component::{
         ActiveTheme as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         dialog::{DialogEntrance, DialogFooter, DialogId},
         h_flex,
@@ -20,7 +19,12 @@ use gpui_kit::{
     px,
 };
 
-use crate::{state::PendingDialog, theme, window::RainstallerWindow};
+use crate::{
+    controls::{self, Tone},
+    state::PendingDialog,
+    theme,
+    window::RainstallerWindow,
+};
 
 /// Synchronize the window's overlay dialog with `AppModel::pending_dialog`.
 pub fn sync_pending_dialog(
@@ -69,13 +73,7 @@ pub fn open_pending_dialog(
     let render_entity = window_entity;
 
     let id = window.open_dialog(cx, move |dialog, _, cx| {
-        let palette = theme::shell_palette(cx);
-        let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
-        let warning_fg = palette.badge_warning_fg;
-        let warning_bg = palette.badge_warning_bg;
-        let border_color = cx.theme().border;
-        let radius = cx.theme().radius;
+        let p = theme::shell_palette(cx);
         let mono_family = cx.theme().mono_font_family.clone();
 
         let (active_id, live_pending) = {
@@ -98,6 +96,11 @@ pub fn open_pending_dialog(
         let base = dialog
             .width(px(480.0))
             .centered()
+            .bg(p.flyout)
+            .border_color(p.stroke_strong)
+            .rounded(theme::RADIUS_SURFACE)
+            .shadow(controls::flyout_shadow(p.is_dark))
+            .text_size(px(13.0))
             .entrance(DialogEntrance::FadeSlide)
             .overlay_closable(true)
             .keyboard(true)
@@ -124,14 +127,13 @@ pub fn open_pending_dialog(
         let dismiss_entity = render_entity.clone();
         let cancel_btn = move |id: &'static str, label: &'static str| {
             let entity = dismiss_entity.clone();
-            Button::new(id)
-                .outline()
-                                .label(label)
-                .on_click(move |_, _, cx| {
+            controls::button(id, label, None, Tone::Plain, false, false, &p).on_click(
+                move |_, _, cx| {
                     entity.update(cx, |this, cx| {
                         this.dismiss_pending_dialog(cx);
                     });
-                })
+                },
+            )
         };
 
         let resolve_name = |game_id: &str, mod_id: &str| -> String {
@@ -162,8 +164,8 @@ pub fn open_pending_dialog(
                 base.title(format!("Disable {mod_name} and dependents?"))
                     .child(
                         v_flex()
-                            .gap_2p5()
-                            .child(div().text_sm().text_color(muted_fg).child(
+                            .gap(px(10.0))
+                            .child(div().text_size(px(13.0)).text_color(p.muted).child(
                                 if message.trim().is_empty() {
                                     "The following enabled mods depend on it and will also be disabled:"
                                         .to_string()
@@ -171,30 +173,29 @@ pub fn open_pending_dialog(
                                     message
                                 },
                             ))
-                            .child(render_name_list(
-                                "dlg-dep-disable-list",
-                                &names,
-                                palette.surface_subtle,
-                                border_color,
-                                radius,
-                                fg,
-                            )),
+                            .child(render_name_list("dlg-dep-disable-list", &names, &p)),
                     )
                     .footer(
                         DialogFooter::new()
                             .child(cancel_btn("dlg-cancel-dep-disable", "Cancel"))
                             .child(
-                                Button::new("dlg-confirm-dep-disable")
-                                    .danger()
-                                                                        .label(format!("Disable all {total}"))
-                                    .on_click(move |_, _, cx| {
-                                        let gid = confirm_gid.clone();
-                                        let mid = confirm_mid.clone();
-                                        confirm_entity.update(cx, |this, cx| {
-                                            this.dismiss_pending_dialog(cx);
-                                            this.toggle_mod(gid, mid, false, true, cx);
-                                        });
-                                    }),
+                                controls::button(
+                                    "dlg-confirm-dep-disable",
+                                    format!("Disable all {total}"),
+                                    None,
+                                    Tone::Danger,
+                                    false,
+                                    false,
+                                    &p,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let gid = confirm_gid.clone();
+                                    let mid = confirm_mid.clone();
+                                    confirm_entity.update(cx, |this, cx| {
+                                        this.dismiss_pending_dialog(cx);
+                                        this.toggle_mod(gid, mid, false, true, cx);
+                                    });
+                                }),
                             ),
                     )
             }
@@ -218,8 +219,8 @@ pub fn open_pending_dialog(
                 base.title(format!("Uninstall {mod_name} and dependents?"))
                     .child(
                         v_flex()
-                            .gap_2p5()
-                            .child(div().text_sm().text_color(muted_fg).child(
+                            .gap(px(10.0))
+                            .child(div().text_size(px(13.0)).text_color(p.muted).child(
                                 if message.trim().is_empty() {
                                     "The following installed mods depend on it and will also be uninstalled:"
                                         .to_string()
@@ -227,22 +228,17 @@ pub fn open_pending_dialog(
                                     message
                                 },
                             ))
-                            .child(render_name_list(
-                                "dlg-dep-uninstall-list",
-                                &names,
-                                palette.surface_subtle,
-                                border_color,
-                                radius,
-                                fg,
-                            ))
+                            .child(render_name_list("dlg-dep-uninstall-list", &names, &p))
                             .when(remove_modified_configs, |this| {
                                 this.child(
                                     div()
-                                        .p_2p5()
-                                        .rounded(radius)
-                                        .bg(warning_bg)
-                                        .text_xs()
-                                        .text_color(warning_fg)
+                                        .p(px(10.0))
+                                        .rounded(theme::RADIUS_CARD)
+                                        .bg(p.banner_warning_bg)
+                                        .border_1()
+                                        .border_color(p.banner_warning_border)
+                                        .text_size(px(12.0))
+                                        .text_color(p.banner_warning_fg)
                                         .child("Modified config files for these mods will also be deleted."),
                                 )
                             }),
@@ -251,23 +247,29 @@ pub fn open_pending_dialog(
                         DialogFooter::new()
                             .child(cancel_btn("dlg-cancel-dep-uninstall", "Cancel"))
                             .child(
-                                Button::new("dlg-confirm-dep-uninstall")
-                                    .danger()
-                                                                        .label(format!("Uninstall all {total}"))
-                                    .on_click(move |_, _, cx| {
-                                        let gid = confirm_gid.clone();
-                                        let mid = confirm_mid.clone();
-                                        confirm_entity.update(cx, |this, cx| {
-                                            this.dismiss_pending_dialog(cx);
-                                            this.confirm_uninstall_mod(
-                                                gid,
-                                                mid,
-                                                true,
-                                                remove_modified_configs,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                controls::button(
+                                    "dlg-confirm-dep-uninstall",
+                                    format!("Uninstall all {total}"),
+                                    None,
+                                    Tone::Danger,
+                                    false,
+                                    false,
+                                    &p,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let gid = confirm_gid.clone();
+                                    let mid = confirm_mid.clone();
+                                    confirm_entity.update(cx, |this, cx| {
+                                        this.dismiss_pending_dialog(cx);
+                                        this.confirm_uninstall_mod(
+                                            gid,
+                                            mid,
+                                            true,
+                                            remove_modified_configs,
+                                            cx,
+                                        );
+                                    });
+                                }),
                             ),
                     )
             }
@@ -305,8 +307,8 @@ pub fn open_pending_dialog(
                 base.title("Enable required dependencies?")
                     .child(
                         v_flex()
-                            .gap_3()
-                            .child(div().text_sm().text_color(muted_fg).child(
+                            .gap(px(12.0))
+                            .child(div().text_size(px(13.0)).text_color(p.muted).child(
                                 if message.trim().is_empty() {
                                     format!("{mod_name} requires the following dependencies to be enabled first.")
                                 } else {
@@ -316,42 +318,38 @@ pub fn open_pending_dialog(
                             .when(!disabled_names.is_empty(), |this| {
                                 this.child(
                                     v_flex()
-                                        .gap_1p5()
+                                        .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(fg)
+                                                .text_size(px(12.0))
+                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .text_color(p.ink)
                                                 .child("Disabled (will be enabled)"),
                                         )
                                         .child(render_name_list(
                                             "dlg-missing-disabled-list",
                                             &disabled_names,
-                                            palette.surface_subtle,
-                                            border_color,
-                                            radius,
-                                            fg,
+                                            &p,
                                         )),
                                 )
                             })
                             .when(!not_installed_names.is_empty(), |this| {
                                 this.child(
                                     v_flex()
-                                        .gap_1p5()
+                                        .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(warning_fg)
+                                                .text_size(px(12.0))
+                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .text_color(p.warning)
                                                 .child("Not installed"),
                                         )
-                                        .child(render_name_list(
+                                        .child(render_tinted_list(
                                             "dlg-missing-uninstalled-list",
                                             &not_installed_names,
-                                            warning_bg,
-                                            border_color,
-                                            radius,
-                                            warning_fg,
+                                            p.banner_warning_bg,
+                                            p.banner_warning_border,
+                                            p.banner_warning_fg,
                                         )),
                                 )
                             })
@@ -359,10 +357,7 @@ pub fn open_pending_dialog(
                                 this.child(render_name_list(
                                     "dlg-missing-fallback-list",
                                     &fallback_names,
-                                    palette.surface_subtle,
-                                    border_color,
-                                    radius,
-                                    fg,
+                                    &p,
                                 ))
                             }),
                     )
@@ -370,17 +365,23 @@ pub fn open_pending_dialog(
                         DialogFooter::new()
                             .child(cancel_btn("dlg-cancel-missing-deps", "Cancel"))
                             .child(
-                                Button::new("dlg-enable-all-deps")
-                                    .primary()
-                                                                        .label("Enable all")
-                                    .on_click(move |_, _, cx| {
-                                        let gid = confirm_gid.clone();
-                                        let mid = confirm_mid.clone();
-                                        confirm_entity.update(cx, |this, cx| {
-                                            this.dismiss_pending_dialog(cx);
-                                            this.toggle_mod(gid, mid, true, true, cx);
-                                        });
-                                    }),
+                                controls::button(
+                                    "dlg-enable-all-deps",
+                                    "Enable all",
+                                    None,
+                                    Tone::Accent,
+                                    false,
+                                    false,
+                                    &p,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let gid = confirm_gid.clone();
+                                    let mid = confirm_mid.clone();
+                                    confirm_entity.update(cx, |this, cx| {
+                                        this.dismiss_pending_dialog(cx);
+                                        this.toggle_mod(gid, mid, true, true, cx);
+                                    });
+                                }),
                             )
                     } else {
                         DialogFooter::new().child(cancel_btn("dlg-close-missing-deps", "Close"))
@@ -412,8 +413,8 @@ pub fn open_pending_dialog(
                 base.title("File conflict detected")
                     .child(
                         v_flex()
-                            .gap_2p5()
-                            .child(div().text_sm().text_color(muted_fg).child(
+                            .gap(px(10.0))
+                            .child(div().text_size(px(13.0)).text_color(p.muted).child(
                                 if message.trim().is_empty() {
                                     format!("{target_name} conflicts with {owner_name}.")
                                 } else {
@@ -422,29 +423,34 @@ pub fn open_pending_dialog(
                             ))
                             .child(
                                 v_flex()
-                                    .gap_1()
-                                    .p_2p5()
-                                    .rounded(radius)
-                                    .bg(palette.surface_subtle)
+                                    .gap(px(4.0))
+                                    .p(px(10.0))
+                                    .rounded(theme::RADIUS_CARD)
+                                    .bg(p.layer)
                                     .border_1()
-                                    .border_color(border_color)
+                                    .border_color(p.stroke)
                                     .child(
                                         h_flex()
-                                            .gap_2()
-                                            .child(div().text_xs().text_color(muted_fg).child("Owned by:"))
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(fg)
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.muted)
+                                                    .child("Owned by:"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(theme::LABEL_WEIGHT)
+                                                    .text_color(p.ink)
                                                     .child(owner_name),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .font_family(mono_family.clone())
-                                            .text_xs()
-                                            .text_color(fg)
+                                            .text_size(px(12.0))
+                                            .text_color(p.ink)
                                             .child(path),
                                     ),
                             ),
@@ -466,16 +472,16 @@ pub fn open_pending_dialog(
                 base.title(format!("Uninstall {mod_name}?"))
                     .child(
                         v_flex()
-                            .gap_3()
+                            .gap(px(12.0))
                             .child(
-                                div().text_sm().text_color(muted_fg).child(
+                                div().text_size(px(13.0)).text_color(p.muted).child(
                                     "Files installed by this mod will be removed and any backed-up originals will be restored.",
                                 ),
                             )
                             .when(!modified_configs.is_empty(), |this| {
                                 this.child(
                                     v_flex()
-                                        .gap_2()
+                                        .gap(px(8.0))
                                         .child(
                                             Checkbox::new("uninstall-remove-configs")
                                                 .checked(remove_modified_configs)
@@ -504,17 +510,17 @@ pub fn open_pending_dialog(
                                                 .id("dlg-uninstall-modified-configs")
                                                 .max_h(px(200.0))
                                                 .overflow_y_scrollbar()
-                                                .gap_1()
-                                                .p_2p5()
-                                                .rounded(radius)
-                                                .bg(warning_bg)
+                                                .gap(px(4.0))
+                                                .p(px(10.0))
+                                                .rounded(theme::RADIUS_CARD)
+                                                .bg(p.banner_warning_bg)
                                                 .border_1()
-                                                .border_color(border_color)
+                                                .border_color(p.banner_warning_border)
                                                 .children(modified_configs.iter().map(|path| {
                                                     div()
                                                         .font_family(mono_family.clone())
-                                                        .text_xs()
-                                                        .text_color(warning_fg)
+                                                        .text_size(px(12.0))
+                                                        .text_color(p.banner_warning_fg)
                                                         .child(path.clone())
                                                 })),
                                         ),
@@ -525,23 +531,29 @@ pub fn open_pending_dialog(
                         DialogFooter::new()
                             .child(cancel_btn("dlg-cancel-uninstall", "Cancel"))
                             .child(
-                                Button::new("dlg-confirm-uninstall")
-                                    .danger()
-                                                                        .label("Uninstall")
-                                    .on_click(move |_, _, cx| {
-                                        let gid = confirm_gid.clone();
-                                        let mid = confirm_mid.clone();
-                                        confirm_entity.update(cx, |this, cx| {
-                                            this.dismiss_pending_dialog(cx);
-                                            this.confirm_uninstall_mod(
-                                                gid,
-                                                mid,
-                                                false,
-                                                remove_modified_configs,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                controls::button(
+                                    "dlg-confirm-uninstall",
+                                    "Uninstall",
+                                    None,
+                                    Tone::Danger,
+                                    false,
+                                    false,
+                                    &p,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let gid = confirm_gid.clone();
+                                    let mid = confirm_mid.clone();
+                                    confirm_entity.update(cx, |this, cx| {
+                                        this.dismiss_pending_dialog(cx);
+                                        this.confirm_uninstall_mod(
+                                            gid,
+                                            mid,
+                                            false,
+                                            remove_modified_configs,
+                                            cx,
+                                        );
+                                    });
+                                }),
                             ),
                     )
             }
@@ -553,11 +565,11 @@ pub fn open_pending_dialog(
             } => {
                 let current_text = deployed_root
                     .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "Unknown deployed folder".to_string());
                 let target_text = target_path
                     .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "Default detected folder".to_string());
                 let confirm_entity = render_entity.clone();
                 let confirm_gid = game_id.clone();
@@ -566,8 +578,8 @@ pub fn open_pending_dialog(
                 base.title("Enabled mods in current folder")
                     .child(
                         v_flex()
-                            .gap_2p5()
-                            .child(div().text_sm().text_color(muted_fg).child(
+                            .gap(px(10.0))
+                            .child(div().text_size(px(13.0)).text_color(p.muted).child(
                                 if message.trim().is_empty() {
                                     "Disable enabled mods in the current folder before switching to the new folder."
                                         .to_string()
@@ -577,33 +589,43 @@ pub fn open_pending_dialog(
                             ))
                             .child(
                                 v_flex()
-                                    .gap_2()
-                                    .p_2p5()
-                                    .rounded(radius)
-                                    .bg(palette.surface_subtle)
+                                    .gap(px(8.0))
+                                    .p(px(10.0))
+                                    .rounded(theme::RADIUS_CARD)
+                                    .bg(p.layer)
                                     .border_1()
-                                    .border_color(border_color)
+                                    .border_color(p.stroke)
                                     .child(
                                         v_flex()
-                                            .gap_0p5()
-                                            .child(div().text_xs().text_color(muted_fg).child("Current folder"))
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(p.muted)
+                                                    .child("Current folder"),
+                                            )
                                             .child(
                                                 div()
                                                     .font_family(mono_family.clone())
-                                                    .text_xs()
-                                                    .text_color(fg)
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.ink)
                                                     .child(current_text),
                                             ),
                                     )
                                     .child(
                                         v_flex()
-                                            .gap_0p5()
-                                            .child(div().text_xs().text_color(muted_fg).child("Target folder"))
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(p.muted)
+                                                    .child("Target folder"),
+                                            )
                                             .child(
                                                 div()
                                                     .font_family(mono_family.clone())
-                                                    .text_xs()
-                                                    .text_color(fg)
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.ink)
                                                     .child(target_text),
                                             ),
                                     ),
@@ -613,41 +635,46 @@ pub fn open_pending_dialog(
                         DialogFooter::new()
                             .child(cancel_btn("dlg-cancel-folder-switch", "Cancel"))
                             .child(
-                                Button::new("dlg-confirm-folder-switch")
-                                    .primary()
-                                                                        .label("Disable mods & switch folder")
-                                    .on_click(move |_, _, cx| {
-                                        let gid = confirm_gid.clone();
-                                        let target = confirm_target.clone();
-                                        confirm_entity.update(cx, |this, cx| {
-                                            this.dismiss_pending_dialog(cx);
-                                            this.confirm_folder_switch(gid, target, cx);
-                                        });
-                                    }),
+                                controls::button(
+                                    "dlg-confirm-folder-switch",
+                                    "Disable mods & switch folder",
+                                    None,
+                                    Tone::Accent,
+                                    false,
+                                    false,
+                                    &p,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let gid = confirm_gid.clone();
+                                    let target = confirm_target.clone();
+                                    confirm_entity.update(cx, |this, cx| {
+                                        this.dismiss_pending_dialog(cx);
+                                        this.confirm_folder_switch(gid, target, cx);
+                                    });
+                                }),
                             ),
                     )
             }
             PendingDialog::UnmanagedNotice { title, notices } => {
                 let got_it_entity = render_entity.clone();
                 base.title(title)
-                    .child(render_name_list(
-                        "dlg-unmanaged-list",
-                        &notices,
-                        palette.surface_subtle,
-                        border_color,
-                        radius,
-                        fg,
-                    ))
+                    .child(render_name_list("dlg-unmanaged-list", &notices, &p))
                     .footer(
                         DialogFooter::new().child(
-                                Button::new("dlg-unmanaged-ok")
-                                .primary()
-                                .label("OK")
-                                .on_click(move |_, _, cx| {
-                                    got_it_entity.update(cx, |this, cx| {
-                                        this.dismiss_pending_dialog(cx);
-                                    });
-                                }),
+                            controls::button(
+                                "dlg-unmanaged-ok",
+                                "OK",
+                                None,
+                                Tone::Accent,
+                                false,
+                                false,
+                                &p,
+                            )
+                            .on_click(move |_, _, cx| {
+                                got_it_entity.update(cx, |this, cx| {
+                                    this.dismiss_pending_dialog(cx);
+                                });
+                            }),
                         ),
                     )
             }
@@ -655,26 +682,26 @@ pub fn open_pending_dialog(
                 .title("File is in use")
                 .child(
                     v_flex()
-                        .gap_2p5()
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(muted_fg)
+                                .text_size(px(13.0))
+                                .text_color(p.muted)
                                 .child("Close the game and try again."),
                         )
                         .when(!message.trim().is_empty(), |this| {
-                            this.child(div().text_xs().text_color(muted_fg).child(message))
+                            this.child(div().text_size(px(12.0)).text_color(p.muted).child(message))
                         })
                         .child(
                             div()
-                                .p_2p5()
-                                .rounded(radius)
-                                .bg(palette.surface_subtle)
+                                .p(px(10.0))
+                                .rounded(theme::RADIUS_CARD)
+                                .bg(p.layer)
                                 .border_1()
-                                .border_color(border_color)
+                                .border_color(p.stroke)
                                 .font_family(mono_family.clone())
-                                .text_xs()
-                                .text_color(fg)
+                                .text_size(px(12.0))
+                                .text_color(p.ink)
                                 .child(SharedString::from(path.to_string_lossy().into_owned())),
                         ),
                 )
@@ -689,24 +716,32 @@ pub fn open_pending_dialog(
 fn render_name_list(
     id: &'static str,
     items: &[String],
-    bg: gpui_kit::Hsla,
-    border_color: gpui_kit::Hsla,
-    radius: gpui_kit::Pixels,
-    fg: gpui_kit::Hsla,
+    p: &theme::ShellPalette,
+) -> impl IntoElement {
+    render_tinted_list(id, items, p.layer, p.stroke, p.ink)
+}
+
+fn render_tinted_list(
+    id: &'static str,
+    items: &[String],
+    bg: Hsla,
+    border_color: Hsla,
+    fg: Hsla,
 ) -> impl IntoElement {
     v_flex()
         .id(id)
         .max_h(px(200.0))
         .overflow_y_scrollbar()
-        .gap_1()
-        .p_2p5()
-        .rounded(radius)
+        .gap(px(4.0))
+        .p(px(10.0))
+        .rounded(theme::RADIUS_CARD)
         .bg(bg)
         .border_1()
         .border_color(border_color)
-        .children(
-            items
-                .iter()
-                .map(|entry| div().text_xs().text_color(fg).child(entry.clone())),
-        )
+        .children(items.iter().map(|entry| {
+            div()
+                .text_size(px(12.0))
+                .text_color(fg)
+                .child(entry.clone())
+        }))
 }

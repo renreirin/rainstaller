@@ -1,19 +1,16 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Task, UniformListScrollHandle, Window,
-    assets::IconName,
-    base::transition,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, PathPromptOptions, Render,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
+        TitleBar, WindowExt as _,
         dialog::DialogId,
         h_flex,
         input::{InputEvent, InputState},
         notification::Notification,
-        tooltip::Tooltip,
         v_flex,
     },
     div, img,
@@ -24,8 +21,9 @@ use rainstaller_core::{AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEve
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    APP_ICON_ASSET_PATH, action_dialog, bridge, game_header, inspector, mod_list, mod_toolbar,
-    settings, sidebar,
+    APP_ICON_ASSET_PATH, action_dialog, bridge,
+    controls::{self, StateTone},
+    game_header, inspector, mod_list, mod_toolbar, settings, sidebar,
     state::{
         APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo, ModFilter,
         OpenSettings, OpsModel, PendingDialog, RefreshCatalog, ToggleSidebar, WorkspaceView,
@@ -51,7 +49,6 @@ pub struct RainstallerWindow {
     pub focus_handle: FocusHandle,
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
-    hovered_mod_id: Option<String>,
     app_update_cancel: Option<CancellationToken>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
@@ -232,7 +229,6 @@ impl RainstallerWindow {
             focus_handle,
             inspector_files_open: false,
             active_dialog_id: None,
-            hovered_mod_id: None,
             app_update_cancel: None,
             window_handle,
             _subscriptions: subscriptions,
@@ -378,29 +374,6 @@ impl RainstallerWindow {
             app.effective_backdrop = effective;
             cx.notify();
         });
-    }
-
-    pub fn set_hovered_mod(
-        &mut self,
-        mod_id: Option<String>,
-        leaving_id: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        let next = match (mod_id, leaving_id) {
-            (Some(id), _) => Some(id),
-            (None, Some(id)) => {
-                if self.hovered_mod_id.as_deref() == Some(id) {
-                    None
-                } else {
-                    return;
-                }
-            }
-            (None, None) => None,
-        };
-        if self.hovered_mod_id != next {
-            self.hovered_mod_id = next;
-            cx.notify();
-        }
     }
 
     pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1825,7 +1798,7 @@ impl RainstallerWindow {
         }
     }
 
-    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (catalog_source, catalog_loading, offline_error) = {
             let app = self.app.read(cx);
             (
@@ -1834,27 +1807,21 @@ impl RainstallerWindow {
                 app.offline_error.clone(),
             )
         };
-        let is_offline_warning = catalog_source == CatalogSource::Cache && offline_error.is_some();
-        let offline_t = transition(
-            ("titlebar-offline-tint", "fade"),
-            if is_offline_warning { 1.0_f32 } else { 0.0_f32 },
-            theme::fast_transition(cx),
-            window,
-            cx,
-        )
-        .clamp(0.0, 1.0);
-        let palette = theme::shell_palette(cx);
-        let (status_label, status_color, offline_icon, status_tip) = match catalog_source {
+        let p = theme::shell_palette(cx);
+        let (status_label, status_tone, status_tip) = match catalog_source {
+            _ if catalog_loading => (
+                "Syncing…",
+                StateTone::Busy,
+                "Refreshing remote catalog…".to_string(),
+            ),
             CatalogSource::Remote => (
                 "Online",
-                cx.theme().success,
-                false,
+                StateTone::Ok,
                 "Connected to remote catalog".to_string(),
             ),
             CatalogSource::Cache if offline_error.is_some() => (
                 "Offline copy",
-                cx.theme().warning,
-                true,
+                StateTone::Warn,
                 format!(
                     "Offline — showing saved catalog: {}",
                     offline_error.as_deref().unwrap_or_default()
@@ -1862,37 +1829,21 @@ impl RainstallerWindow {
             ),
             CatalogSource::Cache => (
                 "Saved copy",
-                cx.theme().muted_foreground,
-                false,
+                StateTone::Neutral,
                 "Showing saved catalog copy".to_string(),
-            ),
-            CatalogSource::None if catalog_loading => (
-                "Loading…",
-                cx.theme().muted_foreground,
-                false,
-                "Loading catalog…".to_string(),
             ),
             CatalogSource::None => (
                 "Offline",
-                cx.theme().muted_foreground,
-                true,
+                StateTone::Danger,
                 offline_error
                     .as_deref()
                     .map(|err| format!("Offline — no saved catalog available: {err}"))
                     .unwrap_or_else(|| "Offline — no saved catalog available".to_string()),
             ),
         };
-        let blend = |a: Hsla, b: Hsla, t: f32| Hsla {
-            h: a.h + (b.h - a.h) * t,
-            s: a.s + (b.s - a.s) * t,
-            l: a.l + (b.l - a.l) * t,
-            a: a.a + (b.a - a.a) * t,
-        };
-        let pill_bg = blend(palette.surface_subtle, palette.banner_warning_bg, offline_t);
-        let pill_border = blend(cx.theme().border, palette.banner_warning_border, offline_t);
 
         TitleBar::new()
-            .h(px(42.0))
+            .h(px(40.0))
             .pl(px(14.0))
             .bg(Hsla::transparent_black())
             .border_color(Hsla::transparent_black())
@@ -1908,48 +1859,30 @@ impl RainstallerWindow {
                             .items_center()
                             .child(
                                 img(APP_ICON_ASSET_PATH)
-                                    .size(px(22.0))
+                                    .size(px(20.0))
                                     .flex_shrink_0()
                                     .object_fit(ObjectFit::Contain),
                             )
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
+                                    .text_size(px(13.0))
+                                    .font_weight(theme::LABEL_WEIGHT)
+                                    .text_color(p.ink)
                                     .child("Rainstaller"),
                             ),
                     )
                     .child(
-                        h_flex()
+                        div()
                             .id("titlebar-catalog-status")
-                            .gap_1p5()
-                            .items_center()
-                            .px_2p5()
-                            .py_1()
-                            .rounded(cx.theme().radius)
-                            .bg(pill_bg)
-                            .border_1()
-                            .border_color(pill_border)
                             .tooltip(move |window, cx| {
-                                Tooltip::new(status_tip.clone()).build(window, cx)
+                                controls::tooltip(status_tip.clone(), window, cx)
                             })
-                            .when(offline_icon, |this| {
-                                this.child(
-                                    Icon::new(IconName::WifiOff)
-                                        .xsmall()
-                                        .text_color(status_color),
-                                )
-                            })
-                            .when(!offline_icon, |this| {
-                                this.child(div().size_2().rounded_full().bg(status_color))
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(status_label),
-                            ),
+                            .child(controls::state_pill(
+                                "titlebar-status-spin",
+                                status_label,
+                                status_tone,
+                                &p,
+                            )),
                     ),
             )
     }
@@ -1959,13 +1892,15 @@ impl RainstallerWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::shell_palette(cx);
         let view = cx.entity();
-        let hovered = self.hovered_mod_id.as_deref();
-        let counts = {
+        let (counts, filtered) = {
             let app = self.app.read(cx);
-            app.active_game()
+            let counts = app
+                .active_game()
                 .map(|g| app.counts_for_game(&g.id))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (counts, !app.search_query.trim().is_empty())
         };
         let header_el = game_header::render_game_header(view.clone(), &self.app, window, cx);
         let toolbar_el = mod_toolbar::render_mod_toolbar(
@@ -1980,7 +1915,6 @@ impl RainstallerWindow {
             view.clone(),
             &self.app,
             &self.ops,
-            hovered,
             &self.list_scroll,
             window,
             cx,
@@ -1994,29 +1928,57 @@ impl RainstallerWindow {
             cx,
         );
 
-        h_flex()
+        v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
             .w_full()
-            .items_stretch()
+            .child(header_el)
+            .child(toolbar_el)
             .child(
-                div().flex_1().min_w_0().min_h_0().h_full().child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .h_full()
-                        .w_full()
-                        .max_w(px(1160.0))
-                        .mx_auto()
-                        .child(header_el)
-                        .child(toolbar_el)
-                        .child(list_el),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .mx(px(16.0))
+                    .mb(px(12.0))
+                    .flex()
+                    // Argus 3px outer accent ring when search narrows the list.
+                    .when(filtered, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-3.0))
+                                .left(px(-3.0))
+                                .right(px(-3.0))
+                                .bottom(px(-3.0))
+                                .rounded(px(11.0))
+                                .border(px(3.0))
+                                .border_color(p.accent.opacity(0.16)),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .size_full()
+                            .items_stretch()
+                            .rounded(theme::RADIUS_SURFACE)
+                            .border_1()
+                            .border_color(if filtered {
+                                p.accent.opacity(0.7)
+                            } else {
+                                p.stroke
+                            })
+                            .bg(p.layer)
+                            .overflow_hidden()
+                            .child(list_el)
+                            .when_some(inspector_el, |this, el| this.child(el)),
+                    ),
             )
-            .when_some(inspector_el, |this, el| this.child(el))
     }
 
     fn render_settings_workspace(
@@ -2043,17 +2005,12 @@ impl Render for RainstallerWindow {
                 .into_any_element(),
         };
 
-        let content_sheet = v_flex()
+        let content_host = v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
             .overflow_hidden()
-            .rounded_tl(theme::RADIUS_CARD)
-            .border_t_1()
-            .border_l_1()
-            .border_color(palette.sheet_border)
-            .bg(palette.sheet_bg)
             .child(content_body);
 
         v_flex()
@@ -2134,7 +2091,7 @@ impl Render for RainstallerWindow {
                 this.toggle_sidebar(cx);
             }))
             .bg(palette.chrome_bg)
-            .text_color(cx.theme().foreground)
+            .text_color(palette.ink)
             .child(self.render_title_bar(window, cx))
             .child(
                 h_flex()
@@ -2143,7 +2100,7 @@ impl Render for RainstallerWindow {
                     .min_h_0()
                     .size_full()
                     .child(sidebar_el)
-                    .child(content_sheet),
+                    .child(content_host),
             )
     }
 }
