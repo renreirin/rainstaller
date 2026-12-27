@@ -1,7 +1,7 @@
-# Rainstaller Product Specification (`v0.1.1`)
+# Rainstaller Product Specification (`v0.1.2`)
 
 > Repository: `https://github.com/renreirin/Rainstaller`  
-> Related docs: [DESIGN.md](DESIGN.md) · [catalog.example.json](catalog.example.json)
+> Related docs: [DESIGN.md](DESIGN.md)
 
 ## 1. Purpose
 
@@ -19,12 +19,12 @@ Audience:
 3. Windows 11 Fluent UI: follows system light/dark mode, Windows accent color, and Mica backdrop.
 4. Clear errors and offline fallback: keeps the last valid catalog for offline use, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
 
-## 3. Scope (`v0.1.1`)
+## 3. Scope (`v0.1.2`)
 
 Included:
 
-- Remote HTTPS catalog (`https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json`) with an offline copy (`%APPDATA%\Rainstaller\catalog-cache.json`), ETag revalidation, and an editable URL in Settings.
-- Single-file and `.zip` archive installs with `stripPrefix`, `exclude` globs, and automatic removal of root-level Thunderstore metadata.
+- Remote HTTPS catalog (`https://dl.reir.in/rainstaller/v2/catalog.json`, schema v2 on Cloudflare R2) with an offline copy (`%APPDATA%\Rainstaller\catalog-cache.json`), ETag revalidation, and an editable URL in Settings.
+- Single-file and `.zip` archive installs with `archiveRoot`, `stripComponents`, `exclude` globs, mirror fallback, and automatic removal of root-level Thunderstore metadata.
 - Topological dependency install order and confirmation dialogs before cascading disable or uninstall.
 - Direct install and toggle lifecycle: install with speed/ETA progress and cancel, same-volume enable/disable, backup and restore of overwritten files, config preservation (`BepInEx/config/**` and `preservePaths`), Update and Update All, clean uninstall (with opt-in removal of modified configs), fast drift detection, SHA-256 verification, and repair.
 - Steam auto-detection across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), executable checks, manual overrides, open-in-Explorer, and reset-to-detected.

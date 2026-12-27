@@ -33,7 +33,8 @@ const COPY_BUF_SIZE: usize = 64 * 1024;
 pub struct ExtractOptions {
     pub target_dir: String,
     pub target_name: Option<String>,
-    pub strip_prefix: Option<String>,
+    pub archive_root: Option<String>,
+    pub strip_components: u8,
     pub exclude: Vec<String>,
     pub preserve_paths: Vec<String>,
 }
@@ -297,10 +298,19 @@ pub async fn stage_archive(
             return Err(AppError::Cancelled);
         }
 
-        let strip_prefix = match options.strip_prefix.as_deref() {
-            Some(p) => normalize_optional_dir(p)?,
+        let archive_root = match options.archive_root.as_deref() {
+            Some(p) => {
+                let norm = normalize_optional_dir(p)?;
+                if norm.is_none() {
+                    return Err(AppError::Archive(
+                        "archiveRoot must not be empty or '.'".into(),
+                    ));
+                }
+                norm
+            }
             None => None,
         };
+        let strip_components = options.strip_components as usize;
         let target_dir = normalize_optional_dir(&options.target_dir)?;
         let limits = limits.normalized();
 
@@ -380,12 +390,21 @@ pub async fn stage_archive(
                 return Err(unsafe_entry(&raw_name, "entry escapes destination root"));
             }
 
-            // Apply strip_prefix in filter mode.
-            if let Some(prefix) = &strip_prefix {
+            // Apply archive_root in filter mode.
+            if let Some(prefix) = &archive_root {
                 match strip_dir_prefix(&entry_path, prefix) {
                     Some(stripped) => entry_path = stripped,
                     None => continue,
                 }
+            }
+
+            // Strip N leading path segments after archive_root.
+            if strip_components > 0 {
+                let segs: Vec<&str> = entry_path.split('/').collect();
+                if segs.len() <= strip_components {
+                    continue;
+                }
+                entry_path = segs[strip_components..].join("/");
             }
 
             // Skip root-level metadata only (post-strip).
@@ -460,6 +479,11 @@ pub async fn stage_archive(
         }
 
         if staged.is_empty() {
+            if archive_root.is_some() || strip_components > 0 {
+                return Err(AppError::Archive(format!(
+                    "archive yielded no files after archiveRoot={archive_root:?}, stripComponents={strip_components}"
+                )));
+            }
             return Err(AppError::Archive(
                 "archive yielded no files to stage".into(),
             ));
@@ -1022,7 +1046,7 @@ mod tests {
             );
 
             let opts = ExtractOptions {
-                strip_prefix: Some("Payload".into()),
+                archive_root: Some("Payload".into()),
                 ..Default::default()
             };
             let err = stage_archive(
@@ -1057,7 +1081,7 @@ mod tests {
             zip_path,
             dest,
             ExtractOptions {
-                strip_prefix: Some("Payload".into()),
+                archive_root: Some("Payload".into()),
                 ..Default::default()
             },
             ExtractLimits::default(),
@@ -1329,7 +1353,7 @@ mod tests {
         let dest = tmp.path().join("out_mod");
         let opts = ExtractOptions {
             target_dir: "BepInEx".into(),
-            strip_prefix: Some("PACKAGE/".into()),
+            archive_root: Some("PACKAGE/".into()),
             exclude: vec!["**/*.pdb".into()],
             preserve_paths: vec!["BepInEx/custom/**".into()],
             ..Default::default()
@@ -1391,6 +1415,67 @@ mod tests {
             matches!(&err, AppError::Archive(msg) if msg.contains("no files")),
             "got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn stage_archive_applies_strip_components_and_errors_on_zero_match() {
+        let tmp = TempDir::new().unwrap();
+        let zip_path = tmp.path().join("nested.zip");
+        write_zip(
+            &zip_path,
+            &[
+                zip_file("Pkg/Sub/mod.dll", b"dll"),
+                zip_file("Pkg/Sub/top.txt", b"txt"),
+            ],
+        );
+
+        let staged = stage_archive(
+            zip_path.clone(),
+            tmp.path().join("out_ok"),
+            ExtractOptions {
+                target_dir: "BepInEx/plugins".into(),
+                archive_root: Some("pkg".into()),
+                strip_components: 1,
+                ..Default::default()
+            },
+            ExtractLimits::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("strip_components succeeds");
+        let paths: Vec<&str> = staged.iter().map(|s| s.rel_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["BepInEx/plugins/mod.dll", "BepInEx/plugins/top.txt"]
+        );
+
+        let err_root = stage_archive(
+            zip_path.clone(),
+            tmp.path().join("out_bad_root"),
+            ExtractOptions {
+                archive_root: Some("Missing".into()),
+                ..Default::default()
+            },
+            ExtractLimits::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("zero-match archive_root must fail");
+        assert!(matches!(err_root, AppError::Archive(_)));
+
+        let err_strip = stage_archive(
+            zip_path,
+            tmp.path().join("out_bad_strip"),
+            ExtractOptions {
+                strip_components: 3,
+                ..Default::default()
+            },
+            ExtractLimits::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("over-strip must fail");
+        assert!(matches!(err_strip, AppError::Archive(_)));
     }
 
     #[tokio::test]

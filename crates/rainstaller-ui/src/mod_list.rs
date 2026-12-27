@@ -112,6 +112,10 @@ pub(crate) fn op_readout(op: &ModOpState) -> String {
     }
 }
 
+pub(crate) fn is_blocked(item: &MergedModItem) -> bool {
+    item.unsupported_strategy || item.requires_app_update || !item.active_conflicts.is_empty()
+}
+
 pub(crate) fn render_contextual_action(
     view: Entity<RainstallerWindow>,
     item: &MergedModItem,
@@ -143,7 +147,7 @@ pub(crate) fn render_contextual_action(
         let install_view = view;
         let btn = Button::new(SharedString::from(format!("{id_prefix}-install-{mod_id}")))
             .label("Install")
-            .disabled(item.unsupported_strategy || is_busy)
+            .disabled(is_blocked(item) || is_busy)
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
                 let mod_id = mod_id.clone();
@@ -161,7 +165,7 @@ pub(crate) fn render_contextual_action(
         );
     }
 
-    if item.has_update && !item.unsupported_strategy {
+    if item.has_update && !is_blocked(item) {
         let update_view = view;
         let btn = Button::new(SharedString::from(format!("{id_prefix}-update-{mod_id}")))
             .label("Update")
@@ -857,6 +861,22 @@ fn render_mod_row(
                                     palette.badge_warning_fg,
                                     cx,
                                 ))
+                            })
+                            .when(item.requires_app_update, |this| {
+                                this.child(pill(
+                                    "Update app",
+                                    palette.badge_warning_bg,
+                                    palette.badge_warning_fg,
+                                    cx,
+                                ))
+                            })
+                            .when(!item.active_conflicts.is_empty(), |this| {
+                                this.child(pill(
+                                    "Conflicts",
+                                    palette.badge_danger_bg,
+                                    palette.badge_danger_fg,
+                                    cx,
+                                ))
                             }),
                     )
                     .child(
@@ -896,9 +916,7 @@ fn render_mod_row(
                                 Switch::new(SharedString::from(format!("sw-{}", item.id)))
                                     .checked(item.enabled)
                                     .color(primary)
-                                    .disabled(
-                                        is_busy || (item.unsupported_strategy && !item.enabled),
-                                    )
+                                    .disabled(is_busy || (is_blocked(item) && !item.enabled))
                                     .accessibility_label(format!("Toggle {}", item.name))
                                     .on_change(move |checked, _, cx| {
                                         let game_id = switch_game_id.clone();

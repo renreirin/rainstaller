@@ -1,9 +1,9 @@
 # Rainstaller Design and Architecture
 
-> Version: `v0.1.1`  
+> Version: `v0.1.2`  
 > Stack: Rust 2024 + GPUI (`gpui-kit`) + Tokio  
 > Repository: `https://github.com/renreirin/Rainstaller`  
-> Related docs: [PRODUCT.md](PRODUCT.md) · [catalog.example.json](catalog.example.json)
+> Related docs: [PRODUCT.md](PRODUCT.md)
 
 ## 1. Overview
 
@@ -19,7 +19,7 @@ Goals:
 - Reversible lifecycle: `state.json` tracks every deployed file so disabling or uninstalling restores backed-up original game files cleanly.
 - Explicit failures: typed `AppError` codes, RAII staging cleanup, HTTPS-only requests and redirects, and `CancellationToken` checks in async and blocking loops.
 
-Out of scope for `v0.1.1`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
+Out of scope for `v0.1.2`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
 
 ## 2. Workspace layout
 
@@ -32,7 +32,7 @@ crates/
 │       ├── lib.rs          # CoreEngine facade and StageDir RAII helper
 │       ├── error.rs        # thiserror AppError and Windows lock-error mapping
 │       ├── config.rs       # atomic config.toml persistence (ConfigStore)
-│       ├── catalog.rs      # HTTPS catalog fetch, ETag revalidation and offline copy, schema v1 DAG validation
+│       ├── catalog.rs      # HTTPS catalog fetch, ETag revalidation and offline copy, schema v2 DAG validation
 │       ├── steam.rs        # SteamPath registry read, libraryfolders.vdf, appmanifest parser
 │       ├── download.rs     # streaming HTTPS downloader, .part file, SHA-256, cancel
 │       ├── extract.rs      # archive/file staging, zip-slip and metadata filtering
@@ -91,24 +91,24 @@ Staging, disabled mods, and backups stay inside the game directory:
 
 Same-volume placement lets installs and toggles rename files directly instead of copying across drives or leaving archives in `%APPDATA%` or `%TEMP%`.
 
-## 5. Catalog schema (`schemaVersion: 1`)
+## 5. Catalog schema (`schemaVersion: 2`)
 
-Default URL: `https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json`
+Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (served from Cloudflare R2; legacy jsDelivr URL auto-migrates on config load).
 
-`catalog_url` lives in `config.toml` and can be edited or reset in Settings. Normal fetches send `If-None-Match` with the saved `ETag`; manual refresh requests a fresh copy. On network failure, `CatalogClient` falls back to `catalog-cache.json` and emits `CatalogSource::Cache`.
+`catalog_url` lives in `config.toml` and can be edited or reset in Settings. Normal fetches send `If-None-Match` with the saved `ETag`; manual refresh requests a fresh copy. On network failure, `CatalogClient` falls back to `catalog-cache.json` and emits `CatalogSource::Cache`. Old `schemaVersion: 1` caches are automatically discarded.
 
 Validation rules:
 
-- `schemaVersion` must equal `1` (higher values return `ERR_SCHEMA_UNSUPPORTED`).
+- `schemaVersion` must equal `2` (higher values return `ERR_SCHEMA_UNSUPPORTED`).
+- Optional `minAppVersion` (SemVer 2.0): catalog-level mismatch returns `ERR_SCHEMA_UNSUPPORTED`; per-mod mismatch sets `requires_app_update = true` and blocks install/enable/update.
 - Every `mod.gameId` must match a declared `game.id`.
-- `mod.requires` must reference mods in the same game with no cycles (DFS check).
-- `download.url` must use `https://`. `download.sha256` is optional in catalogs and strictly checked when set.
+- `mod.requires`, `mod.conflicts`, and `mod.recommends` must be duplicate-free, non-self, same-game, and pairwise disjoint. `requires` must be acyclic (3-color DFS), and no mod's transitive `requires` closure may contain a conflicting pair.
+- `download.urls` must be non-empty, unique, `https://` mirror URLs; `download.sizeBytes` (`> 0`) and lowercase 64-hex `download.sha256` are required. Downloads fall back across mirrors on retryable remote/integrity errors.
 - `install.type` supports `"file"` and `"archive"`. Unknown types mark only that entry `unsupported_strategy = true`.
-- Archive extraction filters to `stripPrefix` when set and skips root-level Thunderstore metadata case-insensitively (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license`, `license.md`, `license.txt`).
+- Archive extraction filters to `archiveRoot` (when set), strips `stripComponents` leading segments, errors if either yields 0 staged files, and skips root-level Thunderstore metadata case-insensitively (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license`, `license.md`, `license.txt`).
+- `targetName` is forbidden on `"archive"`; `archiveRoot` and `stripComponents` are forbidden on `"file"`.
 - Update checks compare strings (`catalog.version != installed.version`) so non-SemVer versions and catalog rollbacks work.
 - Installed mods removed from the remote catalog stay visible in the merged list so they can still be toggled or uninstalled.
-
-See [catalog.example.json](catalog.example.json) for a full sample.
 
 ## 6. Install and toggle lifecycle
 
@@ -137,7 +137,7 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 
 `AppError::code(&self)` returns stable codes mapped to dialogs in `action_dialog.rs`:
 
-`ERR_CANCELLED`, `ERR_VALIDATION`, `ERR_SCHEMA_UNSUPPORTED`, `ERR_NOT_FOUND`, `ERR_BUSY`, `ERR_CONFLICT`, `ERR_DEPENDENTS`, `ERR_MISSING_DEPS`, `ERR_ENABLED_MODS_EXIST`, `ERR_GAME_EXE_MISSING`, `ERR_SHA256_MISMATCH`, `ERR_UNSAFE_ENTRY`, `ERR_FILE_LOCKED` (Windows sharing violations 32/33), `ERR_NETWORK`, `ERR_ARCHIVE`, `ERR_IO`, `ERR_TASK_JOIN`.
+`ERR_CANCELLED`, `ERR_VALIDATION`, `ERR_SCHEMA_UNSUPPORTED`, `ERR_NOT_FOUND`, `ERR_BUSY`, `ERR_CONFLICT`, `ERR_MOD_CONFLICT`, `ERR_DEPENDENTS`, `ERR_MISSING_DEPS`, `ERR_ENABLED_MODS_EXIST`, `ERR_GAME_EXE_MISSING`, `ERR_SHA256_MISMATCH`, `ERR_UNSAFE_ENTRY`, `ERR_FILE_LOCKED` (Windows sharing violations 32/33), `ERR_NETWORK`, `ERR_ARCHIVE`, `ERR_IO`, `ERR_TASK_JOIN`.
 
 ## 9. Windows packaging and visual design
 

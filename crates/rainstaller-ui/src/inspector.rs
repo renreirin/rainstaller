@@ -54,7 +54,10 @@ pub fn render_inspector(
         let ops = ops_entity.read(cx);
         let item = app.selected_mod()?;
         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
-        let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty() {
+        let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty()
+            && item.recommends.is_empty()
+            && item.active_conflicts.is_empty()
+        {
             HashMap::new()
         } else {
             app.merged_mods(&item.game_id)
@@ -328,6 +331,26 @@ pub fn render_inspector(
                         palette.badge_warning_fg,
                         cx,
                     ))
+                })
+                .when(item.requires_app_update, |this| {
+                    let label = match item.min_app_version.as_deref() {
+                        Some(v) if !v.is_empty() => format!("Requires v{v}"),
+                        _ => "Update app".into(),
+                    };
+                    this.child(mod_list::pill(
+                        label,
+                        palette.badge_warning_bg,
+                        palette.badge_warning_fg,
+                        cx,
+                    ))
+                })
+                .when(!item.active_conflicts.is_empty(), |this| {
+                    this.child(mod_list::pill(
+                        "Conflicts",
+                        palette.badge_danger_bg,
+                        palette.badge_danger_fg,
+                        cx,
+                    ))
                 }),
         );
 
@@ -351,7 +374,7 @@ pub fn render_inspector(
                             Switch::new(SharedString::from(format!("insp-sw-{}", item.id)))
                                 .checked(item.enabled)
                                 .color(primary)
-                                .disabled(is_busy || (item.unsupported_strategy && !item.enabled))
+                                .disabled(is_busy || (mod_list::is_blocked(&item) && !item.enabled))
                                 .accessibility_label(format!("Toggle {}", item.name))
                                 .on_change(move |checked, _, cx| {
                                     let gid = switch_gid.clone();
@@ -572,6 +595,150 @@ pub fn render_inspector(
                         }),
                 )
             }))
+    });
+
+    let recommends_card = (!item.recommends.is_empty()).then(|| {
+        v_flex()
+            .rounded(theme::RADIUS_CARD)
+            .bg(palette.surface_card)
+            .border_1()
+            .border_color(palette.card_border)
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_2p5()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(palette.divider)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted_fg)
+                            .child("Recommended"),
+                    )
+                    .child(mod_list::mono_pill(
+                        item.recommends.len().to_string(),
+                        palette.badge_neutral_bg,
+                        palette.badge_neutral_fg,
+                        cx,
+                    )),
+            )
+            .children(item.recommends.iter().enumerate().map(|(ix, rec_id)| {
+                let resolved = dep_lookup.get(rec_id);
+                let (rec_name, rec_status, status_bg, status_fg, rec_icon, clickable) =
+                    match resolved {
+                        Some(m) if m.enabled => (
+                            m.name.clone(),
+                            "Enabled",
+                            palette.badge_success_bg,
+                            palette.badge_success_fg,
+                            mod_list::role_icon(m.role.as_deref()),
+                            true,
+                        ),
+                        Some(m) if m.installed.is_some() => (
+                            m.name.clone(),
+                            "Disabled",
+                            palette.badge_warning_bg,
+                            palette.badge_warning_fg,
+                            mod_list::role_icon(m.role.as_deref()),
+                            true,
+                        ),
+                        Some(m) => (
+                            m.name.clone(),
+                            "Not installed",
+                            palette.badge_neutral_bg,
+                            palette.badge_neutral_fg,
+                            mod_list::role_icon(m.role.as_deref()),
+                            true,
+                        ),
+                        None => (
+                            rec_id.clone(),
+                            "Not in catalog",
+                            palette.badge_neutral_bg,
+                            palette.badge_neutral_fg,
+                            IconName::Puzzle,
+                            false,
+                        ),
+                    };
+                let rec_view = view.clone();
+                let target_id = rec_id.clone();
+                let mut row = h_flex()
+                    .id(SharedString::from(format!(
+                        "insp-rec-{}-{}",
+                        item.id, rec_id
+                    )))
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .when(ix > 0, |this| {
+                        this.border_t_1().border_color(palette.divider)
+                    });
+                if clickable {
+                    row = row
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
+                        .on_click(move |_, _, cx| {
+                            let target_id = target_id.clone();
+                            rec_view.update(cx, |this, cx| {
+                                this.select_mod(target_id, cx);
+                            });
+                        });
+                }
+                row.child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            h_flex()
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .flex_shrink_0()
+                                .rounded(cx.theme().radius)
+                                .bg(palette.surface_subtle)
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(rec_icon).small().text_color(muted_fg)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(rec_name),
+                        ),
+                )
+                .child(mod_list::pill(rec_status, status_bg, status_fg, cx))
+            }))
+    });
+
+    let conflicts_banner = (!item.active_conflicts.is_empty()).then(|| {
+        let names = item
+            .active_conflicts
+            .iter()
+            .map(|id| dep_lookup.get(id).map_or(id.as_str(), |m| m.name.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        div()
+            .px_4()
+            .py_3()
+            .rounded(theme::RADIUS_BANNER)
+            .bg(palette.badge_danger_bg)
+            .text_sm()
+            .text_color(palette.badge_danger_fg)
+            .child(format!(
+                "Conflicts with enabled mod(s): {names}. Disable them first."
+            ))
     });
 
     let files_card = is_installed.then(|| {
@@ -907,8 +1074,10 @@ pub fn render_inspector(
                             .gap_3p5()
                             .overflow_y_scrollbar()
                             .child(status_card)
+                            .when_some(conflicts_banner, |this, el| this.child(el))
                             .child(about_card)
                             .when_some(deps_card, |this, el| this.child(el))
+                            .when_some(recommends_card, |this, el| this.child(el))
                             .when_some(files_card, |this, el| this.child(el))
                             .when_some(maintenance_card, |this, el| this.child(el)),
                     ),

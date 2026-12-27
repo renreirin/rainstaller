@@ -1776,6 +1776,29 @@ impl RainstallerWindow {
                     cx.notify();
                 });
             }
+            AppError::ModConflict {
+                mod_id: target_id,
+                conflict_ids,
+            } => {
+                let names = {
+                    let app = self.app.read(cx);
+                    conflict_ids
+                        .iter()
+                        .map(|id| app.mod_display_name(game_id, id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let title = format!(
+                    "{} conflicts with enabled mod(s)",
+                    self.app.read(cx).mod_display_name(game_id, &target_id)
+                );
+                push_toast(
+                    self.window_handle,
+                    Notification::error(format!("Disable conflicting mod(s) first: {names}"))
+                        .title(title),
+                    cx,
+                );
+            }
             AppError::EnabledModsExist {
                 game_id: err_game_id,
                 deployed_root,
