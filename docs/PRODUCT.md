@@ -1,4 +1,4 @@
-# Rainstaller Product Specification (`v0.1.0`)
+# Rainstaller Product Specification (`v0.1.1`)
 
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [DESIGN.md](DESIGN.md) · [catalog.example.json](catalog.example.json)
@@ -19,7 +19,7 @@ Audience:
 3. Windows 11 Fluent UI: follows system light/dark mode, Windows accent color, and Mica backdrop.
 4. Clear errors and offline fallback: keeps the last valid catalog for offline use, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
 
-## 3. Scope (`v0.1.0`)
+## 3. Scope (`v0.1.1`)
 
 Included:
 

@@ -17,8 +17,8 @@ use crate::error::{AppError, Result, map_io_error};
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_TMP_ATTEMPTS: usize = 128;
 
-pub const APP_VERSION: &str = "0.1.0";
-pub const USER_AGENT: &str = "Rainstaller/0.1.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const USER_AGENT: &str = concat!("Rainstaller/", env!("CARGO_PKG_VERSION"));
 pub const DEFAULT_CATALOG_URL: &str =
     "https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json";
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;

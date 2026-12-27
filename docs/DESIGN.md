@@ -1,6 +1,6 @@
 # Rainstaller Design and Architecture
 
-> Version: `v0.1.0`  
+> Version: `v0.1.1`  
 > Stack: Rust 2024 + GPUI (`gpui-kit`) + Tokio  
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [PRODUCT.md](PRODUCT.md) · [catalog.example.json](catalog.example.json)
@@ -19,7 +19,7 @@ Goals:
 - Reversible lifecycle: `state.json` tracks every deployed file so disabling or uninstalling restores backed-up original game files cleanly.
 - Explicit failures: typed `AppError` codes, RAII staging cleanup, HTTPS-only requests and redirects, and `CancellationToken` checks in async and blocking loops.
 
-Out of scope for `v0.1.0`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
+Out of scope for `v0.1.1`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
 
 ## 2. Workspace layout
 

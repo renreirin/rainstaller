@@ -76,7 +76,7 @@ Catalog, mod download, redirect, and self-update requests require `https://` (ma
 
 See [docs/catalog.example.json](docs/catalog.example.json) for a schema v1 sample (GTFO, R.E.P.O., Lethal Company). Full validation rules live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-1).
 
-## Current limitations (`v0.1.0`)
+## Current limitations (`v0.1.1`)
 
 - Windows 10/11 only at runtime.
 - No public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), local drag-and-drop imports, or modpack profiles.
@@ -105,7 +105,7 @@ crates/
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
 ├── DESIGN.md                 # architecture, mod lifecycle, and Fluent UI tokens
-├── PRODUCT.md                # v0.1.0 scope and user journeys
+├── PRODUCT.md                # v0.1.1 scope and user journeys
 └── catalog.example.json      # schema v1 catalog sample
 build/appicon.png             # icon rendered above
 ```
