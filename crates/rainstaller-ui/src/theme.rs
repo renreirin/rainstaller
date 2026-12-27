@@ -13,6 +13,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub const RADIUS_CARD: Pixels = px(12.0);
 pub const RADIUS_BANNER: Pixels = px(10.0);
 pub const RADIUS_PILL: Pixels = px(8.0);
+pub const RADIUS_SEGMENT_TRACK: Pixels = px(6.0);
+pub const RADIUS_SEGMENT_ITEM: Pixels = px(4.0);
 
 /// Native Windows 11 backdrop material mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -114,6 +116,12 @@ pub struct ShellPalette {
     /// Calm tonal secondary control surface.
     pub tonal_bg: Hsla,
     pub tonal_hover_bg: Hsla,
+    /// Translucent Mica-friendly segmented switcher tokens.
+    pub segmented_track_bg: Hsla,
+    pub segmented_track_border: Hsla,
+    pub segmented_active_bg: Hsla,
+    pub segmented_active_border: Hsla,
+    pub segmented_hover_bg: Hsla,
     pub badge_neutral_bg: Hsla,
     pub badge_neutral_fg: Hsla,
     pub badge_success_bg: Hsla,
@@ -165,6 +173,11 @@ impl ShellPalette {
                 accent_soft_bg: Hsla { a: 0.14, ..accent },
                 tonal_bg: rgba(0xffff_ff0f).into(),
                 tonal_hover_bg: rgba(0xffff_ff16).into(),
+                segmented_track_bg: rgba(0x0000_0026).into(),
+                segmented_track_border: rgba(0xffff_ff14).into(),
+                segmented_active_bg: rgba(0xffff_ff20).into(),
+                segmented_active_border: rgba(0xffff_ff24).into(),
+                segmented_hover_bg: rgba(0xffff_ff0e).into(),
                 badge_neutral_bg: rgba(0xffff_ff12).into(),
                 badge_neutral_fg: rgba(0xd0d4_dcff).into(),
                 badge_success_bg: rgba(0x6cc0_7020).into(),
@@ -210,6 +223,15 @@ impl ShellPalette {
                 accent_soft_bg: Hsla { a: 0.11, ..accent },
                 tonal_bg: rgba(0xffff_ffb8).into(),
                 tonal_hover_bg: rgba(0xfafa_fa8c).into(),
+                segmented_track_bg: rgba(0x0000_000d).into(),
+                segmented_track_border: rgba(0x0000_0014).into(),
+                segmented_active_bg: if is_mica {
+                    rgba(0xffff_ffe6).into()
+                } else {
+                    rgba(0xffff_ffff).into()
+                },
+                segmented_active_border: rgba(0x0000_0018).into(),
+                segmented_hover_bg: rgba(0x0000_000a).into(),
                 badge_neutral_bg: rgba(0x0000_000d).into(),
                 badge_neutral_fg: rgba(0x3f44_4eff).into(),
                 badge_success_bg: rgba(0x1679_4c16).into(),
@@ -654,11 +676,6 @@ pub fn apply_fluent_theme(
     } else {
         rgba(0x0000_0018).into()
     };
-    let tab_active_bg: Hsla = if is_dark {
-        rgba(0x3a3a_42ff).into()
-    } else {
-        rgba(0xffff_ffff).into()
-    };
     let fg: Hsla = if is_dark {
         rgba(0xf1f2_f6ff).into()
     } else {
@@ -738,9 +755,9 @@ pub fn apply_fluent_theme(
         theme.colors.secondary_foreground = fg;
 
         theme.colors.tab_bar = palette.surface_subtle;
-        theme.colors.tab_bar_segmented = window_bg.blend(palette.tonal_bg);
+        theme.colors.tab_bar_segmented = palette.segmented_track_bg;
         theme.colors.tab = Hsla::transparent_black();
-        theme.colors.tab_active = tab_active_bg;
+        theme.colors.tab_active = palette.segmented_active_bg;
         theme.colors.tab_foreground = muted_fg;
         theme.colors.tab_active_foreground = fg;
 
@@ -860,6 +877,36 @@ mod tests {
         assert_ne!(dark_solid.badge_success_fg, light_solid.badge_success_fg);
         assert_ne!(dark_solid.badge_warning_fg, light_solid.badge_warning_fg);
         assert_ne!(dark_solid.badge_danger_fg, light_solid.badge_danger_fg);
+    }
+
+    #[test]
+    fn segmented_tokens_are_translucent_and_elevated_across_all_modes() {
+        let accent: Hsla = rgba(0x4cc2_ffff).into();
+        for is_dark in [true, false] {
+            for backdrop in [
+                BackdropMode::Mica,
+                BackdropMode::MicaAlt,
+                BackdropMode::Solid,
+            ] {
+                let p = ShellPalette::resolve(is_dark, backdrop, accent);
+                assert!(p.segmented_track_bg.a > 0.0 && p.segmented_track_bg.a < 1.0);
+                assert!(p.segmented_track_border.a > 0.0 && p.segmented_track_border.a < 1.0);
+                assert!(p.segmented_active_bg.a > 0.0);
+                if !matches!(backdrop, BackdropMode::Solid) {
+                    assert!(p.segmented_active_bg.a < 1.0);
+                }
+                if is_dark {
+                    assert!(p.segmented_active_bg.l > p.segmented_track_bg.l);
+                }
+                assert!(p.segmented_active_border.a > 0.0);
+                assert!(
+                    p.segmented_hover_bg.a > 0.0
+                        && p.segmented_hover_bg.a < p.segmented_active_bg.a
+                );
+            }
+        }
+        assert_eq!(RADIUS_SEGMENT_TRACK, px(6.0));
+        assert_eq!(RADIUS_SEGMENT_ITEM, px(4.0));
     }
 
     #[test]

@@ -1968,10 +1968,14 @@ impl RainstallerWindow {
                 .unwrap_or_default()
         };
         let header_el = game_header::render_game_header(view.clone(), &self.app, window, cx);
-        let toolbar_el = {
-            let app = self.app.read(cx);
-            mod_toolbar::render_mod_toolbar(view.clone(), app, &self.search_input, counts, cx)
-        };
+        let toolbar_el = mod_toolbar::render_mod_toolbar(
+            view.clone(),
+            &self.app,
+            &self.search_input,
+            counts,
+            window,
+            cx,
+        );
         let list_el = mod_list::render_mod_list(
             view.clone(),
             &self.app,
