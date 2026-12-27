@@ -15,7 +15,6 @@ use gpui_kit::{
         progress::Progress,
         scroll::ScrollableElement as _,
         switch::Switch,
-        tab::{Tab, TabBar},
         tooltip::Tooltip,
         v_flex,
     },
@@ -26,7 +25,7 @@ use gpui_kit::{
 use rainstaller_core::{APP_VERSION, CatalogSource, DEFAULT_CATALOG_URL};
 
 use crate::{
-    mod_list,
+    mod_list, segmented,
     state::{AppModel, format_bytes, format_eta, format_speed, format_version},
     theme::{self, BackdropMode, ThemePreference},
     window::RainstallerWindow,
@@ -281,24 +280,23 @@ pub fn render_settings(
                                 ),
                         ),
                 )
-                .child(
-                    TabBar::new("settings-theme")
-                        .segmented()
-                        .selected_index(theme_index)
-                        .child(Tab::new().label("System"))
-                        .child(Tab::new().label("Light"))
-                        .child(Tab::new().label("Dark"))
-                        .on_click(move |ix, window, cx| {
-                            let pref = match *ix {
-                                1 => ThemePreference::Light,
-                                2 => ThemePreference::Dark,
-                                _ => ThemePreference::System,
-                            };
-                            theme_view.update(cx, |this, cx| {
-                                this.set_theme_preference(pref, window, cx);
-                            });
-                        }),
-                ),
+                .child(segmented::segmented_switcher(
+                    "settings-theme",
+                    ["System", "Light", "Dark"],
+                    theme_index,
+                    move |ix, window, cx| {
+                        let pref = match ix {
+                            1 => ThemePreference::Light,
+                            2 => ThemePreference::Dark,
+                            _ => ThemePreference::System,
+                        };
+                        theme_view.update(cx, |this, cx| {
+                            this.set_theme_preference(pref, window, cx);
+                        });
+                    },
+                    window,
+                    cx,
+                )),
         )
         .child(
             h_flex()
@@ -347,24 +345,23 @@ pub fn render_settings(
                                 }),
                         ),
                 )
-                .child(
-                    TabBar::new("settings-backdrop")
-                        .segmented()
-                        .selected_index(backdrop_index)
-                        .child(Tab::new().label("Mica"))
-                        .child(Tab::new().label("Mica Alt"))
-                        .child(Tab::new().label("Solid"))
-                        .on_click(move |ix, window, cx| {
-                            let mode = match *ix {
-                                1 => BackdropMode::MicaAlt,
-                                2 => BackdropMode::Solid,
-                                _ => BackdropMode::Mica,
-                            };
-                            backdrop_view.update(cx, |this, cx| {
-                                this.set_backdrop_mode(mode, window, cx);
-                            });
-                        }),
-                ),
+                .child(segmented::segmented_switcher(
+                    "settings-backdrop",
+                    ["Mica", "Mica Alt", "Solid"],
+                    backdrop_index,
+                    move |ix, window, cx| {
+                        let mode = match ix {
+                            1 => BackdropMode::MicaAlt,
+                            2 => BackdropMode::Solid,
+                            _ => BackdropMode::Mica,
+                        };
+                        backdrop_view.update(cx, |this, cx| {
+                            this.set_backdrop_mode(mode, window, cx);
+                        });
+                    },
+                    window,
+                    cx,
+                )),
         )
         .child(
             h_flex()

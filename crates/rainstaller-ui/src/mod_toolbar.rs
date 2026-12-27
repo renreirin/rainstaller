@@ -1,11 +1,10 @@
 use gpui_kit::{
-    App, Entity, IntoElement, ParentElement as _, Styled as _,
+    App, Entity, IntoElement, ParentElement as _, Styled as _, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, h_flex,
         input::{Input, InputState},
         kbd::Kbd,
-        tab::{Tab, TabBar},
     },
     div,
     prelude::FluentBuilder as _,
@@ -13,23 +12,28 @@ use gpui_kit::{
 };
 
 use crate::{
+    segmented,
     state::{AppModel, GameCounts, ModFilter},
     window::RainstallerWindow,
 };
 
 pub fn render_mod_toolbar(
     view: Entity<RainstallerWindow>,
-    app: &AppModel,
+    app_entity: &Entity<AppModel>,
     search_input: &Entity<InputState>,
     counts: GameCounts,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let selected_index = match app.filter {
+    let (filter, search_empty) = {
+        let app = app_entity.read(cx);
+        (app.filter, app.search_query.is_empty())
+    };
+    let selected_index = match filter {
         ModFilter::All => 0,
         ModFilter::Installed => 1,
         ModFilter::Updates => 2,
     };
-    let search_empty = app.search_query.is_empty();
     let muted_fg = cx.theme().muted_foreground;
 
     h_flex()
@@ -43,26 +47,27 @@ pub fn render_mod_toolbar(
         .items_center()
         .gap_x_4()
         .gap_y_2()
-        .child(
-            div().flex_shrink_0().child(
-                TabBar::new("mod-filter")
-                    .segmented()
-                    .selected_index(selected_index)
-                    .child(Tab::new().label(format!("All ({})", counts.all)))
-                    .child(Tab::new().label(format!("Installed ({})", counts.installed)))
-                    .child(Tab::new().label(format!("Updates ({})", counts.updates)))
-                    .on_click(move |ix, _, cx| {
-                        let next = match *ix {
-                            1 => ModFilter::Installed,
-                            2 => ModFilter::Updates,
-                            _ => ModFilter::All,
-                        };
-                        view.update(cx, |this, cx| {
-                            this.set_filter(next, cx);
-                        });
-                    }),
-            ),
-        )
+        .child(div().flex_shrink_0().child(segmented::segmented_switcher(
+            "mod-filter",
+            [
+                format!("All ({})", counts.all),
+                format!("Installed ({})", counts.installed),
+                format!("Updates ({})", counts.updates),
+            ],
+            selected_index,
+            move |ix, _, cx| {
+                let next = match ix {
+                    1 => ModFilter::Installed,
+                    2 => ModFilter::Updates,
+                    _ => ModFilter::All,
+                };
+                view.update(cx, |this, cx| {
+                    this.set_filter(next, cx);
+                });
+            },
+            window,
+            cx,
+        )))
         .child(
             div().flex_1().min_w(px(180.0)).max_w(px(300.0)).child(
                 Input::new(search_input)

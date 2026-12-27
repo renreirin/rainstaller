@@ -6,6 +6,7 @@ mod game_header;
 mod inspector;
 mod mod_list;
 mod mod_toolbar;
+mod segmented;
 mod settings;
 mod sidebar;
 mod state;
