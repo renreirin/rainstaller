@@ -184,11 +184,11 @@ impl CoreEngine {
         self.steam_det.detect_game(&game.detect).await
     }
 
-    pub async fn set_game_folder(&self, game_id: &str, path: PathBuf) -> Result<()> {
+    pub async fn set_game_folder(&self, game_id: &str, path: PathBuf) -> Result<Vec<String>> {
         self.deploy.set_game_folder(game_id, path).await
     }
 
-    pub async fn reset_game_folder(&self, game_id: &str) -> Result<()> {
+    pub async fn reset_game_folder(&self, game_id: &str) -> Result<Vec<String>> {
         self.deploy.reset_game_folder(game_id).await
     }
 

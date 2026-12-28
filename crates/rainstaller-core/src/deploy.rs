@@ -432,13 +432,12 @@ impl DeployEngine {
         (child, guard)
     }
 
-    pub(crate) fn resolve_deployed_game_dir(
+    pub(crate) fn configured_deployed_root(
         cfg: &Config,
         gs: &GameState,
         game_id: &str,
-    ) -> Result<PathBuf> {
-        let candidate = gs
-            .deployed_root
+    ) -> Option<PathBuf> {
+        gs.deployed_root
             .as_ref()
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(|| {
@@ -447,11 +446,20 @@ impl DeployEngine {
                     .filter(|p| !p.as_os_str().is_empty())
             })
             .cloned()
-            .ok_or_else(|| AppError::GameExeMissing {
+    }
+
+    pub(crate) fn resolve_deployed_game_dir(
+        cfg: &Config,
+        gs: &GameState,
+        game_id: &str,
+    ) -> Result<PathBuf> {
+        let candidate = Self::configured_deployed_root(cfg, gs, game_id).ok_or_else(|| {
+            AppError::GameExeMissing {
                 game_id: game_id.to_string(),
                 path: PathBuf::new(),
                 executable: String::new(),
-            })?;
+            }
+        })?;
 
         let meta = fs::metadata(&candidate).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
@@ -472,6 +480,23 @@ impl DeployEngine {
             });
         }
         Ok(candidate)
+    }
+
+    pub(crate) async fn existing_deployed_dir_async(
+        cfg: &Config,
+        gs: &GameState,
+        game_id: &str,
+    ) -> Result<Option<PathBuf>> {
+        let Some(candidate) = Self::configured_deployed_root(cfg, gs, game_id) else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || match fs::metadata(&candidate) {
+            Ok(meta) if meta.is_dir() => Ok(Some(candidate)),
+            Ok(_) => Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(map_io_error(err, &candidate)),
+        })
+        .await?
     }
 
     pub(crate) async fn resolve_deployed_game_dir_async(
@@ -911,10 +936,33 @@ impl DeployEngine {
             });
         }
 
-        let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
+        let existing_dir = Self::existing_deployed_dir_async(&cfg, &gs, game_id).await?;
         let mut order = dependents;
         order.push(mod_id.to_string());
         let order_set: HashSet<String> = order.iter().cloned().collect();
+
+        let Some(game_dir) = existing_dir else {
+            let deleted_backup_keys = collect_unshared_backup_keys(&gs, &order, &order_set);
+            let game_id_upd = game_id.to_string();
+            let order_upd = order.clone();
+            self.state_store
+                .update(move |cur| {
+                    let cur_gs = cur.ensure_game(&game_id_upd);
+                    for id in &order_upd {
+                        cur_gs.mods.remove(id);
+                    }
+                    for key in deleted_backup_keys {
+                        cur_gs.backups.remove(&key);
+                    }
+                    Ok(())
+                })
+                .await?;
+            self.emit(CoreEvent::StateChanged {
+                game_id: game_id.to_string(),
+            });
+            self.emit_op(game_id, mod_id, "done", 100.0, "Disable complete");
+            return Ok(order);
+        };
 
         let stage = StageDir::create_cancellable(
             game_dir.clone(),
@@ -1823,16 +1871,10 @@ impl DeployEngine {
         order.push(mod_id.to_string());
         let order_set: HashSet<String> = order.iter().cloned().collect();
 
-        let game_dir_res = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await;
-        let needs_game_dir = order
-            .iter()
-            .any(|id| gs.mods.get(id).is_some_and(|m| m.enabled));
-        if needs_game_dir && let Err(err) = game_dir_res {
-            return Err(err);
-        }
+        let existing_dir = Self::existing_deployed_dir_async(&cfg, &gs, game_id).await?;
 
-        let stage = match &game_dir_res {
-            Ok(gd) => Some(
+        let stage = match &existing_dir {
+            Some(gd) => Some(
                 StageDir::create_cancellable(
                     gd.clone(),
                     self.next_stage_op_id("uninstall", mod_id),
@@ -1840,7 +1882,7 @@ impl DeployEngine {
                 )
                 .await?,
             ),
-            Err(_) => None,
+            None => None,
         };
 
         self.emit_op(
@@ -1851,7 +1893,7 @@ impl DeployEngine {
             format!("Uninstalling {mod_id}"),
         );
 
-        let block_res = if let Ok(ref gd) = game_dir_res {
+        let block_res = if let Some(ref gd) = existing_dir {
             let gd = gd.clone();
             let stage_path = stage
                 .as_ref()
@@ -1859,6 +1901,7 @@ impl DeployEngine {
                 .unwrap_or_default();
             let gs_bg = gs.clone();
             let order_bg = order.clone();
+            let order_set_bg = order_set.clone();
             Some(
                 run_blocking_cancellable(&op_token, move |tok| {
                     let mut txn = DeployTxn::new();
@@ -1883,7 +1926,7 @@ impl DeployEngine {
                                 &snap_dir,
                                 &m.files,
                                 &gs_bg,
-                                &order_set,
+                                &order_set_bg,
                                 remove_modified_configs,
                                 &tok,
                             ) {
@@ -1930,8 +1973,14 @@ impl DeployEngine {
                                 if !preserved.is_empty() {
                                     let snap_dir = stage_path.join("preserved-removed").join(id);
                                     match remove_files_with_snapshot_blocking(
-                                        &mut txn, &gd, &snap_dir, &preserved, &gs_bg, &order_set,
-                                        true, &tok,
+                                        &mut txn,
+                                        &gd,
+                                        &snap_dir,
+                                        &preserved,
+                                        &gs_bg,
+                                        &order_set_bg,
+                                        true,
+                                        &tok,
                                     ) {
                                         Ok(out) => {
                                             deleted_backup_keys.extend(out.deleted_backup_keys);
@@ -1969,7 +2018,11 @@ impl DeployEngine {
                 self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
                 return Err(err);
             }
-            None => (None, Vec::new(), Vec::new()),
+            None => (
+                None,
+                collect_unshared_backup_keys(&gs, &order, &order_set),
+                Vec::new(),
+            ),
         };
 
         let game_id_upd = game_id.to_string();
@@ -2005,7 +2058,7 @@ impl DeployEngine {
         if let Some(s) = stage {
             let _ = s.cleanup_async().await;
         }
-        if let Ok(gd) = game_dir_res {
+        if let Some(gd) = existing_dir {
             let _ = tokio::task::spawn_blocking(move || {
                 for bak in deleted_backup_paths {
                     let _ = fs::remove_file(&bak);
@@ -2023,10 +2076,9 @@ impl DeployEngine {
     }
 
     /// Sets the configured game folder override for `game_id`.
-    /// Rejects switching when enabled mods exist (including when `deployed_root` is unset).
-    /// With game-local storage, switching folders with disabled-only mods leaves disabled payloads
-    /// in the previous folder's `.rainstaller/disabled/` directory.
-    pub async fn set_game_folder(&self, game_id: &str, path: PathBuf) -> Result<()> {
+    /// Rejects switching when enabled mods exist and the existing deployed folder is still on disk.
+    /// When the old folder is missing, clears tracked mods and backups and returns the cleared mod IDs.
+    pub async fn set_game_folder(&self, game_id: &str, path: PathBuf) -> Result<Vec<String>> {
         if game_id.trim().is_empty() {
             return Err(AppError::InvalidInput("game id must not be empty".into()));
         }
@@ -2070,21 +2122,33 @@ impl DeployEngine {
         })
         .await??;
 
+        let cfg = self.cfg_store.load().await?;
         let state = self.state_store.load().await?;
         let gs = state.games.get(game_id).cloned().unwrap_or_default();
-        if Self::has_enabled_mods(&gs) {
-            let differs_or_unset = gs
-                .deployed_root
-                .as_deref()
-                .is_none_or(|prev| !same_path_cmp(prev, &path));
-            if differs_or_unset {
-                return Err(AppError::EnabledModsExist {
-                    game_id: game_id.to_string(),
-                    deployed_root: gs.deployed_root.clone().unwrap_or_default(),
-                    target_root: path,
-                });
-            }
+        let differs_or_unset = gs
+            .deployed_root
+            .as_deref()
+            .is_none_or(|prev| !same_path_cmp(prev, &path));
+        let has_existing_dir = Self::existing_deployed_dir_async(&cfg, &gs, game_id)
+            .await?
+            .is_some();
+
+        if Self::has_enabled_mods(&gs) && differs_or_unset && has_existing_dir {
+            return Err(AppError::EnabledModsExist {
+                game_id: game_id.to_string(),
+                deployed_root: gs.deployed_root.clone().unwrap_or_default(),
+                target_root: path,
+            });
         }
+
+        let clear_orphans = differs_or_unset
+            && !has_existing_dir
+            && (!gs.mods.is_empty() || !gs.backups.is_empty());
+        let cleared_mods: Vec<String> = if clear_orphans {
+            gs.mods.keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
 
         let mut folders = BTreeMap::new();
         folders.insert(game_id.to_string(), Some(path.clone()));
@@ -2095,12 +2159,17 @@ impl DeployEngine {
             })
             .await?;
 
-        if !Self::has_enabled_mods(&gs) {
+        if clear_orphans || !Self::has_enabled_mods(&gs) {
             let gid = game_id.to_string();
             let p = path;
             self.state_store
                 .update(move |cur| {
-                    cur.ensure_game(&gid).deployed_root = Some(p);
+                    let cur_gs = cur.ensure_game(&gid);
+                    if clear_orphans {
+                        cur_gs.mods.clear();
+                        cur_gs.backups.clear();
+                    }
+                    cur_gs.deployed_root = Some(p);
                     Ok(())
                 })
                 .await?;
@@ -2109,10 +2178,10 @@ impl DeployEngine {
         self.emit(CoreEvent::StateChanged {
             game_id: game_id.to_string(),
         });
-        Ok(())
+        Ok(cleared_mods)
     }
 
-    pub async fn reset_game_folder(&self, game_id: &str) -> Result<()> {
+    pub async fn reset_game_folder(&self, game_id: &str) -> Result<Vec<String>> {
         if game_id.trim().is_empty() {
             return Err(AppError::InvalidInput("game id must not be empty".into()));
         }
@@ -2120,9 +2189,14 @@ impl DeployEngine {
         let _op_rw = self.try_acquire_op()?;
         let _game_guard = self.game_lock(game_id).await;
 
+        let cfg = self.cfg_store.load().await?;
         let state = self.state_store.load().await?;
         let gs = state.games.get(game_id).cloned().unwrap_or_default();
-        if Self::has_enabled_mods(&gs) {
+        let has_existing_dir = Self::existing_deployed_dir_async(&cfg, &gs, game_id)
+            .await?
+            .is_some();
+
+        if Self::has_enabled_mods(&gs) && has_existing_dir {
             let deployed = gs.deployed_root.unwrap_or_default();
             return Err(AppError::EnabledModsExist {
                 game_id: game_id.to_string(),
@@ -2130,6 +2204,13 @@ impl DeployEngine {
                 target_root: PathBuf::new(),
             });
         }
+
+        let clear_orphans = !has_existing_dir && (!gs.mods.is_empty() || !gs.backups.is_empty());
+        let cleared_mods: Vec<String> = if clear_orphans {
+            gs.mods.keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
 
         let mut folders = BTreeMap::new();
         folders.insert(game_id.to_string(), None);
@@ -2143,7 +2224,12 @@ impl DeployEngine {
         let gid = game_id.to_string();
         self.state_store
             .update(move |cur| {
-                cur.ensure_game(&gid).deployed_root = None;
+                let cur_gs = cur.ensure_game(&gid);
+                if clear_orphans {
+                    cur_gs.mods.clear();
+                    cur_gs.backups.clear();
+                }
+                cur_gs.deployed_root = None;
                 Ok(())
             })
             .await?;
@@ -2151,7 +2237,7 @@ impl DeployEngine {
         self.emit(CoreEvent::StateChanged {
             game_id: game_id.to_string(),
         });
-        Ok(())
+        Ok(cleared_mods)
     }
 
     // ---- Internal async helpers ----
@@ -2709,6 +2795,24 @@ fn stash_mod_files_blocking(
         let file_exists = is_regular_file(&dst_path)?;
         if !file_exists {
             updated_files[i].preserved_on_disable = false;
+            if let Some(bak) = gs.backups.get(&key)
+                && !other_enabled_owns(gs, exclude_mod_ids, &key)
+            {
+                let bak_path = bak_dir.join(&bak.backup_file);
+                if is_regular_file(&bak_path)? {
+                    copy_file_atomic_sync(&bak_path, &dst_path, token)?;
+                    let dst_undo = dst_path.clone();
+                    let game_root_undo = game_dir.to_path_buf();
+                    txn.push(move || {
+                        let _ = fs::remove_file(&dst_undo);
+                        prune_empty_dirs_sync(&dst_undo, &game_root_undo);
+                    });
+                    deleted_backup_keys.push(key);
+                    deleted_backup_paths.push(bak_path);
+                } else {
+                    deleted_backup_keys.push(key);
+                }
+            }
             continue;
         }
 
@@ -3223,6 +3327,30 @@ fn detect_unmanaged_bepinex(game_dir: &Path, gs: &GameState) -> bool {
         }
     }
     false
+}
+
+fn collect_unshared_backup_keys(
+    gs: &GameState,
+    order: &[String],
+    exclude_mod_ids: &HashSet<String>,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut keys = Vec::new();
+    for id in order {
+        let Some(m) = gs.mods.get(id) else {
+            continue;
+        };
+        for f in &m.files {
+            let key = normalize_path_key(&f.rel_path);
+            if gs.backups.contains_key(&key)
+                && !other_enabled_owns(gs, exclude_mod_ids, &key)
+                && seen.insert(key.clone())
+            {
+                keys.push(key);
+            }
+        }
+    }
+    keys
 }
 
 fn other_enabled_owns(gs: &GameState, exclude_mod_ids: &HashSet<String>, key: &str) -> bool {
@@ -4811,5 +4939,374 @@ mod tests {
             .await
             .expect_err("requires_app_update must block update");
         assert!(matches!(err, AppError::Validation { .. }), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn set_and_reset_game_folder_recover_when_old_folder_deleted() {
+        let h = setup_harness().await;
+        let new_dir = TempDir::new().expect("new dir");
+        fs::write(new_dir.path().join(GAME_EXE), b"exe").expect("write exe");
+        fs::write(h.game_path.join("winhttp.dll"), b"vanilla").expect("write vanilla");
+
+        let z_a = make_zip(&[("winhttp.dll", b"modded"), ("BepInEx/plugins/a.dll", b"a")]);
+        let z_b = make_zip(&[("BepInEx/plugins/b.dll", b"b")]);
+        let z_c = make_zip(&[("BepInEx/plugins/c.dll", b"c")]);
+        let srv = start_server(vec![
+            ("/a.zip".into(), z_a.clone()),
+            ("/b.zip".into(), z_b.clone()),
+            ("/c.zip".into(), z_c.clone()),
+        ])
+        .await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "test".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "a",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/a.zip", srv.addr),
+                    &z_a,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "b",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/b.zip", srv.addr),
+                    &z_b,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "c",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/c.zip", srv.addr),
+                    &z_c,
+                    vec![],
+                ),
+            ],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .install_mod(&cat, GAME_ID, "b", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .disable_mod(GAME_ID, "b", false, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(
+            !h.state_store.load().await.unwrap().games[GAME_ID]
+                .backups
+                .is_empty()
+        );
+
+        fs::remove_dir_all(&h.game_path).expect("delete old game dir");
+
+        // Reconcile must not wipe state when the folder is missing (e.g. unplugged drive).
+        let rec = h.engine.reconcile_game(GAME_ID).await.unwrap();
+        assert_eq!(rec.mods.len(), 2);
+        assert!(rec.mods["a"].enabled);
+        assert!(!rec.backups.is_empty());
+
+        // install_mod and enable_mod must still fail when the folder is missing.
+        let install_err = h
+            .engine
+            .install_mod(&cat, GAME_ID, "c", CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(install_err, AppError::GameExeMissing { .. }));
+        let enable_err = h
+            .engine
+            .enable_mod(Some(&cat), GAME_ID, "b", false, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(enable_err, AppError::GameExeMissing { .. }));
+
+        let cleared = h
+            .engine
+            .set_game_folder(GAME_ID, new_dir.path().to_path_buf())
+            .await
+            .unwrap();
+        assert_eq!(cleared, vec!["a", "b"]);
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        assert!(gs.mods.is_empty());
+        assert!(gs.backups.is_empty());
+        assert_eq!(gs.deployed_root.as_deref(), Some(new_dir.path()));
+        let cfg = h.cfg_store.load().await.unwrap();
+        assert_eq!(
+            cfg.game_folders.get(GAME_ID),
+            Some(&new_dir.path().to_path_buf())
+        );
+
+        // Reset after deleting folder also clears orphaned mods/backups and deployed_root.
+        let h2 = setup_harness().await;
+        fs::write(h2.game_path.join("winhttp.dll"), b"vanilla").expect("write vanilla");
+        h2.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_dir_all(&h2.game_path).expect("delete old game dir 2");
+
+        let cleared = h2.engine.reset_game_folder(GAME_ID).await.unwrap();
+        assert_eq!(cleared, vec!["a"]);
+        let st2 = h2.state_store.load().await.unwrap();
+        let gs2 = &st2.games[GAME_ID];
+        assert!(gs2.mods.is_empty());
+        assert!(gs2.backups.is_empty());
+        assert!(gs2.deployed_root.is_none());
+        let cfg2 = h2.cfg_store.load().await.unwrap();
+        assert!(!cfg2.game_folders.contains_key(GAME_ID));
+    }
+
+    #[tokio::test]
+    async fn set_game_folder_blocks_when_old_folder_exists_even_without_exe() {
+        let h = setup_harness().await;
+        let other_dir = TempDir::new().expect("other dir");
+        fs::write(other_dir.path().join(GAME_EXE), b"exe").expect("write exe");
+
+        let zip = make_zip(&[("BepInEx/plugins/a.dll", b"a")]);
+        let srv = start_server(vec![("/a.zip".into(), zip.clone())]).await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "test".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", srv.addr),
+                &zip,
+                vec![],
+            )],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_file(h.game_path.join(GAME_EXE)).expect("delete only exe");
+
+        let err = h
+            .engine
+            .set_game_folder(GAME_ID, other_dir.path().to_path_buf())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::EnabledModsExist { .. }),
+            "got {err:?}"
+        );
+        let err = h.engine.reset_game_folder(GAME_ID).await.unwrap_err();
+        assert!(
+            matches!(err, AppError::EnabledModsExist { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn disable_and_uninstall_succeed_when_game_folder_deleted() {
+        let z_base = make_zip(&[
+            ("winhttp.dll", b"modded-base"),
+            ("BepInEx/core/base.dll", b"base"),
+        ]);
+        let z_child = make_zip(&[("BepInEx/plugins/child.dll", b"child")]);
+        let z_off = make_zip(&[("BepInEx/plugins/off.dll", b"off")]);
+        let srv = start_server(vec![
+            ("/base.zip".into(), z_base.clone()),
+            ("/child.zip".into(), z_child.clone()),
+            ("/off.zip".into(), z_off.clone()),
+        ])
+        .await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "test".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "base",
+                    "1.0.0",
+                    Some("framework"),
+                    vec![],
+                    format!("http://{}/base.zip", srv.addr),
+                    &z_base,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "child",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec!["base"],
+                    format!("http://{}/child.zip", srv.addr),
+                    &z_child,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "off",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/off.zip", srv.addr),
+                    &z_off,
+                    vec![],
+                ),
+            ],
+        };
+
+        // disable_mod with deleted game folder clears target + cascaded dependents + unshared backups.
+        let h1 = setup_harness().await;
+        fs::write(h1.game_path.join("winhttp.dll"), b"vanilla").expect("write vanilla");
+        h1.engine
+            .install_mod(&cat, GAME_ID, "child", CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_dir_all(&h1.game_path).expect("delete game dir");
+
+        let disabled = h1
+            .engine
+            .disable_mod(GAME_ID, "base", true, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(disabled, vec!["child", "base"]);
+        assert!(!h1.game_path.exists());
+        let st1 = h1.state_store.load().await.unwrap();
+        assert!(st1.games[GAME_ID].mods.is_empty());
+        assert!(st1.games[GAME_ID].backups.is_empty());
+
+        // uninstall_mod with deleted game folder clears enabled & disabled mods + unshared backups.
+        let h2 = setup_harness().await;
+        fs::write(h2.game_path.join("winhttp.dll"), b"vanilla").expect("write vanilla");
+        h2.engine
+            .install_mod(&cat, GAME_ID, "base", CancellationToken::new())
+            .await
+            .unwrap();
+        h2.engine
+            .install_mod(&cat, GAME_ID, "off", CancellationToken::new())
+            .await
+            .unwrap();
+        h2.engine
+            .disable_mod(GAME_ID, "off", false, CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_dir_all(&h2.game_path).expect("delete game dir");
+
+        h2.engine
+            .uninstall_mod(GAME_ID, "base", false, false, CancellationToken::new())
+            .await
+            .unwrap();
+        let st2 = h2.state_store.load().await.unwrap();
+        assert!(!st2.games[GAME_ID].mods.contains_key("base"));
+        assert!(st2.games[GAME_ID].backups.is_empty());
+        assert!(st2.games[GAME_ID].mods.contains_key("off"));
+
+        h2.engine
+            .uninstall_mod(GAME_ID, "off", false, false, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!h2.game_path.exists());
+        let st2 = h2.state_store.load().await.unwrap();
+        assert!(st2.games[GAME_ID].mods.is_empty());
+        assert!(st2.games[GAME_ID].backups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn disable_mod_missing_deployed_file_restores_backup_or_prunes_stale() {
+        let zip = make_zip(&[
+            ("winhttp.dll", b"modded-win"),
+            ("BepInEx/plugins/a.dll", b"a"),
+        ]);
+        let srv = start_server(vec![("/a.zip".into(), zip.clone())]).await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "test".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", srv.addr),
+                &zip,
+                vec![],
+            )],
+        };
+
+        // Case 1: folder exists (even without exe), deployed file deleted, .bak exists -> restore backup.
+        let h1 = setup_harness().await;
+        fs::write(h1.game_path.join("winhttp.dll"), b"vanilla-win").expect("write vanilla");
+        h1.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        let bak_file = h1.state_store.load().await.unwrap().games[GAME_ID].backups
+            [&normalize_path_key("winhttp.dll")]
+            .backup_file
+            .clone();
+        let bak_path = backups_dir(&h1.game_path).join(&bak_file);
+        assert!(bak_path.exists());
+
+        fs::remove_file(h1.game_path.join(GAME_EXE)).expect("delete exe");
+        fs::remove_file(h1.game_path.join("winhttp.dll")).expect("delete deployed winhttp");
+
+        h1.engine
+            .disable_mod(GAME_ID, "a", false, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(h1.game_path.join("winhttp.dll")).unwrap(),
+            b"vanilla-win"
+        );
+        assert!(!bak_path.exists());
+        let st1 = h1.state_store.load().await.unwrap();
+        assert!(st1.games[GAME_ID].mods.contains_key("a"));
+        assert!(!st1.games[GAME_ID].mods["a"].enabled);
+        assert!(st1.games[GAME_ID].backups.is_empty());
+
+        // Case 2: folder exists, deployed file AND .bak both deleted -> prune stale backup record.
+        let h2 = setup_harness().await;
+        fs::write(h2.game_path.join("winhttp.dll"), b"vanilla-win").expect("write vanilla");
+        h2.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        let bak_file2 = h2.state_store.load().await.unwrap().games[GAME_ID].backups
+            [&normalize_path_key("winhttp.dll")]
+            .backup_file
+            .clone();
+        let bak_path2 = backups_dir(&h2.game_path).join(&bak_file2);
+        fs::remove_file(h2.game_path.join("winhttp.dll")).expect("delete deployed winhttp");
+        fs::remove_file(&bak_path2).expect("delete bak");
+
+        h2.engine
+            .disable_mod(GAME_ID, "a", false, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!h2.game_path.join("winhttp.dll").exists());
+        let st2 = h2.state_store.load().await.unwrap();
+        assert!(st2.games[GAME_ID].mods.contains_key("a"));
+        assert!(!st2.games[GAME_ID].mods["a"].enabled);
+        assert!(st2.games[GAME_ID].backups.is_empty());
     }
 }

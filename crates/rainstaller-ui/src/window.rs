@@ -83,6 +83,11 @@ fn push_toast(window_handle: AnyWindowHandle, note: Notification, cx: &mut App) 
     });
 }
 
+fn cleared_mods_message(count: usize, prefix: &str) -> String {
+    let noun = if count == 1 { "record" } else { "records" };
+    format!("{prefix} Cleared {count} orphaned mod {noun} from the missing folder.")
+}
+
 fn apply_appearance_to_window(
     window: &mut Window,
     theme_pref: ThemePreference,
@@ -627,7 +632,7 @@ impl RainstallerWindow {
         let rx = bridge::spawn_tokio(async move {
             let set_res = engine.set_game_folder(&gid, path).await;
             match set_res {
-                Ok(()) => {
+                Ok(cleared_mods) => {
                     let cfg = engine.get_settings().await.ok();
                     let override_path = cfg
                         .as_ref()
@@ -635,7 +640,7 @@ impl RainstallerWindow {
                         .filter(|p| !p.as_os_str().is_empty())
                         .cloned();
                     let snap = fetch_game_snapshot(&engine, &gid, override_path).await;
-                    Ok((cfg, snap))
+                    Ok((cfg, snap, cleared_mods))
                 }
                 Err(err) => Err(err),
             }
@@ -646,7 +651,7 @@ impl RainstallerWindow {
                 return;
             };
             let _ = this.update(cx, |this, cx| match res {
-                Ok((cfg, (folder, state, _err))) => {
+                Ok((cfg, (folder, state, _err), cleared_mods)) => {
                     this.app.update(cx, |app, cx| {
                         if let Some(cfg) = cfg {
                             app.config = cfg;
@@ -655,8 +660,23 @@ impl RainstallerWindow {
                         if let Some(gs) = state {
                             app.game_states.insert(game_id.clone(), gs);
                         }
+                        for mod_id in &cleared_mods {
+                            app.verify_results
+                                .remove(&AppModel::verify_result_key(&game_id, mod_id));
+                        }
                         cx.notify();
                     });
+                    if !cleared_mods.is_empty() {
+                        push_toast(
+                            this.window_handle,
+                            Notification::warning(cleared_mods_message(
+                                cleared_mods.len(),
+                                "Old game folder was missing.",
+                            ))
+                            .title("Game folder changed"),
+                            cx,
+                        );
+                    }
                 }
                 Err(err) => {
                     this.handle_app_error(
@@ -678,10 +698,10 @@ impl RainstallerWindow {
         let engine = self.engine(cx);
         let gid = game_id.clone();
         let rx = bridge::spawn_tokio(async move {
-            engine.reset_game_folder(&gid).await?;
+            let cleared_mods = engine.reset_game_folder(&gid).await?;
             let cfg = engine.get_settings().await.ok();
             let snap = fetch_game_snapshot(&engine, &gid, None).await;
-            Ok::<_, AppError>((cfg, snap))
+            Ok::<_, AppError>((cfg, snap, cleared_mods))
         });
 
         cx.spawn(async move |this, cx| {
@@ -689,7 +709,7 @@ impl RainstallerWindow {
                 return;
             };
             let _ = this.update(cx, |this, cx| match res {
-                Ok((cfg, (folder, state, _err))) => {
+                Ok((cfg, (folder, state, _err), cleared_mods)) => {
                     this.app.update(cx, |app, cx| {
                         if let Some(cfg) = cfg {
                             app.config = cfg;
@@ -698,8 +718,23 @@ impl RainstallerWindow {
                         if let Some(gs) = state {
                             app.game_states.insert(game_id.clone(), gs);
                         }
+                        for mod_id in &cleared_mods {
+                            app.verify_results
+                                .remove(&AppModel::verify_result_key(&game_id, mod_id));
+                        }
                         cx.notify();
                     });
+                    if !cleared_mods.is_empty() {
+                        push_toast(
+                            this.window_handle,
+                            Notification::warning(cleared_mods_message(
+                                cleared_mods.len(),
+                                "Old game folder was missing.",
+                            ))
+                            .title("Game folder reset"),
+                            cx,
+                        );
+                    }
                 }
                 Err(err) => {
                     this.handle_app_error(
@@ -731,6 +766,7 @@ impl RainstallerWindow {
         let rx = bridge::spawn_tokio(async move {
             let token = CancellationToken::new();
             let mut prev_count = usize::MAX;
+            let mut cleared_mods = Vec::new();
             loop {
                 let gs = engine.get_game_state(&gid).await?;
                 let next_enabled = gs
@@ -749,16 +785,26 @@ impl RainstallerWindow {
                     });
                 }
                 prev_count = enabled_count;
-                engine
+                let disabled = engine
                     .disable_mod(&gid, &mod_id, true, token.clone())
                     .await?;
+                if !disabled.is_empty()
+                    && !engine
+                        .get_game_state(&gid)
+                        .await?
+                        .mods
+                        .contains_key(&mod_id)
+                {
+                    cleared_mods.extend(disabled);
+                }
             }
 
-            if let Some(path) = target_path {
-                engine.set_game_folder(&gid, path).await?;
+            let folder_cleared = if let Some(path) = target_path {
+                engine.set_game_folder(&gid, path).await?
             } else {
-                engine.reset_game_folder(&gid).await?;
-            }
+                engine.reset_game_folder(&gid).await?
+            };
+            cleared_mods.extend(folder_cleared);
 
             let cfg = engine.get_settings().await.ok();
             let override_path = cfg
@@ -767,7 +813,7 @@ impl RainstallerWindow {
                 .filter(|p| !p.as_os_str().is_empty())
                 .cloned();
             let snap = fetch_game_snapshot(&engine, &gid, override_path).await;
-            Ok::<_, AppError>((cfg, snap))
+            Ok::<_, AppError>((cfg, snap, cleared_mods))
         });
 
         cx.spawn(async move |this, cx| {
@@ -792,7 +838,7 @@ impl RainstallerWindow {
                     cx.notify();
                 });
                 match res {
-                    Ok((cfg, (folder, state, _err))) => {
+                    Ok((cfg, (folder, state, _err), cleared_mods)) => {
                         this.app.update(cx, |app, cx| {
                             app.pending_dialog = None;
                             if let Some(cfg) = cfg {
@@ -802,8 +848,23 @@ impl RainstallerWindow {
                             if let Some(gs) = state {
                                 app.game_states.insert(game_id.clone(), gs);
                             }
+                            for mod_id in &cleared_mods {
+                                app.verify_results
+                                    .remove(&AppModel::verify_result_key(&game_id, mod_id));
+                            }
                             cx.notify();
                         });
+                        if !cleared_mods.is_empty() {
+                            push_toast(
+                                this.window_handle,
+                                Notification::warning(cleared_mods_message(
+                                    cleared_mods.len(),
+                                    "Old game folder was missing.",
+                                ))
+                                .title("Game folder changed"),
+                                cx,
+                            );
+                        }
                     }
                     Err(err) => {
                         this.app.update(cx, |app, cx| {
@@ -926,9 +987,16 @@ impl RainstallerWindow {
         let mid = mod_id.clone();
         let rx = bridge::spawn_tokio(async move {
             if enable {
-                engine.enable_mod(&gid, &mid, cascade, token).await
+                let ids = engine.enable_mod(&gid, &mid, cascade, token).await?;
+                Ok::<_, AppError>((ids, false))
             } else {
-                engine.disable_mod(&gid, &mid, cascade, token).await
+                let ids = engine.disable_mod(&gid, &mid, cascade, token).await?;
+                let cleared_orphans = !ids.is_empty()
+                    && engine
+                        .get_game_state(&gid)
+                        .await
+                        .is_ok_and(|gs| !gs.mods.contains_key(&mid));
+                Ok::<_, AppError>((ids, cleared_orphans))
             }
         });
 
@@ -954,7 +1022,25 @@ impl RainstallerWindow {
                     cx.notify();
                 });
                 match res {
-                    Ok(_) => {
+                    Ok((ids, cleared_orphans)) => {
+                        if cleared_orphans {
+                            this.app.update(cx, |app, cx| {
+                                for id in &ids {
+                                    app.verify_results
+                                        .remove(&AppModel::verify_result_key(&game_id, id));
+                                }
+                                cx.notify();
+                            });
+                            push_toast(
+                                this.window_handle,
+                                Notification::warning(cleared_mods_message(
+                                    ids.len(),
+                                    "Game folder was missing.",
+                                ))
+                                .title("Orphaned mod cleared"),
+                                cx,
+                            );
+                        }
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
