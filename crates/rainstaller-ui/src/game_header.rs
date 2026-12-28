@@ -14,7 +14,7 @@ use rainstaller_core::CatalogSource;
 
 use crate::{
     controls::{self, Tone},
-    state::{self, AppModel},
+    state::{self, AppModel, OpsModel},
     theme,
     window::RainstallerWindow,
 };
@@ -22,15 +22,17 @@ use crate::{
 pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
+    ops_entity: &Entity<OpsModel>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let (
-        has_active_game,
         game_id,
         title,
         counts,
         folder,
+        game_busy,
+        can_play,
         catalog_loading,
         updating_all,
         catalog_error,
@@ -38,6 +40,7 @@ pub fn render_game_header(
         offline_error,
     ) = {
         let app = app_entity.read(cx);
+        let ops = ops_entity.read(cx);
         let active_game = app.active_game();
         let game_id = active_game.map(|g| g.id.clone());
         let title = active_game
@@ -51,12 +54,19 @@ pub fn render_game_header(
             .as_deref()
             .map(|id| app.folder_info(id))
             .unwrap_or_default();
+        let game_busy = game_id
+            .as_deref()
+            .is_some_and(|id| ops.has_active_game_op(id));
+        let can_play = game_id
+            .as_deref()
+            .is_some_and(|id| app.can_play_game(id, ops));
         (
-            active_game.is_some(),
             game_id,
             title,
             counts,
             folder,
+            game_busy,
+            can_play,
             app.catalog_loading,
             app.updating_all,
             app.catalog_error.clone(),
@@ -92,6 +102,16 @@ pub fn render_game_header(
     let p = theme::shell_palette(cx);
     let mono_family = cx.theme().mono_font_family.clone();
 
+    let play_view = view.clone();
+    let play_game_id = game_id.clone();
+    let play_disabled = !can_play;
+    let play_tip = if game_busy {
+        "Wait for active mod operation to finish".to_string()
+    } else if !is_verified {
+        "Set a valid game folder to play".to_string()
+    } else {
+        format!("Launch {title}")
+    };
     let refresh_view = view.clone();
     let update_all_view = view.clone();
     let update_all_game_id = game_id.clone();
@@ -109,38 +129,16 @@ pub fn render_game_header(
                 .min_w_0()
                 .gap(px(6.0))
                 .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_3()
-                        .items_center()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(theme::DISPLAY_FONT)
-                                .text_size(px(24.0))
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .text_color(p.ink)
-                                .child(title),
-                        )
-                        .when(has_active_game, |this| {
-                            this.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .h(px(24.0))
-                                    .px(px(10.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(theme::RADIUS_PILL)
-                                    .bg(p.layer_strong)
-                                    .border_1()
-                                    .border_color(p.stroke)
-                                    .font_features(theme::tabular())
-                                    .text_size(px(12.0))
-                                    .text_color(p.muted)
-                                    .child(format!("{}/{} enabled", counts.enabled, counts.all)),
-                            )
-                        }),
+                    h_flex().min_w_0().gap_3().items_center().child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme::DISPLAY_FONT)
+                            .text_size(px(24.0))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.ink)
+                            .child(title),
+                    ),
                 )
                 .when_some(game_id.clone(), |this, gid| {
                     let chip_view = view.clone();
@@ -278,6 +276,26 @@ pub fn render_game_header(
                         });
                     }),
                 )
+                .when_some(play_game_id, |this, gid| {
+                    this.child(
+                        controls::button(
+                            SharedString::from(format!("game-play-{gid}")),
+                            "Play",
+                            Some(IconName::Play),
+                            Tone::Plain,
+                            false,
+                            play_disabled,
+                            &p,
+                        )
+                        .tooltip(move |window, cx| controls::tooltip(play_tip.clone(), window, cx))
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            play_view.update(cx, |this, cx| {
+                                this.launch_game(gid, cx);
+                            });
+                        }),
+                    )
+                })
                 .when(counts.updates > 0, |this| {
                     let update_gid = update_all_game_id.clone();
                     this.child(

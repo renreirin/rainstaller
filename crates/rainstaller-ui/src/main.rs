@@ -4,6 +4,7 @@ mod action_dialog;
 mod bridge;
 mod controls;
 mod game_header;
+mod home;
 mod inspector;
 mod mod_list;
 mod mod_toolbar;
@@ -35,11 +36,13 @@ gpui_kit::assets::icon_assets!(
         Droplets,
         FolderCheck,
         Gamepad2,
+        House,
         Keyboard,
         Layers,
         Monitor,
         Package,
         Pencil,
+        Play,
         Puzzle,
         RotateCcw,
         ShieldCheck,
@@ -149,12 +152,14 @@ mod tests {
             IconName::FolderOpen,
             IconName::Gamepad2,
             IconName::Globe,
+            IconName::House,
             IconName::Info,
             IconName::Keyboard,
             IconName::Layers,
             IconName::Package,
             IconName::PanelLeft,
             IconName::Pencil,
+            IconName::Play,
             IconName::Puzzle,
             IconName::RefreshCw,
             IconName::RotateCcw,

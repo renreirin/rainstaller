@@ -1,0 +1,753 @@
+use std::path::Path;
+
+use gpui_kit::{
+    App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    assets::IconName,
+    component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
+    div,
+    prelude::FluentBuilder as _,
+    px,
+};
+use rainstaller_core::GameState;
+
+use crate::{
+    controls::{self, Tone},
+    state::{self, AppModel, GameFolderInfo, OpsModel},
+    theme,
+    window::RainstallerWindow,
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HomeAttention {
+    pub missing_folder_games: Vec<String>,
+    pub pending_update_count: usize,
+    pub first_update_game_id: Option<String>,
+}
+
+impl HomeAttention {
+    pub fn needs_attention(&self) -> bool {
+        !self.missing_folder_games.is_empty() || self.pending_update_count > 0
+    }
+
+    pub fn summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        let missing = self.missing_folder_games.len();
+        if missing == 1 {
+            parts.push("1 game folder missing".to_string());
+        } else if missing > 1 {
+            parts.push(format!("{missing} game folders missing"));
+        }
+        let updates = self.pending_update_count;
+        if updates == 1 {
+            parts.push("1 mod update available".to_string());
+        } else if updates > 1 {
+            parts.push(format!("{updates} mod updates available"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
+}
+
+pub fn format_enabled_count(enabled: usize) -> String {
+    if enabled == 0 {
+        "No mods enabled".to_string()
+    } else {
+        format!("{enabled} enabled")
+    }
+}
+
+pub fn game_has_missing_configured_folder(
+    folder: &GameFolderInfo,
+    game_state: Option<&GameState>,
+) -> bool {
+    if folder.is_verified() {
+        return false;
+    }
+    let has_deployed_root = game_state
+        .and_then(|gs| gs.deployed_root.as_ref())
+        .is_some_and(|p| !p.as_os_str().is_empty());
+    folder.active_path().is_some() || has_deployed_root
+}
+
+pub fn compute_home_attention(app: &AppModel) -> HomeAttention {
+    let mut attention = HomeAttention::default();
+    for game in app.games() {
+        let folder = app.folder_info(&game.id);
+        let gs = app.game_states.get(&game.id);
+        if game_has_missing_configured_folder(&folder, gs) {
+            attention.missing_folder_games.push(game.name.clone());
+        }
+        let counts = app.counts_for_game(&game.id);
+        if counts.updates > 0 {
+            attention.pending_update_count += counts.updates;
+            if attention.first_update_game_id.is_none() {
+                attention.first_update_game_id = Some(game.id.clone());
+            }
+        }
+    }
+    attention
+}
+
+struct HomeGameCardData {
+    id: String,
+    name: String,
+    path: Option<std::path::PathBuf>,
+    is_verified: bool,
+    missing_configured_folder: bool,
+    enabled: usize,
+    updates: usize,
+    busy: bool,
+    can_play: bool,
+}
+
+pub fn render_home(
+    view: Entity<RainstallerWindow>,
+    app_entity: &Entity<AppModel>,
+    ops_entity: &Entity<OpsModel>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let (catalog_loading, catalog_error, attention, cards) = {
+        let app = app_entity.read(cx);
+        let ops = ops_entity.read(cx);
+        let attention = compute_home_attention(app);
+        let cards: Vec<HomeGameCardData> = app
+            .games()
+            .iter()
+            .map(|game| {
+                let folder = app.folder_info(&game.id);
+                let gs = app.game_states.get(&game.id);
+                let counts = app.counts_for_game(&game.id);
+                let path = folder.active_path().map(Path::to_path_buf);
+                let is_verified = path.is_some() && folder.is_verified();
+                let missing_configured_folder = game_has_missing_configured_folder(&folder, gs);
+                HomeGameCardData {
+                    id: game.id.clone(),
+                    name: game.name.clone(),
+                    path,
+                    is_verified,
+                    missing_configured_folder,
+                    enabled: counts.enabled,
+                    updates: counts.updates,
+                    busy: ops.has_active_game_op(&game.id),
+                    can_play: app.can_play_game(&game.id, ops),
+                }
+            })
+            .collect();
+        (
+            app.catalog_loading,
+            app.catalog_error.clone(),
+            attention,
+            cards,
+        )
+    };
+
+    let p = theme::shell_palette(cx);
+    let mono_family = cx.theme().mono_font_family.clone();
+    let refresh_view = view.clone();
+
+    let header_row = h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .font_family(theme::DISPLAY_FONT)
+                .text_size(px(24.0))
+                .font_weight(theme::LABEL_WEIGHT)
+                .text_color(p.ink)
+                .child("Home"),
+        )
+        .child(
+            controls::button_small(
+                "home-refresh-catalog",
+                "Refresh",
+                Some(IconName::RefreshCw),
+                Tone::Plain,
+                catalog_loading,
+                false,
+                &p,
+            )
+            .tooltip(|window, cx| controls::tooltip("Refresh catalog (Ctrl+R)", window, cx))
+            .on_click(move |_, _, cx| {
+                refresh_view.update(cx, |this, cx| {
+                    this.refresh_catalog(true, cx);
+                });
+            }),
+        );
+
+    let error_banner = catalog_error.map(|err| {
+        let retry_view = view.clone();
+        let text = format!("Catalog error: {err}");
+        let tip = text.clone();
+        h_flex()
+            .w_full()
+            .px(px(14.0))
+            .py(px(9.0))
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .rounded(theme::RADIUS_CARD)
+            .bg(p.banner_danger_bg)
+            .border_1()
+            .border_color(p.banner_danger_border)
+            .child(
+                h_flex()
+                    .id("home-cat-err-text")
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(14.0))
+                            .text_color(p.banner_danger_fg),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .text_color(p.banner_danger_fg)
+                            .child(text),
+                    ),
+            )
+            .child(
+                controls::button_small(
+                    "home-retry-catalog",
+                    "Retry",
+                    None,
+                    Tone::Plain,
+                    false,
+                    false,
+                    &p,
+                )
+                .on_click(move |_, _, cx| {
+                    retry_view.update(cx, |this, cx| {
+                        this.refresh_catalog(true, cx);
+                    });
+                }),
+            )
+    });
+
+    let attention_banner = if attention.needs_attention() {
+        let summary = attention.summary().unwrap_or_default();
+        let has_missing = !attention.missing_folder_games.is_empty();
+        let action_label = if has_missing {
+            "Fix folders"
+        } else {
+            "Review updates"
+        };
+        let action_view = view.clone();
+        let target_game = attention.first_update_game_id;
+        Some(
+            h_flex()
+                .id("home-attention-banner")
+                .w_full()
+                .px(px(14.0))
+                .py(px(9.0))
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .rounded(theme::RADIUS_CARD)
+                .bg(p.banner_warning_bg)
+                .border_1()
+                .border_color(p.banner_warning_border)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(14.0))
+                                .text_color(p.banner_warning_fg),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .text_color(p.banner_warning_fg)
+                                .child(summary),
+                        ),
+                )
+                .child(
+                    controls::button_small(
+                        "home-attention-action",
+                        action_label,
+                        None,
+                        Tone::Plain,
+                        false,
+                        false,
+                        &p,
+                    )
+                    .on_click(move |_, _, cx| {
+                        if has_missing {
+                            action_view.update(cx, |this, cx| {
+                                this.open_settings(cx);
+                            });
+                        } else if let Some(gid) = target_game.clone() {
+                            action_view.update(cx, |this, cx| {
+                                this.select_game(gid, cx);
+                            });
+                        }
+                    }),
+                ),
+        )
+    } else {
+        None
+    };
+
+    let layer = p.layer;
+    let layer_strong = p.layer_strong;
+    let stroke_strong = p.stroke_strong;
+    let card_elements: Vec<_> = cards
+        .into_iter()
+        .map(|card| {
+            let game_id = card.id;
+            let nav_id = game_id.clone();
+            let manage_id = game_id.clone();
+            let play_gid = game_id.clone();
+            let card_view = view.clone();
+            let manage_view = view.clone();
+            let play_view = view.clone();
+            let play_disabled = !card.can_play;
+            let play_tip = if card.busy {
+                "Wait for active mod operation to finish".to_string()
+            } else if !card.is_verified {
+                "Set a valid game folder to play".to_string()
+            } else {
+                format!("Launch {}", card.name)
+            };
+            let enabled_label = format_enabled_count(card.enabled);
+            let folder_label = card
+                .path
+                .as_deref()
+                .map(state::compact_path)
+                .unwrap_or_else(|| "Folder not set".to_string());
+            let (folder_icon, folder_color) = if card.is_verified {
+                (IconName::FolderCheck, p.success)
+            } else if card.missing_configured_folder {
+                (IconName::TriangleAlert, p.warning)
+            } else {
+                (IconName::FolderOpen, p.faint)
+            };
+            let update_label = if card.updates == 1 {
+                "1 update".to_string()
+            } else {
+                format!("{} updates", card.updates)
+            };
+
+            h_flex()
+                .id(SharedString::from(format!("home-card-{game_id}")))
+                .w_full()
+                .min_h(px(72.0))
+                .px(px(16.0))
+                .py(px(14.0))
+                .gap(px(16.0))
+                .items_center()
+                .justify_between()
+                .rounded(theme::RADIUS_CARD)
+                .bg(layer)
+                .border_1()
+                .border_color(p.stroke)
+                .cursor_pointer()
+                .hover(move |s| s.bg(layer_strong).border_color(stroke_strong))
+                .active(move |s| s.bg(layer))
+                .on_click(move |_, _, cx| {
+                    let gid = nav_id.clone();
+                    card_view.update(cx, |this, cx| {
+                        this.select_game(gid, cx);
+                    });
+                })
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(14.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .size(px(36.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(theme::RADIUS_CONTROL)
+                                .bg(p.layer_strong)
+                                .border_1()
+                                .border_color(p.stroke)
+                                .child(
+                                    Icon::new(IconName::Gamepad2)
+                                        .size(px(18.0))
+                                        .text_color(p.ink),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.0))
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(14.0))
+                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .text_color(p.ink)
+                                                .child(card.name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(if card.enabled > 0 {
+                                                    p.muted
+                                                } else {
+                                                    p.faint
+                                                })
+                                                .font_features(theme::tabular())
+                                                .child(enabled_label),
+                                        )
+                                        .when(card.updates > 0, |this| {
+                                            this.child(
+                                                div()
+                                                    .px(px(6.0))
+                                                    .py(px(1.0))
+                                                    .rounded(theme::RADIUS_CONTROL)
+                                                    .bg(p.badge_warning_bg)
+                                                    .text_size(px(11.0))
+                                                    .font_weight(theme::LABEL_WEIGHT)
+                                                    .text_color(p.badge_warning_fg)
+                                                    .font_features(theme::tabular())
+                                                    .child(update_label),
+                                            )
+                                        })
+                                        .when(card.busy, |this| {
+                                            this.child(controls::spinner(
+                                                SharedString::from(format!(
+                                                    "home-busy-spin-{game_id}"
+                                                )),
+                                                12.0,
+                                                p.accent,
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            Icon::new(folder_icon)
+                                                .size(px(12.0))
+                                                .flex_shrink_0()
+                                                .text_color(folder_color),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(mono_family.clone())
+                                                .text_size(px(12.0))
+                                                .text_color(if card.path.is_some() {
+                                                    p.muted
+                                                } else {
+                                                    p.faint
+                                                })
+                                                .child(folder_label),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("home-play-wrap-{game_id}")))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    controls::button(
+                                        SharedString::from(format!("home-play-{game_id}")),
+                                        "Play",
+                                        Some(IconName::Play),
+                                        Tone::Plain,
+                                        false,
+                                        play_disabled,
+                                        &p,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        controls::tooltip(play_tip.clone(), window, cx)
+                                    })
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let gid = play_gid.clone();
+                                            play_view.update(cx, |this, cx| {
+                                                this.launch_game(gid, cx);
+                                            });
+                                        },
+                                    ),
+                                ),
+                        )
+                        .child(
+                            controls::button(
+                                SharedString::from(format!("home-manage-{game_id}")),
+                                "Manage",
+                                None,
+                                Tone::Ghost,
+                                false,
+                                false,
+                                &p,
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let gid = manage_id.clone();
+                                manage_view.update(cx, |this, cx| {
+                                    this.select_game(gid, cx);
+                                });
+                            }),
+                        ),
+                )
+        })
+        .collect();
+
+    let is_empty = card_elements.is_empty();
+
+    div()
+        .id("home-scroll")
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
+        .overflow_y_scrollbar()
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(960.0))
+                .mx_auto()
+                .px(px(24.0))
+                .pt(px(16.0))
+                .pb(px(36.0))
+                .gap(px(12.0))
+                .child(header_row)
+                .when_some(error_banner, |this, banner| this.child(banner))
+                .when_some(attention_banner, |this, banner| this.child(banner))
+                .when(is_empty, |this| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .px(px(16.0))
+                            .py(px(24.0))
+                            .rounded(theme::RADIUS_CARD)
+                            .bg(p.layer)
+                            .border_1()
+                            .border_color(p.stroke)
+                            .text_size(px(13.0))
+                            .text_color(p.faint)
+                            .child(if catalog_loading {
+                                "Loading games…"
+                            } else {
+                                "No games in catalog"
+                            }),
+                    )
+                })
+                .when(!is_empty, |this| {
+                    this.child(v_flex().w_full().gap(px(6.0)).children(card_elements))
+                }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rainstaller_core::{
+        Catalog, CoreEngine, Game, GameDetect, InstalledMod, Mod, ModDownload, ModInstall,
+        ModStatus,
+    };
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_model() -> (AppModel, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rainstaller-ui-home-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let engine = CoreEngine::with_base_dir(dir.clone()).expect("engine");
+        let mut model = AppModel::new(engine);
+        model.apply_catalog(Catalog {
+            schema_version: 2,
+            catalog_id: "home".into(),
+            catalog_name: "Home".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![Game {
+                id: "gtfo".into(),
+                name: "GTFO".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(493520),
+                    steam_folder_name: Some("GTFO".into()),
+                    executable: "GTFO.exe".into(),
+                },
+            }],
+            mods: vec![Mod {
+                id: "m1".into(),
+                game_id: "gtfo".into(),
+                name: "Mod One".into(),
+                summary: String::new(),
+                description: None,
+                author: None,
+                version: "2.0.0".into(),
+                role: Some("plugin".into()),
+                tags: vec![],
+                min_app_version: None,
+                requires: vec![],
+                conflicts: vec![],
+                recommends: vec![],
+                download: ModDownload {
+                    urls: vec!["https://example.invalid/m1.zip".into()],
+                    filename: "m1.zip".into(),
+                    size_bytes: 1024,
+                    sha256: "a".repeat(64),
+                },
+                install: ModInstall {
+                    install_type: "archive".into(),
+                    target_dir: "BepInEx".into(),
+                    target_name: None,
+                    archive_root: None,
+                    strip_components: 0,
+                    exclude: vec![],
+                    preserve_paths: vec![],
+                },
+                unsupported_strategy: false,
+                requires_app_update: false,
+            }],
+        });
+        (model, dir)
+    }
+
+    #[test]
+    fn format_enabled_count_formats_zero_and_nonzero_without_total() {
+        assert_eq!(format_enabled_count(0), "No mods enabled");
+        assert_eq!(format_enabled_count(1), "1 enabled");
+        assert_eq!(format_enabled_count(7), "7 enabled");
+        for n in [0, 1, 7] {
+            assert!(!format_enabled_count(n).contains('/'));
+        }
+    }
+
+    #[test]
+    fn home_attention_hidden_when_healthy_and_shown_on_missing_folder_or_updates() {
+        let (mut model, dir) = test_model();
+
+        // Unconfigured (never set) game with no updates -> healthy (hidden banner).
+        let attn = compute_home_attention(&model);
+        assert!(!attn.needs_attention());
+        assert_eq!(attn.summary(), None);
+
+        // Verified game with no updates -> healthy (hidden banner).
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
+                detected: None,
+                override_verified: true,
+            },
+        );
+        assert!(!compute_home_attention(&model).needs_attention());
+
+        // Missing configured override folder -> attention banner shown.
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Missing\GTFO")),
+                detected: None,
+                override_verified: false,
+            },
+        );
+        let attn = compute_home_attention(&model);
+        assert!(attn.needs_attention());
+        assert_eq!(attn.missing_folder_games, vec!["GTFO"]);
+        assert_eq!(attn.summary().as_deref(), Some("1 game folder missing"));
+
+        // Deployed folder gone -> attention banner shown.
+        model.game_folders.remove("gtfo");
+        let mut gs = GameState {
+            deployed_root: Some(PathBuf::from(r"D:\Gone\GTFO")),
+            ..GameState::default()
+        };
+        model.game_states.insert("gtfo".into(), gs.clone());
+        assert!(compute_home_attention(&model).needs_attention());
+
+        // Verified folder + pending update -> attention banner shown.
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
+                detected: None,
+                override_verified: true,
+            },
+        );
+        gs.mods.insert(
+            "m1".into(),
+            InstalledMod {
+                id: "m1".into(),
+                game_id: "gtfo".into(),
+                name: "Mod One".into(),
+                version: "1.0.0".into(),
+                role: "plugin".into(),
+                enabled: true,
+                status: ModStatus::Ok,
+                requires: vec![],
+                conflicts: vec![],
+                installed_at: String::new(),
+                updated_at: String::new(),
+                files: vec![],
+            },
+        );
+        model.game_states.insert("gtfo".into(), gs);
+        let attn = compute_home_attention(&model);
+        assert!(attn.needs_attention());
+        assert_eq!(attn.pending_update_count, 1);
+        assert_eq!(attn.first_update_game_id.as_deref(), Some("gtfo"));
+        assert_eq!(attn.summary().as_deref(), Some("1 mod update available"));
+
+        // Both missing folder and pending update -> combined summary.
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Missing\GTFO")),
+                detected: None,
+                override_verified: false,
+            },
+        );
+        let attn = compute_home_attention(&model);
+        assert_eq!(
+            attn.summary().as_deref(),
+            Some("1 game folder missing · 1 mod update available")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
