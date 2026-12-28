@@ -107,6 +107,7 @@ fn apply_appearance_to_window(
 
 impl RainstallerWindow {
     pub fn new(engine: CoreEngine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        window.set_window_title("Rainstaller");
         let initial_pref = ThemePreference::System;
         let initial_backdrop = BackdropMode::Mica;
         let effective_backdrop =
