@@ -1,6 +1,6 @@
 # Rainstaller Design and Architecture
 
-> Version: `v0.1.2`  
+> Version: `v0.1.3`  
 > Stack: Rust 2024 + GPUI (`gpui-kit`) + Tokio  
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [PRODUCT.md](PRODUCT.md)
@@ -19,7 +19,7 @@ Goals:
 - Reversible lifecycle: `state.json` tracks every deployed file so disabling or uninstalling restores backed-up original game files cleanly.
 - Explicit failures: typed `AppError` codes, RAII staging cleanup, HTTPS-only requests and redirects, and `CancellationToken` checks in async and blocking loops.
 
-Out of scope for `v0.1.2`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
+Out of scope for `v0.1.3`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
 
 ## 2. Workspace layout
 
@@ -29,7 +29,7 @@ crates/
 ├── rainstaller-core/
 │   ├── Cargo.toml
 │   └── src/
-│       ├── lib.rs          # CoreEngine facade and StageDir RAII helper
+│       ├── lib.rs          # CoreEngine facade (incl. launch_game), StageDir RAII, remove_empty_tmp_dir
 │       ├── error.rs        # thiserror AppError and Windows lock-error mapping
 │       ├── config.rs       # atomic config.toml persistence (ConfigStore)
 │       ├── catalog.rs      # HTTPS catalog fetch, ETag revalidation and offline copy, schema v2 DAG validation
@@ -40,7 +40,7 @@ crates/
 │       ├── deploy.rs       # DeployEngine (install, enable, disable, update, uninstall, repair)
 │       ├── reconcile.rs    # fast drift check and deep SHA-256 verification
 │       ├── updater.rs      # GitHub Releases check and SHA-256 verified Windows swap
-│       └── platform.rs     # Explorer open, Steam registry read, hidden cmd launcher
+│       └── platform.rs     # Explorer open, Steam registry read, direct exe/steam:// launch, hidden cmd launcher
 └── rainstaller-ui/
     ├── Cargo.toml          # [[bin]] name = "Rainstaller", winresource build dep
     ├── build.rs            # embeds icon.ico and version metadata via winresource
@@ -54,8 +54,9 @@ crates/
         ├── controls.rs     # Fluent 2 buttons, switch/toggle, inputs, state_pill, keycap, tooltip, spinner
         ├── segmented.rs    # sliding translucent segmented switcher
         ├── window.rs       # RainstallerWindow, CoreEvent dispatch, async command handlers
-        ├── sidebar.rs      # game nav rail, counts, active-op pill, Settings, version
-        ├── game_header.rs  # game title, folder chip, Refresh, Update All
+        ├── home.rs         # Home dashboard (WorkspaceView::Home), game cards, Play action, attention banner
+        ├── sidebar.rs      # Home nav (default view), game nav rail, counts, active-op pill, Settings, version
+        ├── game_header.rs  # game title, folder chip, Play, Refresh, Update All (no total-mod N/M pill)
         ├── mod_toolbar.rs  # segmented filter (All / Installed / Updates) and search
         ├── mod_list.rs     # grouped mod cards, inline progress, toggle switch, actions
         ├── inspector.rs    # mod details, dependencies, deployed files, verify/repair/uninstall
@@ -86,7 +87,7 @@ Staging, disabled mods, and backups stay inside the game directory:
 
 ```text
 <GameDir>\.rainstaller\
-├── tmp\<op-id>\         # per-op download/extract staging (removed by StageDir Drop + cleanup)
+├── tmp\<op-id>\         # per-op download/extract staging (removed by StageDir; empty tmp\ pruned)
 ├── disabled\<mod-id>\   # managed files moved out while a mod is disabled
 └── backups\             # original game files overwritten on deploy
 ```
@@ -122,8 +123,9 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 4. **Enable:** Check `requires_app_update`, declared `conflicts[]` (`ERR_MOD_CONFLICT`), and required dependencies (`ERR_MISSING_DEPS` unless `cascade`), check collisions, move files back from `.rainstaller\disabled\<mod-id>\` without overwriting user-modified preserved configs, set `enabled = true`.
 5. **Update / Update All:** Check `requires_app_update` and declared `conflicts[]`, then stage the new version into `StageDir` before touching the installed copy so failed or cancelled downloads keep the working mod intact. Keep enabled/disabled state and modified configs.
 6. **Uninstall:** Disable first if enabled (honoring dependents and `remove_modified_configs`), delete `.rainstaller\disabled\<mod-id>\`, remove the entry from `state.json`.
-7. **Reconcile and repair:** Opening a game runs a fast existence and size check on non-preserved deployed files (`ModStatus::Drifted`). Deep verify hashes every tracked file. Repair restores from disabled storage or re-downloads when a catalog entry exists.
-8. **Game folder switch:** `state.json` records `deployed_root` per game. Changing the folder while mods are enabled returns `ERR_ENABLED_MODS_EXIST` so the UI can offer disabling them in the old folder first.
+7. **Reconcile and repair:** Opening a game runs a fast existence and size check on non-preserved deployed files (`ModStatus::Drifted`) and prunes empty `.rainstaller\tmp\`. Deep verify hashes every tracked file. Repair restores from disabled storage or re-downloads when a catalog entry exists.
+8. **Game folder switch:** `state.json` records `deployed_root` per game. `set_game_folder` and `reset_game_folder` return `ERR_ENABLED_MODS_EXIST` only when the old deployed folder still exists on disk, so the UI can offer disabling mods in the old folder first. When the old folder has been deleted, they clear orphaned mod and backup records and return the cleared mod IDs (`Result<Vec<String>>`); `disable_mod` and `uninstall_mod` likewise clean up state when the folder is missing.
+9. **Game launch:** `CoreEngine::launch_game` acquires op/game locks, validates that the game executable resolves to a regular file contained inside `game_dir`, spawns it detached with `current_dir == game_dir` in `spawn_blocking`, and falls back to `steam://rungameid/<appId>` only if direct spawn fails and `steam_app_id` is a valid non-zero numeric ID.
 
 ## 7. Self-updater (`crates/rainstaller-core/src/updater.rs`)
 
@@ -150,7 +152,7 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 - `crates/rainstaller-ui/Cargo.toml` sets `[[bin]] name = "Rainstaller"`, outputting `target/release/Rainstaller.exe`.
 - `crates/rainstaller-ui/build.rs` uses `winresource` on Windows to embed `assets/icon.ico` (squircle Snowberry White and mint-teal raindrop-arrow, 16–256px) plus `ProductName`, `FileDescription`, `CompanyName`, `OriginalFilename`, and `InternalName`.
 - `gpui` embeds the Windows manifest declaring `Common-Controls` v6, `asInvoker`, Windows 10/11 compatibility, `PerMonitorV2` DPI awareness, and `SegmentHeap`. `build.rs` omits a custom manifest to avoid a duplicate `RT_MANIFEST` (ID 24/1) linker error.
-- Window defaults: title `Rainstaller`, initial size `1160 × 760`, minimum `920 × 620`. `WS_SYSMENU` is stripped so GPUI's `TitleBar` renders without duplicate Win32 caption buttons, with rounded corners requested via `DWMWCP_ROUND`.
+- Window defaults: title `Rainstaller`, initial size `1160 × 760`, minimum `920 × 620`. Set both `titlebar.title = Some("Rainstaller".into())` in `main.rs` and `window.set_window_title("Rainstaller")` in `RainstallerWindow::new` (`window.rs`) so the native `HWND` title matches. `WS_SYSMENU` is stripped so GPUI's `TitleBar` renders without duplicate Win32 caption buttons, with rounded corners requested via `DWMWCP_ROUND`.
 
 ### 9.2 Backdrop, theme, and accent
 
@@ -188,6 +190,7 @@ Across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes, only `chrome_bg` chan
 | `selected_bg` | `accent` 15% (`SELECTED_TINT`) | `accent` 15% (`SELECTED_TINT`) | Selected list row |
 | `accent_soft_bg` | `accent` 14% | `accent` 11% | Soft accent tile wash |
 | `on_accent` | `#00213b` (`accent.l > 0.56`) / `#ffffff` | `#ffffff` | Foreground on accent |
+| `on_danger` | `#2a0400` | `#ffffff` | Foreground on danger |
 
 Semantic badges and banners (`banner_*_border` uses 28% opacity; neutral badge is `muted` on `layer_strong`):
 

@@ -19,6 +19,12 @@ Rainstaller installs, toggles, updates, and removes PC game mods from a remote H
 
 Mods install directly into the game folder. Toggling a mod off moves its files into `<game>/.rainstaller/disabled/` on the same volume, so switching between modded and vanilla is a local rename.
 
+## Screenshots
+
+![Rainstaller Home dashboard](docs/screenshots/home.png)
+
+![Rainstaller game mod list](docs/screenshots/game-mods.png)
+
 ## Install
 
 Download `Rainstaller.exe` and `Rainstaller.exe.sha256` from [Releases](https://github.com/renreirin/Rainstaller/releases/latest), optionally check the hash, and run the exe.
@@ -35,14 +41,16 @@ Get-Content .\Rainstaller.exe.sha256
 
 ## Features
 
+- Opens to a `Home` dashboard with game cards, enabled mod counts, and an attention banner for missing folders or pending updates.
+- Launches installed games with the `Play` button directly via the executable, falling back to `steam://rungameid/<appId>` if direct launch fails and a Steam App ID is configured.
 - Fetches a schema v2 JSON catalog over HTTPS from Cloudflare R2, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (editable in Settings).
 - Installs single-file entries (`file`) and `.zip` archives (`archive`) with `archiveRoot`/`stripComponents` filtering, `exclude` globs, ordered mirror fallback (`urls[]`), mandatory `sizeBytes` + SHA-256 verification, and automatic removal of root-level Thunderstore metadata (`manifest.json`, `icon.png`, `readme.md`, `changelog.md`, `license*`).
 - Resolves dependencies topologically on install and prompts before cascading enable, disable, or uninstall.
-- Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel, moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
+- Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel (and prunes empty `<game>/.rainstaller/tmp/` on cleanup and reconcile), moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
 - Blocks cross-mod file collisions and declared mod conflicts (`conflicts[]`) before committing, guards entries with `minAppVersion` until the app updates, and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
 - Keeps user-modified files matching `BepInEx/config/**` or `preservePaths` across disable and update. Uninstall keeps them unless you opt in.
 - Supports Update, Update All, drift detection on game open, deep SHA-256 verification, and repair.
-- Detects Steam libraries across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), with manual overrides and open-in-Explorer.
+- Detects Steam libraries across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), with manual overrides and open-in-Explorer. Switching or resetting a deleted game folder clears orphaned mod records instead of deadlocking.
 - Settings includes theme (`System`, `Light`, `Dark`), Windows 11 translucent Fluent 2 backdrop (`Mica`, `Mica Alt`, `Solid`) with system accent colors, and animations (respects Windows reduced motion).
 - Self-updater checks `renreirin/Rainstaller` stable GitHub Releases, verifies `Rainstaller.exe.sha256`, swaps via a hidden detached script, and relaunches after quitting.
 
@@ -55,7 +63,7 @@ Get-Content .\Rainstaller.exe.sha256
 └── state.json            # installed mod manifests, enabled flags, backup index
 
 <GameDir>\.rainstaller\
-├── tmp\<op-id>\          # per-op staging (removed on exit/error/cancel)
+├── tmp\<op-id>\          # per-op staging (removed on exit/error/cancel; empty tmp\ pruned)
 ├── disabled\<mod-id>\    # files moved out when toggled off
 └── backups\              # original game files overwritten on deploy
 ```
@@ -76,7 +84,7 @@ Catalog, mod download, redirect, and self-update requests require `https://` (ma
 
 Full schema v2 validation rules and Cloudflare R2 hosting layout live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-2).
 
-## Current limitations (`v0.1.2`)
+## Current limitations (`v0.1.3`)
 
 - Windows 10/11 only at runtime.
 - No public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), local drag-and-drop imports, or modpack profiles.
@@ -105,6 +113,7 @@ crates/
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
 ├── DESIGN.md                 # architecture, mod lifecycle, and Windows Fluent 2 UI tokens
-└── PRODUCT.md                # v0.1.2 scope and user journeys
+├── PRODUCT.md                # v0.1.3 scope and user journeys
+└── screenshots/              # Home dashboard and game mod list screenshots
 build/appicon.png             # icon rendered above
 ```
