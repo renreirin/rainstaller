@@ -45,9 +45,6 @@ impl DeployEngine {
         let cfg = self.cfg_store().load().await?;
         let state = self.state_store().load().await?;
         let mut gs = state.games.get(game_id).cloned().unwrap_or_default();
-        if gs.mods.is_empty() {
-            return Ok(gs);
-        }
 
         let game_dir: Option<PathBuf> = gs
             .deployed_root
@@ -59,10 +56,16 @@ impl DeployEngine {
                     .filter(|p| !p.as_os_str().is_empty())
             })
             .cloned();
+        if gs.mods.is_empty() && game_dir.is_none() {
+            return Ok(gs);
+        }
 
         let (gs, updates) = tokio::task::spawn_blocking(move || {
             let mut updates: Vec<(String, ModStatus)> = Vec::new();
             let game_dir_exists = game_dir.as_deref().is_some_and(|p| p.is_dir());
+            if game_dir_exists && let Some(gd) = game_dir.as_deref() {
+                crate::remove_empty_tmp_dir(gd);
+            }
 
             for (id, m) in &mut gs.mods {
                 let new_status = if m.enabled {
@@ -1082,5 +1085,52 @@ mod tests {
         assert!(matches!(err, AppError::Cancelled));
 
         assert_tmp_empty(&h.game_dir);
+    }
+
+    #[tokio::test]
+    async fn reconcile_game_deletes_empty_tmp_and_preserves_non_empty_tmp_and_siblings() {
+        let h = setup_harness().await;
+        let tmp_dir = h.game_dir.join(".rainstaller").join("tmp");
+        let backups_dir = h.game_dir.join(".rainstaller").join("backups");
+        let disabled_dir = h.game_dir.join(".rainstaller").join("disabled");
+        fs::create_dir_all(&tmp_dir).expect("create tmp");
+        fs::create_dir_all(&backups_dir).expect("create backups");
+        fs::create_dir_all(&disabled_dir).expect("create disabled");
+
+        // Pre-existing empty tmp removed even with no installed mods; siblings untouched.
+        h.engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile empty mods");
+        assert!(!tmp_dir.exists(), "empty tmp dir should be removed");
+        assert!(backups_dir.exists(), "backups dir must remain");
+        assert!(disabled_dir.exists(), "disabled dir must remain");
+
+        // Install a mod, recreate empty tmp -> reconcile removes it.
+        let zip = make_zip(&[("plugins/alpha.dll", b"dll-bytes")]);
+        let server = start_server(vec![("/alpha.zip".into(), zip.clone())]).await;
+        let cat = sample_catalog(format!("http://{}/alpha.zip", server.addr), "1.0.0", &zip);
+        h.engine
+            .install_mod(&cat, GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("install");
+
+        fs::create_dir_all(&tmp_dir).expect("recreate empty tmp");
+        h.engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile with empty tmp");
+        assert!(!tmp_dir.exists(), "empty tmp dir should be removed");
+
+        // Recreate non-empty tmp -> reconcile must preserve it and its contents.
+        fs::create_dir_all(&tmp_dir).expect("recreate non-empty tmp");
+        let keep = tmp_dir.join("keep.txt");
+        fs::write(&keep, b"in-progress").expect("write keep");
+        h.engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile with non-empty tmp");
+        assert!(tmp_dir.exists(), "non-empty tmp dir must remain");
+        assert_eq!(fs::read(&keep).expect("read keep"), b"in-progress");
     }
 }

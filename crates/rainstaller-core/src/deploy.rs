@@ -5309,4 +5309,66 @@ mod tests {
         assert!(!st2.games[GAME_ID].mods["a"].enabled);
         assert!(st2.games[GAME_ID].backups.is_empty());
     }
+
+    #[tokio::test]
+    async fn successful_and_failed_install_remove_empty_tmp_dir() {
+        let h = setup_harness().await;
+        let good_zip = make_zip(&[("plugins/ok.dll", b"ok-bytes")]);
+        let bad_zip = b"not-a-valid-zip-archive".to_vec();
+        let srv = start_server(vec![
+            ("/ok.zip".into(), good_zip.clone()),
+            ("/bad.zip".into(), bad_zip.clone()),
+        ])
+        .await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "tmp-clean".into(),
+            catalog_name: "Tmp Clean".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "ok-mod",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/ok.zip", srv.addr),
+                    &good_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "bad-mod",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/bad.zip", srv.addr),
+                    &bad_zip,
+                    vec![],
+                ),
+            ],
+        };
+
+        let tmp_dir = rainstaller_dir(&h.game_path).join("tmp");
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "ok-mod", CancellationToken::new())
+            .await
+            .expect("valid install succeeds");
+        assert!(
+            !tmp_dir.exists(),
+            "empty .rainstaller/tmp must be removed after successful install"
+        );
+
+        let err = h
+            .engine
+            .install_mod(&cat, GAME_ID, "bad-mod", CancellationToken::new())
+            .await
+            .expect_err("corrupt archive must fail extract");
+        assert!(matches!(err, AppError::Archive(_)), "got {err:?}");
+        assert!(
+            !tmp_dir.exists(),
+            "empty .rainstaller/tmp must be removed after failed extract"
+        );
+    }
 }

@@ -354,6 +354,22 @@ impl CoreEngine {
     }
 }
 
+pub(crate) fn remove_empty_dir_if_present(dir: &Path) {
+    match fs::remove_dir(dir) {
+        Ok(()) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) => {}
+        Err(_) => {}
+    }
+}
+
+pub(crate) fn remove_empty_tmp_dir(game_dir: &Path) {
+    remove_empty_dir_if_present(&game_dir.join(".rainstaller").join("tmp"));
+}
+
 /// Game-local staging directory rooted at `<GameDir>\.rainstaller\tmp\<op-id>\`.
 /// Removes `<op-id>` on explicit cleanup, normal return, error, or unwind.
 pub struct StageDir {
@@ -419,11 +435,15 @@ impl StageDir {
 
     pub fn cleanup(mut self) -> Result<()> {
         self.cleaned = true;
-        match fs::remove_dir_all(&self.path) {
+        let res = match fs::remove_dir_all(&self.path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(AppError::Io(err)),
+        };
+        if let Some(tmp_dir) = self.path.parent() {
+            remove_empty_dir_if_present(tmp_dir);
         }
+        res
     }
 
     pub async fn cleanup_async(self) -> Result<()> {
@@ -435,6 +455,9 @@ impl Drop for StageDir {
     fn drop(&mut self) {
         if !self.cleaned {
             let _ = fs::remove_dir_all(&self.path);
+            if let Some(tmp_dir) = self.path.parent() {
+                remove_empty_dir_if_present(tmp_dir);
+            }
         }
     }
 }
@@ -868,5 +891,22 @@ mod tests {
         assert!(saw_state, "expected StateChanged event");
 
         server_task.abort();
+    }
+
+    #[test]
+    fn stage_dir_cleanup_and_drop_remove_empty_tmp_but_keep_non_empty_tmp() {
+        let root = unique_test_dir("tmp-prune");
+        let tmp_dir = root.join(".rainstaller").join("tmp");
+        let first = StageDir::create(&root, "op-1").expect("create first");
+        let second = StageDir::create(&root, "op-2").expect("create second");
+
+        first.cleanup().expect("cleanup first");
+        assert!(tmp_dir.exists(), "sibling stage keeps tmp dir present");
+        assert!(second.path().exists());
+
+        drop(second);
+        assert!(!tmp_dir.exists(), "dropping last stage removes empty tmp");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
