@@ -1073,10 +1073,16 @@ pub fn render_settings(
                     v_flex()
                         .gap(px(8.0))
                         .pl(px(36.0))
-                        .child(shortcut_row("Refresh catalog", &["Ctrl+R"], &p))
-                        .child(shortcut_row("Open settings", &["Ctrl+,"], &p))
+                        .child(shortcut_row("Home", &["Ctrl+0"], &p))
+                        .child(shortcut_row("Switch game", &["Ctrl+1–9"], &p))
                         .child(shortcut_row("Search mods", &["/", "Ctrl+F"], &p))
+                        .child(shortcut_row("Launch active game", &["F5"], &p))
+                        .child(shortcut_row("Navigate mod list", &["↑ / ↓"], &p))
+                        .child(shortcut_row("Toggle or install focused mod", &["Space"], &p))
+                        .child(shortcut_row("Inspect focused mod", &["Enter"], &p))
+                        .child(shortcut_row("Refresh catalog", &["Ctrl+R"], &p))
                         .child(shortcut_row("Toggle sidebar", &["Ctrl+B"], &p))
+                        .child(shortcut_row("Open settings", &["Ctrl+,"], &p))
                         .child(shortcut_row(
                             "Dismiss dialog, inspector, or settings",
                             &["Esc"],

@@ -257,6 +257,7 @@ pub fn render_inspector(
                         false,
                         &p,
                     )
+                    .accessibility_label("Close inspector")
                     .tooltip(|window, cx| controls::tooltip("Close inspector (Esc)", window, cx))
                     .on_click(move |_, _, cx| {
                         close_view.update(cx, |this, cx| {

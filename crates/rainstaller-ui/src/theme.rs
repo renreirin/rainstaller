@@ -62,6 +62,26 @@ impl BackdropMode {
     }
 }
 
+impl From<rainstaller_core::Backdrop> for BackdropMode {
+    fn from(value: rainstaller_core::Backdrop) -> Self {
+        match value {
+            rainstaller_core::Backdrop::Mica => Self::Mica,
+            rainstaller_core::Backdrop::MicaAlt => Self::MicaAlt,
+            rainstaller_core::Backdrop::Solid => Self::Solid,
+        }
+    }
+}
+
+impl From<BackdropMode> for rainstaller_core::Backdrop {
+    fn from(value: BackdropMode) -> Self {
+        match value {
+            BackdropMode::Mica => Self::Mica,
+            BackdropMode::MicaAlt => Self::MicaAlt,
+            BackdropMode::Solid => Self::Solid,
+        }
+    }
+}
+
 /// User theme preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ThemePreference {
@@ -509,6 +529,24 @@ pub fn window_hwnd(window: &Window) -> Option<isize> {
         return None;
     };
     Some(win32.hwnd.get())
+}
+
+/// Returns `true` when the native window is currently minimized (`IsIconic` on Windows).
+#[cfg(windows)]
+pub fn is_window_minimized(window: &Window) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
+    let Some(hwnd_val) = window_hwnd(window) else {
+        return false;
+    };
+    if hwnd_val == 0 {
+        return false;
+    }
+    unsafe { IsIconic(HWND(hwnd_val as *mut _)).as_bool() }
+}
+
+#[cfg(not(windows))]
+pub fn is_window_minimized(_window: &Window) -> bool {
+    false
 }
 
 /// Strip `WS_SYSMENU` so Windows does not paint duplicate native caption buttons behind `TitleBar`,

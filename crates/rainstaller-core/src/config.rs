@@ -33,7 +33,103 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backdrop {
+    #[default]
+    Mica,
+    MicaAlt,
+    Solid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorkArea {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+const MIN_VISIBLE_INTERSECTION_PX: f32 = 80.0;
+
+/// Validates saved window geometry against active display work areas.
+/// Returns `None` when non-finite, undersized, or lacking visible overlap with any work area.
+pub fn validate_window_bounds(
+    saved: &WindowBounds,
+    work_areas: &[WorkArea],
+    min_width: f32,
+    min_height: f32,
+) -> Option<WindowBounds> {
+    if !saved.x.is_finite()
+        || !saved.y.is_finite()
+        || !saved.width.is_finite()
+        || !saved.height.is_finite()
+        || !min_width.is_finite()
+        || !min_height.is_finite()
+        || min_width <= 0.0
+        || min_height <= 0.0
+        || saved.width < min_width
+        || saved.height < min_height
+    {
+        return None;
+    }
+
+    let mut best: Option<(f32, WorkArea)> = None;
+    for &wa in work_areas {
+        if !wa.x.is_finite()
+            || !wa.y.is_finite()
+            || !wa.width.is_finite()
+            || !wa.height.is_finite()
+            || wa.width <= 0.0
+            || wa.height <= 0.0
+        {
+            continue;
+        }
+        let inter_left = saved.x.max(wa.x);
+        let inter_right = (saved.x + saved.width).min(wa.x + wa.width);
+        let inter_top = saved.y.max(wa.y);
+        let inter_bottom = (saved.y + saved.height).min(wa.y + wa.height);
+        let inter_w = (inter_right - inter_left).max(0.0);
+        let inter_h = (inter_bottom - inter_top).max(0.0);
+        let min_vis_w = MIN_VISIBLE_INTERSECTION_PX.min(wa.width);
+        let min_vis_h = MIN_VISIBLE_INTERSECTION_PX.min(wa.height);
+        if inter_w < min_vis_w || inter_h < min_vis_h {
+            continue;
+        }
+        let area = inter_w * inter_h;
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, wa));
+        }
+    }
+
+    let (_, wa) = best?;
+    let width = saved.width.min(wa.width);
+    let height = saved.height.min(wa.height);
+    if width < min_width || height < min_height {
+        return None;
+    }
+    let x = saved.x.clamp(wa.x, wa.x + wa.width - width);
+    let y = saved.y.clamp(wa.y, wa.y + wa.height - height);
+    Some(WindowBounds {
+        x,
+        y,
+        width,
+        height,
+        maximized: saved.maximized,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub schema_version: u32,
@@ -45,6 +141,12 @@ pub struct Config {
     pub catalog_url: String,
     #[serde(default)]
     pub game_folders: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<WindowBounds>,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub backdrop_mode: Backdrop,
 }
 
 fn default_true() -> bool {
@@ -63,6 +165,9 @@ impl Default for Config {
             animations: true,
             catalog_url: DEFAULT_CATALOG_URL.to_string(),
             game_folders: BTreeMap::new(),
+            window_bounds: None,
+            sidebar_collapsed: false,
+            backdrop_mode: Backdrop::default(),
         }
     }
 }
@@ -73,6 +178,9 @@ pub struct ConfigPatch {
     pub animations: Option<bool>,
     pub catalog_url: Option<String>,
     pub game_folders: Option<BTreeMap<String, Option<PathBuf>>>,
+    pub window_bounds: Option<WindowBounds>,
+    pub sidebar_collapsed: Option<bool>,
+    pub backdrop_mode: Option<Backdrop>,
 }
 
 struct TempFileGuard {
@@ -273,6 +381,15 @@ impl ConfigStore {
             if let Some(catalog_url) = patch.catalog_url {
                 cfg.catalog_url = catalog_url;
             }
+            if let Some(window_bounds) = patch.window_bounds {
+                cfg.window_bounds = Some(window_bounds);
+            }
+            if let Some(sidebar_collapsed) = patch.sidebar_collapsed {
+                cfg.sidebar_collapsed = sidebar_collapsed;
+            }
+            if let Some(backdrop_mode) = patch.backdrop_mode {
+                cfg.backdrop_mode = backdrop_mode;
+            }
             if let Some(game_folders) = patch.game_folders {
                 for (game_id, folder) in game_folders {
                     match folder {
@@ -359,6 +476,7 @@ mod tests {
                 animations: Some(false),
                 catalog_url: Some("   ".into()),
                 game_folders: Some(folders),
+                ..ConfigPatch::default()
             })
             .await
             .expect("initial patch");
@@ -480,5 +598,218 @@ mod tests {
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["data.txt".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn config_json_without_ui_fields_deserializes_to_defaults() {
+        // Legacy pre-v0.1.4 JSON and TOML lacking window_bounds, sidebar_collapsed, backdrop_mode.
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "theme": "light",
+            "animations": false,
+            "catalog_url": "https://example.com/catalog.json",
+            "game_folders": {}
+        }"#;
+        let from_json: Config = serde_json::from_str(legacy_json).expect("legacy json");
+        assert_eq!(from_json.theme, Theme::Light);
+        assert!(!from_json.animations);
+        assert_eq!(from_json.window_bounds, None);
+        assert!(!from_json.sidebar_collapsed);
+        assert_eq!(from_json.backdrop_mode, Backdrop::Mica);
+
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.config_path(),
+            "schema_version = 1\ntheme = \"dark\"\nanimations = true\n",
+        )
+        .expect("write legacy toml");
+        let from_toml = store.load().await.expect("legacy toml");
+        assert_eq!(from_toml.window_bounds, None);
+        assert!(!from_toml.sidebar_collapsed);
+        assert_eq!(from_toml.backdrop_mode, Backdrop::Mica);
+    }
+
+    #[tokio::test]
+    async fn config_round_trips_window_bounds_sidebar_and_backdrop() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+
+        let bounds = WindowBounds {
+            x: 120.0,
+            y: 80.0,
+            width: 1280.0,
+            height: 820.0,
+            maximized: true,
+        };
+        let patched = store
+            .update(ConfigPatch {
+                window_bounds: Some(bounds),
+                sidebar_collapsed: Some(true),
+                backdrop_mode: Some(Backdrop::MicaAlt),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("patch ui prefs");
+        assert_eq!(patched.window_bounds, Some(bounds));
+        assert!(patched.sidebar_collapsed);
+        assert_eq!(patched.backdrop_mode, Backdrop::MicaAlt);
+
+        let reloaded = store.load().await.expect("reload ui prefs");
+        assert_eq!(reloaded.window_bounds, Some(bounds));
+        assert!(reloaded.sidebar_collapsed);
+        assert_eq!(reloaded.backdrop_mode, Backdrop::MicaAlt);
+    }
+
+    #[test]
+    fn validate_window_bounds_rejects_offscreen_and_undersized_and_nan() {
+        let primary = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let areas = [primary];
+
+        // Off-screen (disconnected secondary monitor).
+        let offscreen = WindowBounds {
+            x: 2400.0,
+            y: 100.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(
+            validate_window_bounds(&offscreen, &areas, 920.0, 620.0),
+            None
+        );
+
+        // Barely peeking (below visible threshold).
+        let sliver = WindowBounds {
+            x: 1910.0,
+            y: 100.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(validate_window_bounds(&sliver, &areas, 920.0, 620.0), None);
+
+        // Undersized.
+        let small = WindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: 600.0,
+            height: 700.0,
+            maximized: false,
+        };
+        assert_eq!(validate_window_bounds(&small, &areas, 920.0, 620.0), None);
+
+        // Non-finite.
+        let nan_bounds = WindowBounds {
+            x: f32::NAN,
+            y: 100.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(
+            validate_window_bounds(&nan_bounds, &areas, 920.0, 620.0),
+            None
+        );
+
+        let inf_bounds = WindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: f32::INFINITY,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(
+            validate_window_bounds(&inf_bounds, &areas, 920.0, 620.0),
+            None
+        );
+
+        // No displays.
+        let valid = WindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(validate_window_bounds(&valid, &[], 920.0, 620.0), None);
+    }
+
+    #[test]
+    fn validate_window_bounds_accepts_and_clamps_partially_clipped_window() {
+        let primary = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let left_monitor = WorkArea {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+
+        // Clipped past right/bottom edges of primary monitor.
+        let clipped = WindowBounds {
+            x: 1400.0,
+            y: 600.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(
+            validate_window_bounds(&clipped, &[primary], 920.0, 620.0),
+            Some(WindowBounds {
+                x: 760.0,
+                y: 280.0,
+                width: 1160.0,
+                height: 760.0,
+                maximized: false,
+            })
+        );
+
+        // Oversized window moved onto a smaller screen clamps width/height and preserves maximized.
+        let laptop = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1366.0,
+            height: 728.0,
+        };
+        let oversized = WindowBounds {
+            x: -50.0,
+            y: -20.0,
+            width: 1600.0,
+            height: 900.0,
+            maximized: true,
+        };
+        assert_eq!(
+            validate_window_bounds(&oversized, &[laptop], 920.0, 620.0),
+            Some(WindowBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 1366.0,
+                height: 728.0,
+                maximized: true,
+            })
+        );
+
+        // Secondary monitor with negative coordinates.
+        let on_left = WindowBounds {
+            x: -1600.0,
+            y: 120.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        assert_eq!(
+            validate_window_bounds(&on_left, &[primary, left_monitor], 920.0, 620.0),
+            Some(on_left)
+        );
     }
 }

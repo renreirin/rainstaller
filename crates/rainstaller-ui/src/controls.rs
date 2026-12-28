@@ -272,7 +272,7 @@ fn button_face(
         .when(tone == Tone::Plain, |b| b.child(control_edge(&p)))
         .disabled(inert)
         .when(disabled && !loading, |b| b.opacity(0.5))
-        .accessibility_label(label.clone())
+        .when(!label.is_empty(), |b| b.accessibility_label(label.clone()))
         .when(loading, |b| {
             b.child(spinner((id.clone(), "spin"), glyph_px, fg))
         })

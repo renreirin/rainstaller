@@ -158,7 +158,7 @@ pub fn render_game_header(
     } else if !is_verified {
         "Set a valid game folder to play".to_string()
     } else {
-        format!("Launch {title}")
+        format!("Launch {title} (F5)")
     };
     let vanilla_action = game_id.as_ref().and_then(|gid| {
         vanilla_button_action(counts.enabled, snapshot_count).map(|a| (gid.clone(), a))
@@ -270,7 +270,15 @@ pub fn render_game_header(
                                             .text_size(px(12.0))
                                             .text_color(if has_path { p.muted } else { p.ink })
                                             .child(path_label),
-                                    ),
+                                    )
+                                    .when(has_path, |this| {
+                                        this.child(
+                                            Icon::new(IconName::ExternalLink)
+                                                .size(px(12.0))
+                                                .flex_shrink_0()
+                                                .text_color(p.faint),
+                                        )
+                                    }),
                             )
                             .child(
                                 controls::button_small(
@@ -286,6 +294,11 @@ pub fn render_game_header(
                                     false,
                                     &p,
                                 )
+                                .accessibility_label(if has_path {
+                                    "Change game folder"
+                                } else {
+                                    "Choose game folder"
+                                })
                                 .tooltip(move |window, cx| {
                                     controls::tooltip(
                                         if has_path {

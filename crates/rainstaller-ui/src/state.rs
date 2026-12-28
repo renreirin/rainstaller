@@ -18,8 +18,24 @@ gpui_kit::actions!(
         RefreshCatalog,
         OpenSettings,
         FocusSearch,
+        QuickSearch,
         DismissOverlay,
         ToggleSidebar,
+        OpenHome,
+        PlayActiveGame,
+        SelectGame1,
+        SelectGame2,
+        SelectGame3,
+        SelectGame4,
+        SelectGame5,
+        SelectGame6,
+        SelectGame7,
+        SelectGame8,
+        SelectGame9,
+        ModListUp,
+        ModListDown,
+        ModListToggle,
+        ModListInspect,
     ]
 );
 
@@ -34,11 +50,183 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("cmd-,", OpenSettings, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-f", FocusSearch, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("cmd-f", FocusSearch, Some(APP_KEY_CONTEXT)),
-        KeyBinding::new("/", FocusSearch, Some("Rainstaller && !Input")),
+        KeyBinding::new("/", QuickSearch, Some("Rainstaller && !Input")),
         KeyBinding::new("escape", DismissOverlay, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("cmd-b", ToggleSidebar, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-0", OpenHome, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-0", OpenHome, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-1", SelectGame1, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-1", SelectGame1, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-2", SelectGame2, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-2", SelectGame2, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-3", SelectGame3, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-3", SelectGame3, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-4", SelectGame4, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-4", SelectGame4, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-5", SelectGame5, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-5", SelectGame5, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-6", SelectGame6, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-6", SelectGame6, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-7", SelectGame7, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-7", SelectGame7, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-8", SelectGame8, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-8", SelectGame8, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-9", SelectGame9, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("cmd-9", SelectGame9, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("f5", PlayActiveGame, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("up", ModListUp, Some("Rainstaller && !Input")),
+        KeyBinding::new("down", ModListDown, Some("Rainstaller && !Input")),
+        KeyBinding::new("space", ModListToggle, Some("Rainstaller && !Input")),
+        KeyBinding::new("enter", ModListInspect, Some("Rainstaller && !Input")),
     ]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalShortcutInput {
+    SlashSearch,
+    CtrlZero,
+    CtrlDigit(usize),
+    PlayGame,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GlobalShortcutAction {
+    FocusSearch,
+    OpenHome,
+    SelectGame(String),
+    PlayGame(String),
+}
+
+pub fn resolve_global_shortcut(
+    input: GlobalShortcutInput,
+    active_view: WorkspaceView,
+    search_focused: bool,
+    dialog_open: bool,
+    games: &[Game],
+    active_game_id: Option<&str>,
+    can_play_active: bool,
+) -> Option<GlobalShortcutAction> {
+    if dialog_open {
+        return None;
+    }
+    match input {
+        GlobalShortcutInput::SlashSearch => {
+            if active_view == WorkspaceView::Game && !search_focused {
+                Some(GlobalShortcutAction::FocusSearch)
+            } else {
+                None
+            }
+        }
+        GlobalShortcutInput::CtrlZero => Some(GlobalShortcutAction::OpenHome),
+        GlobalShortcutInput::CtrlDigit(digit) => {
+            if digit == 0 {
+                return None;
+            }
+            games
+                .get(digit - 1)
+                .map(|g| GlobalShortcutAction::SelectGame(g.id.clone()))
+        }
+        GlobalShortcutInput::PlayGame => {
+            if active_view == WorkspaceView::Game && can_play_active {
+                active_game_id.map(|id| GlobalShortcutAction::PlayGame(id.to_string()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Preserves the last valid non-minimized bounds when minimized or given degenerate geometry.
+pub fn next_persisted_window_bounds(
+    previous: Option<rainstaller_core::WindowBounds>,
+    current: rainstaller_core::WindowBounds,
+    is_minimized: bool,
+) -> Option<rainstaller_core::WindowBounds> {
+    if is_minimized
+        || !current.x.is_finite()
+        || !current.y.is_finite()
+        || !current.width.is_finite()
+        || !current.height.is_finite()
+        || current.width <= 0.0
+        || current.height <= 0.0
+    {
+        return previous;
+    }
+    Some(current)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModRowKeyInput {
+    Up,
+    Down,
+    Space,
+    Enter,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModRowKeyAction {
+    MoveFocus { mod_id: String, index: usize },
+    ToggleOrInstall(String),
+    Inspect(String),
+}
+
+pub fn step_focused_mod(
+    visible_ids: &[String],
+    current: Option<&str>,
+    delta: isize,
+) -> Option<String> {
+    if visible_ids.is_empty() {
+        return None;
+    }
+    let last = visible_ids.len() - 1;
+    let next_ix = match current.and_then(|id| visible_ids.iter().position(|v| v == id)) {
+        Some(ix) => (ix as isize + delta).clamp(0, last as isize) as usize,
+        None if delta < 0 => last,
+        None => 0,
+    };
+    visible_ids.get(next_ix).cloned()
+}
+
+pub fn sync_focused_mod(visible_ids: &[String], current: Option<&str>) -> Option<String> {
+    let id = current?;
+    visible_ids.iter().find(|v| v.as_str() == id).cloned()
+}
+
+pub fn resolve_mod_row_key(
+    input: ModRowKeyInput,
+    active_view: WorkspaceView,
+    text_input_focused: bool,
+    dialog_open: bool,
+    keyboard_nav_active: bool,
+    visible_ids: &[String],
+    current_focused: Option<&str>,
+) -> Option<ModRowKeyAction> {
+    if active_view != WorkspaceView::Game || text_input_focused || dialog_open {
+        return None;
+    }
+    match input {
+        ModRowKeyInput::Up | ModRowKeyInput::Down => {
+            let delta = if input == ModRowKeyInput::Up { -1 } else { 1 };
+            let mod_id = step_focused_mod(visible_ids, current_focused, delta)?;
+            let index = visible_ids.iter().position(|id| id == &mod_id)?;
+            Some(ModRowKeyAction::MoveFocus { mod_id, index })
+        }
+        ModRowKeyInput::Space => {
+            if !keyboard_nav_active {
+                return None;
+            }
+            let mod_id = sync_focused_mod(visible_ids, current_focused)?;
+            Some(ModRowKeyAction::ToggleOrInstall(mod_id))
+        }
+        ModRowKeyInput::Enter => {
+            if !keyboard_nav_active {
+                return None;
+            }
+            let mod_id = sync_focused_mod(visible_ids, current_focused)?;
+            Some(ModRowKeyAction::Inspect(mod_id))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -200,6 +388,8 @@ pub struct AppModel {
     pub active_view: WorkspaceView,
     pub selected_game_id: Option<String>,
     pub selected_mod_id: Option<String>,
+    pub focused_mod_id: Option<String>,
+    pub keyboard_nav_active: bool,
     pub inspector_open: bool,
     pub filter: ModFilter,
     pub search_query: String,
@@ -230,6 +420,8 @@ impl AppModel {
             active_view: WorkspaceView::Home,
             selected_game_id: None,
             selected_mod_id: None,
+            focused_mod_id: None,
+            keyboard_nav_active: false,
             inspector_open: false,
             filter: ModFilter::All,
             search_query: String::new(),
@@ -256,6 +448,7 @@ impl AppModel {
             self.selected_game_id = catalog.games.first().map(|g| g.id.clone());
         }
         self.catalog = Some(catalog);
+        self.sync_focused_mod_for_active_game();
     }
 
     pub fn select_game(&mut self, game_id: &str, filter: ModFilter) -> bool {
@@ -266,9 +459,31 @@ impl AppModel {
         self.search_query.clear();
         if changed {
             self.selected_mod_id = None;
+            self.focused_mod_id = None;
+            self.keyboard_nav_active = false;
             self.inspector_open = false;
+        } else {
+            self.sync_focused_mod_for_active_game();
         }
         changed
+    }
+
+    pub fn visible_mod_ids_for_active_game(&self) -> Vec<String> {
+        let Some(gid) = self.active_game().map(|g| g.id.as_str()) else {
+            return Vec::new();
+        };
+        self.filtered_mods(gid)
+            .into_iter()
+            .map(|item| item.id)
+            .collect()
+    }
+
+    pub fn sync_focused_mod_for_active_game(&mut self) {
+        let visible_ids = self.visible_mod_ids_for_active_game();
+        self.focused_mod_id = sync_focused_mod(&visible_ids, self.focused_mod_id.as_deref());
+        if self.focused_mod_id.is_none() {
+            self.keyboard_nav_active = false;
+        }
     }
 
     pub fn vanilla_snapshot_count(&self, game_id: &str) -> usize {
@@ -1456,5 +1671,495 @@ mod tests {
         assert_eq!(model.vanilla_snapshot_count("gtfo"), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slash_shortcut_only_triggers_in_game_view_and_not_in_modal() {
+        let (model, dir) = sample_model();
+        let games = model.games();
+
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Game,
+                false,
+                false,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            Some(GlobalShortcutAction::FocusSearch)
+        );
+        // No-op on Home or Settings.
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Home,
+                false,
+                false,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Settings,
+                false,
+                false,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            None
+        );
+        // No-op when search input focused or dialog open.
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Game,
+                true,
+                false,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Game,
+                false,
+                true,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_0_opens_home_and_ctrl_digits_ignore_out_of_range() {
+        let (model, dir) = sample_model();
+        let games = model.games(); // 1 game: "gtfo"
+
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::CtrlZero,
+                WorkspaceView::Game,
+                false,
+                false,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            Some(GlobalShortcutAction::OpenHome)
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::CtrlZero,
+                WorkspaceView::Game,
+                false,
+                true,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            None
+        );
+
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::CtrlDigit(1),
+                WorkspaceView::Home,
+                false,
+                false,
+                games,
+                None,
+                false,
+            ),
+            Some(GlobalShortcutAction::SelectGame("gtfo".into()))
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::CtrlDigit(2),
+                WorkspaceView::Home,
+                false,
+                false,
+                games,
+                None,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::CtrlDigit(0),
+                WorkspaceView::Home,
+                false,
+                false,
+                games,
+                None,
+                false,
+            ),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f5_only_plays_in_game_view_when_can_play_game() {
+        let (mut model, dir) = sample_model();
+        let mut ops = OpsModel::new();
+        let games = model.games().to_vec();
+
+        // Unverified folder -> can_play_game is false -> F5 no-op.
+        assert!(!model.can_play_game("gtfo", &ops));
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Game,
+                false,
+                false,
+                &games,
+                Some("gtfo"),
+                model.can_play_game("gtfo", &ops),
+            ),
+            None
+        );
+
+        // Verified folder -> plays in Game view, ignored on Home/Settings or in modal.
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
+                detected: None,
+                override_verified: true,
+            },
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Game,
+                false,
+                false,
+                &games,
+                Some("gtfo"),
+                model.can_play_game("gtfo", &ops),
+            ),
+            Some(GlobalShortcutAction::PlayGame("gtfo".into()))
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Home,
+                false,
+                false,
+                &games,
+                Some("gtfo"),
+                model.can_play_game("gtfo", &ops),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Settings,
+                false,
+                false,
+                &games,
+                Some("gtfo"),
+                model.can_play_game("gtfo", &ops),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Game,
+                false,
+                true,
+                &games,
+                Some("gtfo"),
+                model.can_play_game("gtfo", &ops),
+            ),
+            None
+        );
+
+        // Launch cooldown -> can_play_game is false -> F5 no-op.
+        ops.start_launching("gtfo");
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Game,
+                false,
+                false,
+                &games,
+                Some("gtfo"),
+                model.can_play_game("gtfo", &ops),
+            ),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn minimized_window_keeps_last_valid_bounds() {
+        let valid = rainstaller_core::WindowBounds {
+            x: 100.0,
+            y: 80.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: false,
+        };
+        let minimized_bogus = rainstaller_core::WindowBounds {
+            x: -32000.0,
+            y: -32000.0,
+            width: 160.0,
+            height: 28.0,
+            maximized: false,
+        };
+        assert_eq!(
+            next_persisted_window_bounds(Some(valid), minimized_bogus, true),
+            Some(valid)
+        );
+        assert_eq!(
+            next_persisted_window_bounds(None, minimized_bogus, true),
+            None
+        );
+
+        let resized = rainstaller_core::WindowBounds {
+            x: 150.0,
+            y: 90.0,
+            width: 1280.0,
+            height: 820.0,
+            maximized: true,
+        };
+        assert_eq!(
+            next_persisted_window_bounds(Some(valid), resized, false),
+            Some(resized)
+        );
+    }
+
+    #[test]
+    fn step_focused_mod_starts_at_first_or_last_and_clamps_bounds() {
+        let ids: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+
+        // Empty list returns None.
+        assert_eq!(step_focused_mod(&[], None, 1), None);
+        assert_eq!(step_focused_mod(&[], Some("a"), -1), None);
+
+        // From None: Down starts at first, Up starts at last.
+        assert_eq!(step_focused_mod(&ids, None, 1).as_deref(), Some("a"));
+        assert_eq!(step_focused_mod(&ids, None, -1).as_deref(), Some("c"));
+
+        // Stepping forward and clamping at bottom.
+        assert_eq!(step_focused_mod(&ids, Some("a"), 1).as_deref(), Some("b"));
+        assert_eq!(step_focused_mod(&ids, Some("c"), 1).as_deref(), Some("c"));
+
+        // Stepping backward and clamping at top.
+        assert_eq!(step_focused_mod(&ids, Some("b"), -1).as_deref(), Some("a"));
+        assert_eq!(step_focused_mod(&ids, Some("a"), -1).as_deref(), Some("a"));
+
+        // Stale id not in visible list resets cleanly to first/last.
+        assert_eq!(
+            step_focused_mod(&ids, Some("gone"), 1).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            step_focused_mod(&ids, Some("gone"), -1).as_deref(),
+            Some("c")
+        );
+    }
+
+    #[test]
+    fn sync_focused_mod_clears_when_visible_list_empty_or_mod_filtered_out() {
+        let ids: Vec<String> = vec!["a".into(), "b".into()];
+
+        assert_eq!(sync_focused_mod(&ids, Some("b")).as_deref(), Some("b"));
+        assert_eq!(sync_focused_mod(&ids, Some("c")), None);
+        assert_eq!(sync_focused_mod(&[], Some("a")), None);
+        assert_eq!(sync_focused_mod(&ids, None), None);
+    }
+
+    #[test]
+    fn filter_search_and_game_switch_reset_or_clamp_focused_mod() {
+        let (mut model, dir) = sample_model();
+        model.active_view = WorkspaceView::Game;
+        model.focused_mod_id = Some("m-other".into());
+        model.keyboard_nav_active = true;
+
+        // Visible in All filter -> preserved.
+        model.sync_focused_mod_for_active_game();
+        assert_eq!(model.focused_mod_id.as_deref(), Some("m-other"));
+        assert!(model.keyboard_nav_active);
+
+        // Switching to Installed filters out m-other -> cleared.
+        model.filter = ModFilter::Installed;
+        model.sync_focused_mod_for_active_game();
+        assert_eq!(model.focused_mod_id, None);
+        assert!(!model.keyboard_nav_active);
+
+        // Searching narrows to z-plugin -> preserved while matching, cleared when non-matching.
+        model.filter = ModFilter::All;
+        model.focused_mod_id = Some("z-plugin".into());
+        model.keyboard_nav_active = true;
+        model.search_query = "zeta".into();
+        model.sync_focused_mod_for_active_game();
+        assert_eq!(model.focused_mod_id.as_deref(), Some("z-plugin"));
+
+        model.search_query = "no-such-mod".into();
+        model.sync_focused_mod_for_active_game();
+        assert_eq!(model.focused_mod_id, None);
+        assert!(!model.keyboard_nav_active);
+
+        // Switching games clears focused_mod_id and keyboard_nav_active.
+        model.search_query.clear();
+        model.focused_mod_id = Some("b-fw".into());
+        model.keyboard_nav_active = true;
+        model.select_game("ror2", ModFilter::All);
+        assert_eq!(model.focused_mod_id, None);
+        assert!(!model.keyboard_nav_active);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn row_key_action_ignored_when_search_focused_or_dialog_open() {
+        let visible: Vec<String> = vec!["b-fw".into(), "a-lib".into(), "z-plugin".into()];
+
+        for key in [
+            ModRowKeyInput::Up,
+            ModRowKeyInput::Down,
+            ModRowKeyInput::Space,
+            ModRowKeyInput::Enter,
+        ] {
+            // Search/text input focused -> ignored.
+            assert_eq!(
+                resolve_mod_row_key(
+                    key,
+                    WorkspaceView::Game,
+                    true,
+                    false,
+                    true,
+                    &visible,
+                    Some("b-fw")
+                ),
+                None
+            );
+            // Dialog open -> ignored.
+            assert_eq!(
+                resolve_mod_row_key(
+                    key,
+                    WorkspaceView::Game,
+                    false,
+                    true,
+                    true,
+                    &visible,
+                    Some("b-fw")
+                ),
+                None
+            );
+            // Non-game views -> ignored.
+            assert_eq!(
+                resolve_mod_row_key(
+                    key,
+                    WorkspaceView::Home,
+                    false,
+                    false,
+                    true,
+                    &visible,
+                    Some("b-fw")
+                ),
+                None
+            );
+            assert_eq!(
+                resolve_mod_row_key(
+                    key,
+                    WorkspaceView::Settings,
+                    false,
+                    false,
+                    true,
+                    &visible,
+                    Some("b-fw")
+                ),
+                None
+            );
+        }
+
+        // Space/Enter ignored when keyboard focus ring is not visible (e.g. after pointer click).
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Space,
+                WorkspaceView::Game,
+                false,
+                false,
+                false,
+                &visible,
+                Some("a-lib"),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Enter,
+                WorkspaceView::Game,
+                false,
+                false,
+                false,
+                &visible,
+                Some("a-lib"),
+            ),
+            None
+        );
+
+        // Active in Game view when unlocked.
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Down,
+                WorkspaceView::Game,
+                false,
+                false,
+                false,
+                &visible,
+                Some("b-fw"),
+            ),
+            Some(ModRowKeyAction::MoveFocus {
+                mod_id: "a-lib".into(),
+                index: 1,
+            })
+        );
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Space,
+                WorkspaceView::Game,
+                false,
+                false,
+                true,
+                &visible,
+                Some("a-lib"),
+            ),
+            Some(ModRowKeyAction::ToggleOrInstall("a-lib".into()))
+        );
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Enter,
+                WorkspaceView::Game,
+                false,
+                false,
+                true,
+                &visible,
+                Some("a-lib"),
+            ),
+            Some(ModRowKeyAction::Inspect("a-lib".into()))
+        );
     }
 }

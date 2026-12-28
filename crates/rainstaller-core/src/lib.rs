@@ -15,7 +15,8 @@ pub use catalog::{
     ModInstall,
 };
 pub use config::{
-    APP_VERSION, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, Theme, USER_AGENT,
+    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, Theme,
+    USER_AGENT, WindowBounds, WorkArea, validate_window_bounds,
 };
 pub use deploy::{CoreEvent, DeployEngine, InstallResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
