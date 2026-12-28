@@ -3,8 +3,8 @@ use std::{path::PathBuf, time::Duration};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, PathPromptOptions, Render,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    UniformListScrollHandle, Window,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    Task, UniformListScrollHandle, Window,
     component::{
         TitleBar, WindowExt as _,
         dialog::DialogId,
@@ -18,7 +18,8 @@ use gpui_kit::{
     px,
 };
 use rainstaller_core::{
-    AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEvent, GameState, LaunchOutcome,
+    AppError, CatalogSource, Config, ConfigPatch, CoreEngine, CoreEvent, GameState, LaunchOutcome,
+    WindowBounds as CoreWindowBounds,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -27,8 +28,12 @@ use crate::{
     controls::{self, StateTone},
     game_header, home, inspector, mod_list, mod_toolbar, settings, sidebar,
     state::{
-        APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo, ModFilter,
-        OpenSettings, OpsModel, PendingDialog, RefreshCatalog, ToggleSidebar, WorkspaceView,
+        self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
+        GlobalShortcutAction, GlobalShortcutInput, ModFilter, ModListDown, ModListInspect,
+        ModListToggle, ModListUp, ModRowKeyAction, ModRowKeyInput, OpenHome, OpenSettings,
+        OpsModel, PendingDialog, PlayActiveGame, QuickSearch, RefreshCatalog, SelectGame1,
+        SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7, SelectGame8,
+        SelectGame9, ToggleSidebar, WorkspaceView,
     },
     theme::{self, BackdropMode, ThemePreference},
 };
@@ -52,6 +57,9 @@ pub struct RainstallerWindow {
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
     app_update_cancel: Option<CancellationToken>,
+    last_valid_bounds: Option<CoreWindowBounds>,
+    bounds_dirty: bool,
+    bounds_save_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
     _event_task: Task<()>,
@@ -107,30 +115,71 @@ fn apply_appearance_to_window(
     effective
 }
 
+fn capture_window_bounds(window: &Window) -> CoreWindowBounds {
+    let wb = window.window_bounds();
+    let rect = wb.get_bounds();
+    let maximized = matches!(wb, gpui_kit::WindowBounds::Maximized(_)) || window.is_maximized();
+    CoreWindowBounds {
+        x: f32::from(rect.origin.x),
+        y: f32::from(rect.origin.y),
+        width: f32::from(rect.size.width),
+        height: f32::from(rect.size.height),
+        maximized,
+    }
+}
+
 impl RainstallerWindow {
-    pub fn new(engine: CoreEngine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: CoreEngine,
+        initial_config: Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         window.set_window_title("Rainstaller");
-        let initial_pref = ThemePreference::System;
-        let initial_backdrop = BackdropMode::Mica;
+        let initial_pref = ThemePreference::from(initial_config.theme);
+        let initial_backdrop = BackdropMode::from(initial_config.backdrop_mode);
+        let initial_anim = initial_config.animations;
+        let initial_sidebar_collapsed = initial_config.sidebar_collapsed;
+        let initial_url = initial_config.catalog_url.clone();
+        let initial_saved_bounds = initial_config.window_bounds;
+        let initial_game_folders = initial_config.game_folders.clone();
         let effective_backdrop =
-            apply_appearance_to_window(window, initial_pref, initial_backdrop, true, cx);
+            apply_appearance_to_window(window, initial_pref, initial_backdrop, initial_anim, cx);
 
         let app = cx.new(|_| {
             let mut model = AppModel::new(engine.clone());
             model.theme_pref = initial_pref;
+            model.animations_enabled = initial_anim;
             model.requested_backdrop = initial_backdrop;
             model.effective_backdrop = effective_backdrop;
+            model.sidebar_collapsed = initial_sidebar_collapsed;
+            model.config = initial_config;
             model
         });
         let ops = cx.new(|_| OpsModel::new());
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search mods…"));
-        let catalog_url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
+        let catalog_url_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("https://…");
+            input.set_value(initial_url, window, cx);
+            input
+        });
         let list_scroll = UniformListScrollHandle::new();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let window_handle = window.window_handle();
 
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.on_window_bounds_changed(window, cx);
+        }));
+        let close_view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = close_view.update(cx, |this, cx| {
+                this.record_window_bounds(window);
+                this.flush_window_bounds(cx, true);
+            });
+            true
+        });
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
             if let Some(target) = window.focus_lost_restore_target(cx) {
                 target.focus(window, cx);
@@ -159,6 +208,7 @@ impl RainstallerWindow {
                     this.app.update(cx, |app, cx| {
                         if app.search_query != query {
                             app.search_query = query;
+                            app.sync_focused_mod_for_active_game();
                             cx.notify();
                         }
                     });
@@ -238,6 +288,9 @@ impl RainstallerWindow {
             inspector_files_open: false,
             active_dialog_id: None,
             app_update_cancel: None,
+            last_valid_bounds: initial_saved_bounds,
+            bounds_dirty: false,
+            bounds_save_task: None,
             window_handle,
             _subscriptions: subscriptions,
             _event_task: event_task,
@@ -246,22 +299,17 @@ impl RainstallerWindow {
         // Run live startup sequence against CoreEngine on the shared Tokio runtime.
         let startup_engine = engine;
         let startup_rx = bridge::spawn_tokio(async move {
-            let settings = startup_engine.get_settings().await;
             let fetch = startup_engine
                 .fetch_catalog(false, CancellationToken::new())
                 .await;
             let meta = startup_engine.get_catalog_meta().await.ok();
-            let game_folders = settings
-                .as_ref()
-                .map(|c| c.game_folders.clone())
-                .unwrap_or_default();
 
             let mut snapshots = Vec::new();
             if let Ok(ref fetch_res) = fetch
                 && let Some(ref catalog) = fetch_res.catalog
             {
                 for game in &catalog.games {
-                    let override_path = game_folders
+                    let override_path = initial_game_folders
                         .get(&game.id)
                         .filter(|p| !p.as_os_str().is_empty())
                         .cloned();
@@ -270,7 +318,7 @@ impl RainstallerWindow {
                 }
             }
 
-            (settings, fetch, meta, snapshots)
+            (fetch, meta, snapshots)
         });
 
         view.app.update(cx, |app, cx| {
@@ -279,7 +327,7 @@ impl RainstallerWindow {
         });
 
         cx.spawn(async move |this, cx| {
-            let Ok((settings, fetch, meta, snapshots)) = startup_rx.recv().await else {
+            let Ok((fetch, meta, snapshots)) = startup_rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
                     this.app.update(cx, |app, cx| {
                         app.catalog_loading = false;
@@ -291,23 +339,9 @@ impl RainstallerWindow {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                let mut sync_url: Option<String> = None;
-                let mut sync_theme: Option<(ThemePreference, BackdropMode, bool)> = None;
-                let handle = this.window_handle;
-
                 this.app.update(cx, |app, cx| {
                     app.catalog_loading = false;
                     app.catalog_meta = meta;
-
-                    if let Ok(cfg) = settings {
-                        let pref = ThemePreference::from(cfg.theme);
-                        let anim = cfg.animations;
-                        sync_url = Some(cfg.catalog_url.clone());
-                        sync_theme = Some((pref, app.requested_backdrop, anim));
-                        app.theme_pref = pref;
-                        app.animations_enabled = anim;
-                        app.config = cfg;
-                    }
 
                     match fetch {
                         Ok(res) => {
@@ -329,35 +363,200 @@ impl RainstallerWindow {
                             app.game_states.insert(gid, gs);
                         }
                     }
+                    app.sync_focused_mod_for_active_game();
                     cx.notify();
                 });
-
-                if sync_url.is_some() || sync_theme.is_some() {
-                    let catalog_url_input = this.catalog_url_input.clone();
-                    let app_entity = this.app.clone();
-                    let _ = handle.update(cx, |_, window, cx| {
-                        if let Some(url) = sync_url
-                            && catalog_url_input.read(cx).value().as_ref() != url
-                        {
-                            catalog_url_input.update(cx, |input, cx| {
-                                input.set_value(url, window, cx);
-                            });
-                        }
-                        if let Some((pref, req_backdrop, anim)) = sync_theme {
-                            let effective =
-                                apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
-                            app_entity.update(cx, |app, cx| {
-                                app.effective_backdrop = effective;
-                                cx.notify();
-                            });
-                        }
-                    });
-                }
             });
         })
         .detach();
 
         view
+    }
+
+    fn record_window_bounds(&mut self, window: &Window) -> bool {
+        let is_minimized = theme::is_window_minimized(window);
+        let current = capture_window_bounds(window);
+        let next =
+            state::next_persisted_window_bounds(self.last_valid_bounds, current, is_minimized);
+        if next != self.last_valid_bounds {
+            self.last_valid_bounds = next;
+            self.bounds_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_window_bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.record_window_bounds(window) {
+            return;
+        }
+        self.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.flush_window_bounds(cx, false);
+            });
+        }));
+    }
+
+    fn flush_window_bounds(&mut self, cx: &mut Context<Self>, blocking: bool) {
+        if !self.bounds_dirty {
+            return;
+        }
+        let Some(bounds) = self.last_valid_bounds else {
+            self.bounds_dirty = false;
+            return;
+        };
+        self.bounds_dirty = false;
+        self.bounds_save_task = None;
+        let engine = self.engine(cx);
+        let patch = ConfigPatch {
+            window_bounds: Some(bounds),
+            ..ConfigPatch::default()
+        };
+        if blocking {
+            let _ = bridge::runtime().block_on(engine.update_settings(patch));
+            return;
+        }
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(cfg)) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.config = cfg;
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn is_dialog_open(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.active_dialog_id.is_some()
+            || self.app.read(cx).pending_dialog.is_some()
+            || window.has_active_dialog(cx)
+    }
+
+    fn is_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search_input.focus_handle(cx).is_focused(window)
+            || self.catalog_url_input.focus_handle(cx).is_focused(window)
+    }
+
+    fn dispatch_global_shortcut(
+        &mut self,
+        input: GlobalShortcutInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog_open = self.is_dialog_open(window, cx);
+        let search_focused = self.is_text_input_focused(window, cx);
+        let action = {
+            let app = self.app.read(cx);
+            let ops = self.ops.read(cx);
+            let active_game_id = app.active_game().map(|g| g.id.as_str());
+            let can_play = active_game_id.is_some_and(|id| app.can_play_game(id, ops));
+            state::resolve_global_shortcut(
+                input,
+                app.active_view,
+                search_focused,
+                dialog_open,
+                app.games(),
+                active_game_id,
+                can_play,
+            )
+        };
+        match action {
+            Some(GlobalShortcutAction::FocusSearch) => {
+                self.search_input.focus_handle(cx).focus(window, cx);
+            }
+            Some(GlobalShortcutAction::OpenHome) => {
+                self.open_home(cx);
+            }
+            Some(GlobalShortcutAction::SelectGame(game_id)) => {
+                self.select_game(game_id, window, cx);
+            }
+            Some(GlobalShortcutAction::PlayGame(game_id)) => {
+                self.launch_game(game_id, cx);
+            }
+            None => {
+                cx.propagate();
+            }
+        }
+    }
+
+    fn dispatch_mod_row_key(
+        &mut self,
+        input: ModRowKeyInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog_open = self.is_dialog_open(window, cx);
+        let text_input_focused = self.is_text_input_focused(window, cx);
+        if matches!(input, ModRowKeyInput::Space | ModRowKeyInput::Enter)
+            && !self.focus_handle.is_focused(window)
+        {
+            cx.propagate();
+            return;
+        }
+        let action = {
+            let app = self.app.read(cx);
+            let visible_ids = app.visible_mod_ids_for_active_game();
+            state::resolve_mod_row_key(
+                input,
+                app.active_view,
+                text_input_focused,
+                dialog_open,
+                app.keyboard_nav_active,
+                &visible_ids,
+                app.focused_mod_id.as_deref(),
+            )
+        };
+        match action {
+            Some(ModRowKeyAction::MoveFocus { mod_id, index }) => {
+                self.app.update(cx, |app, cx| {
+                    app.focused_mod_id = Some(mod_id);
+                    app.keyboard_nav_active = true;
+                    cx.notify();
+                });
+                self.focus_handle.focus(window, cx);
+                self.list_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+            }
+            Some(ModRowKeyAction::ToggleOrInstall(mod_id)) => {
+                let target = {
+                    let app = self.app.read(cx);
+                    let ops = self.ops.read(cx);
+                    let gid = app.active_game().map(|g| g.id.clone());
+                    gid.and_then(|gid| {
+                        if ops.has_active_game_op(&gid) || ops.is_launching(&gid) {
+                            return None;
+                        }
+                        app.filtered_mods(&gid)
+                            .into_iter()
+                            .find(|item| item.id == mod_id)
+                    })
+                };
+                if let Some(item) = target {
+                    if item.installed.is_some() {
+                        if !item.enabled && mod_list::is_blocked(&item) {
+                            return;
+                        }
+                        self.toggle_mod(item.game_id, item.id, !item.enabled, false, cx);
+                    } else if !mod_list::is_blocked(&item) {
+                        self.install_mod(item.game_id, item.id, cx);
+                    }
+                }
+            }
+            Some(ModRowKeyAction::Inspect(mod_id)) => {
+                self.open_inspector_for_mod(mod_id, true, cx);
+            }
+            None => {
+                cx.propagate();
+            }
+        }
     }
 
     pub fn sync_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,10 +613,29 @@ impl RainstallerWindow {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let mut collapsed = false;
         self.app.update(cx, |app, cx| {
             app.sidebar_collapsed = !app.sidebar_collapsed;
+            collapsed = app.sidebar_collapsed;
             cx.notify();
         });
+        let engine = self.engine(cx);
+        let patch = ConfigPatch {
+            sidebar_collapsed: Some(collapsed),
+            ..ConfigPatch::default()
+        };
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(cfg)) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.config = cfg;
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn open_home(&mut self, cx: &mut Context<Self>) {
@@ -436,23 +654,64 @@ impl RainstallerWindow {
 
     pub fn set_filter(&mut self, filter: ModFilter, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
+            let mut changed = false;
             if app.filter != filter {
                 app.filter = filter;
+                app.sync_focused_mod_for_active_game();
+                changed = true;
+            }
+            if app.keyboard_nav_active {
+                app.keyboard_nav_active = false;
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         });
     }
 
-    pub fn select_mod(&mut self, mod_id: String, cx: &mut Context<Self>) {
+    pub fn clear_keyboard_nav(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.keyboard_nav_active {
+                app.keyboard_nav_active = false;
+                cx.notify();
+            }
+        });
+    }
+
+    fn open_inspector_for_mod(
+        &mut self,
+        mod_id: String,
+        keep_keyboard_nav: bool,
+        cx: &mut Context<Self>,
+    ) {
         let changed = self.app.read(cx).selected_mod_id.as_deref() != Some(mod_id.as_str());
         if changed {
             self.inspector_files_open = false;
         }
         self.app.update(cx, |app, cx| {
-            app.selected_mod_id = Some(mod_id);
+            app.selected_mod_id = Some(mod_id.clone());
+            app.focused_mod_id = Some(mod_id);
+            if !keep_keyboard_nav {
+                app.keyboard_nav_active = false;
+            }
             app.inspector_open = true;
             cx.notify();
         });
+    }
+
+    pub fn select_mod(&mut self, mod_id: String, cx: &mut Context<Self>) {
+        self.open_inspector_for_mod(mod_id, false, cx);
+    }
+
+    pub fn select_mod_from_pointer(
+        &mut self,
+        mod_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        self.open_inspector_for_mod(mod_id, false, cx);
     }
 
     pub fn close_inspector(&mut self, cx: &mut Context<Self>) {
@@ -473,6 +732,7 @@ impl RainstallerWindow {
         self.app.update(cx, |app, cx| {
             app.filter = ModFilter::All;
             app.search_query.clear();
+            app.sync_focused_mod_for_active_game();
             cx.notify();
         });
         if !self.search_input.read(cx).value().is_empty() {
@@ -560,6 +820,7 @@ impl RainstallerWindow {
                             app.game_states.insert(gid, gs);
                         }
                     }
+                    app.sync_focused_mod_for_active_game();
                     cx.notify();
                 });
             });
@@ -1927,6 +2188,35 @@ impl RainstallerWindow {
             cx.notify();
         });
         self.sync_appearance(window, cx);
+
+        let engine = self.engine(cx);
+        let handle = self.window_handle;
+        let patch = ConfigPatch {
+            backdrop_mode: Some(mode.into()),
+            ..ConfigPatch::default()
+        };
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(cfg) => {
+                    this.app.update(cx, |app, cx| {
+                        app.config = cfg;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    push_toast(
+                        handle,
+                        Notification::error(err.to_string()).title("Failed to save backdrop"),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn save_catalog_url(&mut self, url: String, cx: &mut Context<Self>) {
@@ -1995,6 +2285,7 @@ impl RainstallerWindow {
             let _ = this.update(cx, |this, cx| {
                 this.app.update(cx, |app, cx| {
                     app.game_states.insert(game_id, gs);
+                    app.sync_focused_mod_for_active_game();
                     cx.notify();
                 });
             });
@@ -2379,18 +2670,73 @@ impl Render for RainstallerWindow {
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context(APP_KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &RefreshCatalog, _, cx| {
-                this.refresh_catalog(true, cx);
+            .on_action(cx.listener(|this, _: &RefreshCatalog, window, cx| {
+                if !this.is_dialog_open(window, cx) {
+                    this.refresh_catalog(true, cx);
+                }
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.open_settings(cx);
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if !this.is_dialog_open(window, cx) {
+                    this.open_settings(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if this.is_dialog_open(window, cx) {
+                    return;
+                }
                 this.app.update(cx, |app, cx| {
                     app.active_view = WorkspaceView::Game;
                     cx.notify();
                 });
                 this.search_input.focus_handle(cx).focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickSearch, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::SlashSearch, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenHome, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlZero, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PlayActiveGame, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::PlayGame, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame1, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame2, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(2), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame3, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(3), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame4, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(4), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame5, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(5), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame6, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(6), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame7, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(7), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame8, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(8), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectGame9, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::CtrlDigit(9), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListUp, window, cx| {
+                this.dispatch_mod_row_key(ModRowKeyInput::Up, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListDown, window, cx| {
+                this.dispatch_mod_row_key(ModRowKeyInput::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListToggle, window, cx| {
+                this.dispatch_mod_row_key(ModRowKeyInput::Space, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListInspect, window, cx| {
+                this.dispatch_mod_row_key(ModRowKeyInput::Enter, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 if let Some(id) = this.active_dialog_id.take() {
@@ -2446,14 +2792,17 @@ impl Render for RainstallerWindow {
                     this.app.update(cx, |app, cx| {
                         if !app.search_query.is_empty() {
                             app.search_query.clear();
+                            app.sync_focused_mod_for_active_game();
                             cx.notify();
                         }
                     });
                     this.focus_handle.focus(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.toggle_sidebar(cx);
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                if !this.is_dialog_open(window, cx) {
+                    this.toggle_sidebar(cx);
+                }
             }))
             .bg(palette.chrome_bg)
             .text_color(palette.ink)

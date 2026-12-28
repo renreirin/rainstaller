@@ -19,12 +19,17 @@ use std::borrow::Cow;
 
 use gpui_kit::{
     AppContext as _, AssetSource, Bounds, Result, SharedString, TaskExt as _, WindowBounds,
-    WindowOptions, component::TitleBar, px, size,
+    WindowOptions, component::TitleBar, point, px, size,
 };
-use rainstaller_core::CoreEngine;
+use rainstaller_core::{CoreEngine, WorkArea, validate_window_bounds};
 
 use crate::theme::BackdropMode;
 use crate::window::RainstallerWindow;
+
+const DEFAULT_WINDOW_WIDTH: f32 = 1160.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
+const MIN_WINDOW_WIDTH: f32 = 920.0;
+const MIN_WINDOW_HEIGHT: f32 = 620.0;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
@@ -100,19 +105,70 @@ fn main() -> anyhow::Result<()> {
             }
         };
 
-        let bounds = Bounds::centered(None, size(px(1160.0), px(760.0)), cx);
+        let initial_config = bridge::runtime()
+            .block_on(engine.get_settings())
+            .unwrap_or_default();
+        let displays = cx.displays();
+        let work_areas: Vec<WorkArea> = displays
+            .iter()
+            .map(|display| {
+                let b = display.visible_bounds();
+                WorkArea {
+                    x: f32::from(b.origin.x),
+                    y: f32::from(b.origin.y),
+                    width: f32::from(b.size.width),
+                    height: f32::from(b.size.height),
+                }
+            })
+            .collect();
+        let validated = initial_config.window_bounds.as_ref().and_then(|saved| {
+            validate_window_bounds(saved, &work_areas, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+        });
+        let matched_display_id = validated.and_then(|b| {
+            let cx_mid = b.x + b.width * 0.5;
+            let cy_mid = b.y + b.height * 0.5;
+            displays
+                .iter()
+                .zip(work_areas.iter())
+                .find(|(_, wa)| {
+                    cx_mid >= wa.x
+                        && cx_mid <= wa.x + wa.width
+                        && cy_mid >= wa.y
+                        && cy_mid <= wa.y + wa.height
+                })
+                .map(|(display, _)| display.id())
+        });
+        let initial_bounds = validated
+            .map(|b| {
+                let rect = Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height)));
+                if b.maximized {
+                    WindowBounds::Maximized(rect)
+                } else {
+                    WindowBounds::Windowed(rect)
+                }
+            })
+            .unwrap_or_else(|| {
+                WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                    cx,
+                ))
+            });
+        let initial_backdrop = BackdropMode::from(initial_config.backdrop_mode);
+
         let mut titlebar = TitleBar::title_bar_options();
         titlebar.title = Some("Rainstaller".into());
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(920.0), px(620.0))),
-            window_background: BackdropMode::Mica.window_background(),
+            window_bounds: Some(initial_bounds),
+            display_id: matched_display_id,
+            window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+            window_background: initial_backdrop.window_background(),
             titlebar: Some(titlebar),
             ..TitleBar::window_options()
         };
 
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| RainstallerWindow::new(engine, window, cx))
+            cx.new(|cx| RainstallerWindow::new(engine, initial_config, window, cx))
         })
         .detach_and_log_err(cx);
     });

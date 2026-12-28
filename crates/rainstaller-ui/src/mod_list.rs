@@ -31,6 +31,7 @@ struct RowSnapshot {
     item: MergedModItem,
     op: Option<ModOpState>,
     selected: bool,
+    keyboard_focused: bool,
     is_last: bool,
 }
 
@@ -258,6 +259,11 @@ pub fn render_mod_list(
         } else {
             None
         };
+        let focused_id = if app.keyboard_nav_active {
+            app.focused_mod_id.as_deref()
+        } else {
+            None
+        };
         let total = filtered.len();
         let rows: Arc<Vec<RowSnapshot>> = Arc::new(
             filtered
@@ -266,10 +272,12 @@ pub fn render_mod_list(
                 .map(|(ix, item)| {
                     let op = ops.op_for_game(&item.game_id, &item.id).cloned();
                     let selected = selected_id == Some(item.id.as_str());
+                    let keyboard_focused = focused_id == Some(item.id.as_str());
                     RowSnapshot {
                         item,
                         op,
                         selected,
+                        keyboard_focused,
                         is_last: ix + 1 == total,
                     }
                 })
@@ -599,6 +607,7 @@ fn render_mod_row(
         has_progress || op.is_some_and(|op| op.stage.eq_ignore_ascii_case("downloading"));
     let is_installed = item.installed.is_some();
     let selected = snap.selected;
+    let keyboard_focused = snap.keyboard_focused;
 
     let prog_op = transition(
         (SharedString::from(format!("row-prog-op-{}", item.id)), "op"),
@@ -653,6 +662,7 @@ fn render_mod_row(
     );
     let switch_game_id = item.game_id.clone();
     let switch_mod_id = item.id.clone();
+    let controls_view = view.clone();
     let switch_view = view;
     let selected_bg = p.selected_bg;
     let hover_bg = p.hover;
@@ -669,19 +679,31 @@ fn render_mod_row(
         .justify_between()
         .bg(if selected {
             selected_bg
+        } else if keyboard_focused {
+            hover_bg
         } else {
             Hsla::transparent_black()
         })
         .cursor_pointer()
         .hover(move |s| s.bg(if selected { selected_bg } else { hover_bg }))
         .active(move |s| s.bg(if selected { selected_bg } else { press_bg }))
+        .when(keyboard_focused, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset(px(2.0))
+                    .rounded(theme::RADIUS_CONTROL)
+                    .border_1()
+                    .border_color(p.accent),
+            )
+        })
         .when(selected, |this| {
             this.child(controls::selection_mark(p.accent))
         })
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             let mod_id = row_mod_id.clone();
             row_view.update(cx, |this, cx| {
-                this.select_mod(mod_id, cx);
+                this.select_mod_from_pointer(mod_id, window, cx);
             });
         })
         .when(!snap.is_last && !selected, |this| {
@@ -758,12 +780,26 @@ fn render_mod_row(
                                     ))
                                 })
                                 .when(is_installed && item.status == ModStatus::Drifted, |this| {
-                                    this.child(pill(
-                                        "Drifted",
-                                        p.badge_warning_bg,
-                                        p.badge_warning_fg,
-                                        cx,
-                                    ))
+                                    this.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "drifted-pill-{}",
+                                                item.id
+                                            )))
+                                            .tooltip(|window, cx| {
+                                                controls::tooltip(
+                                                    "Deployed files on disk differ from the tracked install. Repair or reinstall to reconcile.",
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(pill(
+                                                "Drifted",
+                                                p.badge_warning_bg,
+                                                p.badge_warning_fg,
+                                                cx,
+                                            )),
+                                    )
                                 })
                                 .when(
                                     is_installed && item.status == ModStatus::MissingPayload,
@@ -839,7 +875,12 @@ fn render_mod_row(
                             .id(SharedString::from(format!("mod-controls-{}", item.id)))
                             .gap(px(10.0))
                             .items_center()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                controls_view.update(cx, |this, cx| {
+                                    this.clear_keyboard_nav(cx);
+                                });
+                                cx.stop_propagation();
+                            })
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .when_some(action_btn, |this, btn| this.child(btn))
                             .when(is_installed, |this| {
