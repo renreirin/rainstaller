@@ -15,7 +15,7 @@ use rainstaller_core::APP_VERSION;
 
 use crate::{
     controls::{self, StateTone},
-    state::{AppModel, OpsModel, WorkspaceView},
+    state::{AppModel, GameCounts, OpsModel, WorkspaceView},
     theme,
     window::RainstallerWindow,
 };
@@ -26,10 +26,14 @@ const NAV_INSET: f32 = 8.0;
 const NAV_SPACING: f32 = 10.0;
 const GEOM_EPS: f32 = 0.5;
 
+pub(crate) fn sidebar_count_badge(counts: GameCounts) -> Option<usize> {
+    (counts.enabled > 0).then_some(counts.enabled)
+}
+
 struct SidebarGameRow {
     id: String,
     name: String,
-    installed: usize,
+    enabled_badge: Option<usize>,
     updates: usize,
     is_active: bool,
 }
@@ -90,7 +94,7 @@ pub fn render_sidebar(
                 SidebarGameRow {
                     id: game.id.clone(),
                     name: game.name.clone(),
-                    installed: counts.installed,
+                    enabled_badge: sidebar_count_badge(counts),
                     updates: counts.updates,
                     is_active,
                 }
@@ -210,10 +214,10 @@ pub fn render_sidebar(
                         window.request_animation_frame();
                     }
                 })
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     let game_id = game_id.clone();
                     nav_view.update(cx, |this, cx| {
-                        this.select_game(game_id, cx);
+                        this.select_game(game_id, window, cx);
                     });
                 })
                 .child(
@@ -259,19 +263,19 @@ pub fn render_sidebar(
                                     })
                                     .child(game_name),
                             )
-                            .when(game.installed > 0 || has_updates, |this| {
+                            .when(game.enabled_badge.is_some() || has_updates, |this| {
                                 this.child(
                                     h_flex()
                                         .gap(px(5.0))
                                         .items_center()
                                         .flex_shrink_0()
-                                        .when(game.installed > 0, |this| {
+                                        .when_some(game.enabled_badge, |this, enabled| {
                                             this.child(
                                                 div()
                                                     .text_size(px(11.0))
                                                     .text_color(p.faint)
                                                     .font_features(theme::tabular())
-                                                    .child(game.installed.to_string()),
+                                                    .child(enabled.to_string()),
                                             )
                                         })
                                         .when(has_updates, |this| {
@@ -579,4 +583,32 @@ pub fn render_sidebar(
                     .child(format!("v{APP_VERSION}")),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::GameCounts;
+
+    #[test]
+    fn sidebar_badge_uses_enabled_count_not_installed_count() {
+        assert_eq!(
+            sidebar_count_badge(GameCounts {
+                all: 10,
+                installed: 4,
+                enabled: 0,
+                updates: 1,
+            }),
+            None
+        );
+        assert_eq!(
+            sidebar_count_badge(GameCounts {
+                all: 10,
+                installed: 4,
+                enabled: 2,
+                updates: 0,
+            }),
+            Some(2)
+        );
+    }
 }

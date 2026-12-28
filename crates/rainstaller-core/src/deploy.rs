@@ -877,6 +877,7 @@ impl DeployEngine {
                 for m in deployed_mods {
                     cur_gs.mods.insert(m.id.clone(), m);
                 }
+                cur_gs.vanilla_snapshot.clear();
                 Ok(())
             })
             .await;
@@ -950,15 +951,78 @@ impl DeployEngine {
             });
         }
 
-        let existing_dir = Self::existing_deployed_dir_async(&cfg, &gs, game_id).await?;
         let mut order = dependents;
         order.push(mod_id.to_string());
+        self.disable_order_locked(
+            game_id, mod_id, "disable", &cfg, &gs, order, None, &op_token,
+        )
+        .await
+    }
+
+    pub async fn disable_all_mods(
+        &self,
+        game_id: &str,
+        token: CancellationToken,
+    ) -> Result<Vec<String>> {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+
+        let _op_rw = self.try_acquire_op()?;
+        let _game_guard = self.game_lock(game_id).await;
+
+        let cfg = self.cfg_store.load().await?;
+        let state = self.state_store.load().await?;
+        let gs = state.games.get(game_id).cloned().unwrap_or_default();
+
+        let enabled_ids: HashSet<String> = gs
+            .mods
+            .iter()
+            .filter(|(_, m)| m.enabled)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if enabled_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let topo = sort_installed_mods_topo(&gs, &enabled_ids);
+        let mut reverse_order = topo.clone();
+        reverse_order.reverse();
+
+        self.disable_order_locked(
+            game_id,
+            game_id,
+            "disable-all",
+            &cfg,
+            &gs,
+            reverse_order,
+            Some(topo),
+            &token,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn disable_order_locked(
+        &self,
+        game_id: &str,
+        op_label: &str,
+        stage_prefix: &str,
+        cfg: &Config,
+        gs: &GameState,
+        order: Vec<String>,
+        save_vanilla_snapshot: Option<Vec<String>>,
+        op_token: &CancellationToken,
+    ) -> Result<Vec<String>> {
+        let existing_dir = Self::existing_deployed_dir_async(cfg, gs, game_id).await?;
         let order_set: HashSet<String> = order.iter().cloned().collect();
 
         let Some(game_dir) = existing_dir else {
-            let deleted_backup_keys = collect_unshared_backup_keys(&gs, &order, &order_set);
+            let deleted_backup_keys = collect_unshared_backup_keys(gs, &order, &order_set);
             let game_id_upd = game_id.to_string();
             let order_upd = order.clone();
+            let order_set_upd = order_set.clone();
+            let clear_snap = save_vanilla_snapshot.is_some();
             self.state_store
                 .update(move |cur| {
                     let cur_gs = cur.ensure_game(&game_id_upd);
@@ -968,36 +1032,43 @@ impl DeployEngine {
                     for key in deleted_backup_keys {
                         cur_gs.backups.remove(&key);
                     }
+                    if clear_snap {
+                        cur_gs.vanilla_snapshot.clear();
+                    } else {
+                        cur_gs
+                            .vanilla_snapshot
+                            .retain(|id| !order_set_upd.contains(id));
+                    }
                     Ok(())
                 })
                 .await?;
             self.emit(CoreEvent::StateChanged {
                 game_id: game_id.to_string(),
             });
-            self.emit_op(game_id, mod_id, "done", 100.0, "Disable complete");
+            self.emit_op(game_id, op_label, "done", 100.0, "Disable complete");
             return Ok(order);
         };
 
         let stage = StageDir::create_cancellable(
             game_dir.clone(),
-            self.next_stage_op_id("disable", mod_id),
-            &op_token,
+            self.next_stage_op_id(stage_prefix, op_label),
+            op_token,
         )
         .await?;
 
         self.emit_op(
             game_id,
-            mod_id,
+            op_label,
             "disabling",
             0.0,
-            format!("Disabling {mod_id}"),
+            format!("Disabling {op_label}"),
         );
 
         let game_dir_bg = game_dir.clone();
         let gs_bg = gs.clone();
         let order_bg = order.clone();
 
-        let block_res = run_blocking_cancellable(&op_token, move |tok| {
+        let block_res = run_blocking_cancellable(op_token, move |tok| {
             let mut txn = DeployTxn::new();
             let mut updated_files_by_mod: HashMap<String, Vec<DeployedFile>> = HashMap::new();
             let mut deleted_backup_keys: Vec<String> = Vec::new();
@@ -1057,7 +1128,7 @@ impl DeployEngine {
             Ok(v) => v,
             Err(err) => {
                 let _ = stage.cleanup_async().await;
-                self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+                self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
                 return Err(err);
             }
         };
@@ -1086,6 +1157,9 @@ impl DeployEngine {
                 for key in deleted_backup_keys {
                     cur_gs.backups.remove(&key);
                 }
+                if let Some(snapshot) = save_vanilla_snapshot {
+                    cur_gs.vanilla_snapshot = snapshot;
+                }
                 Ok(())
             })
             .await;
@@ -1093,7 +1167,7 @@ impl DeployEngine {
         if let Err(err) = update_res {
             let _ = tokio::task::spawn_blocking(move || txn.rollback()).await;
             let _ = stage.cleanup_async().await;
-            self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+            self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
             return Err(err);
         }
 
@@ -1112,7 +1186,7 @@ impl DeployEngine {
         self.emit(CoreEvent::StateChanged {
             game_id: game_id.to_string(),
         });
-        self.emit_op(game_id, mod_id, "done", 100.0, "Disable complete");
+        self.emit_op(game_id, op_label, "done", 100.0, "Disable complete");
         Ok(order)
     }
 
@@ -1159,8 +1233,128 @@ impl DeployEngine {
             });
         }
 
+        self.enable_order_locked(
+            cat, game_id, mod_id, "enable", &gs, &game_dir, &order, &op_token,
+        )
+        .await
+    }
+
+    pub async fn restore_vanilla_snapshot(
+        &self,
+        cat: Option<&Catalog>,
+        game_id: &str,
+        token: CancellationToken,
+    ) -> Result<Vec<String>> {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+
+        let _op_rw = self.try_acquire_op()?;
+        let _game_guard = self.game_lock(game_id).await;
+
+        let cfg = self.cfg_store.load().await?;
+        let state = self.state_store.load().await?;
+        let gs = state.games.get(game_id).cloned().unwrap_or_default();
+
+        let installed_snap: HashSet<String> = gs
+            .vanilla_snapshot
+            .iter()
+            .filter(|id| gs.mods.contains_key(*id))
+            .cloned()
+            .collect();
+        let to_enable: HashSet<String> = installed_snap
+            .into_iter()
+            .filter(|id| gs.mods.get(id).is_some_and(|m| !m.enabled))
+            .collect();
+
+        if to_enable.is_empty() {
+            if !gs.vanilla_snapshot.is_empty() {
+                let gid = game_id.to_string();
+                self.state_store
+                    .update(move |cur| {
+                        cur.ensure_game(&gid).vanilla_snapshot.clear();
+                        Ok(())
+                    })
+                    .await?;
+                self.emit(CoreEvent::StateChanged {
+                    game_id: game_id.to_string(),
+                });
+            }
+            return Ok(Vec::new());
+        }
+
+        let mut expanded = to_enable.clone();
+        let mut to_enable_sorted: Vec<String> = to_enable.iter().cloned().collect();
+        to_enable_sorted.sort();
+        for id in &to_enable_sorted {
+            let (dep_order, _, not_installed) = find_transitive_deps_for_enable(&gs, id);
+            if !not_installed.is_empty() {
+                return Err(AppError::MissingDeps {
+                    mod_id: id.clone(),
+                    missing_deps: not_installed.clone(),
+                    disabled_deps: Vec::new(),
+                    not_installed,
+                });
+            }
+            expanded.extend(dep_order);
+        }
+
+        let order = sort_installed_mods_topo(&gs, &expanded);
+        let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
+
+        let res = self
+            .enable_order_locked(
+                cat,
+                game_id,
+                game_id,
+                "restore-vanilla",
+                &gs,
+                &game_dir,
+                &order,
+                &token,
+            )
+            .await;
+
+        if res.is_err() {
+            // Clear snapshot if any enabled mod exists so UI state never drifts.
+            let gid = game_id.to_string();
+            let cleared = self
+                .state_store
+                .update(move |cur| {
+                    let cur_gs = cur.ensure_game(&gid);
+                    if Self::has_enabled_mods(cur_gs) && !cur_gs.vanilla_snapshot.is_empty() {
+                        cur_gs.vanilla_snapshot.clear();
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .await
+                .unwrap_or(false);
+            if cleared {
+                self.emit(CoreEvent::StateChanged {
+                    game_id: game_id.to_string(),
+                });
+            }
+        }
+
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn enable_order_locked(
+        &self,
+        cat: Option<&Catalog>,
+        game_id: &str,
+        op_label: &str,
+        stage_prefix: &str,
+        gs: &GameState,
+        game_dir: &Path,
+        order: &[String],
+        op_token: &CancellationToken,
+    ) -> Result<Vec<String>> {
         if let Some(c) = cat {
-            for id in &order {
+            for id in order {
                 if let Some(cm) = c.mods.iter().find(|m| m.game_id == game_id && m.id == *id)
                     && cm.requires_app_update
                 {
@@ -1172,23 +1366,23 @@ impl DeployEngine {
                 }
             }
         }
-        if let Err(err) = check_mod_conflicts(cat, &gs, game_id, mod_id, &order) {
-            self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+        if let Err(err) = check_mod_conflicts(cat, gs, game_id, op_label, order) {
+            self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
             return Err(err);
         }
 
         let mut plan: Vec<PlannedMod> = Vec::with_capacity(order.len());
         let mut ignore_mod_ids: HashSet<String> = HashSet::new();
-        for id in &order {
+        for id in order {
             validate_mod_id_segment(id)?;
             let m = gs.mods.get(id).ok_or_else(|| AppError::NotFound {
                 resource: "mod".into(),
                 message: format!("mod {id:?} is not installed for game {game_id:?}"),
             })?;
-            let disabled_dir = disabled_mod_dir(&game_dir, id);
+            let disabled_dir = disabled_mod_dir(game_dir, id);
             let files_check = m.files.clone();
             let dd_check = disabled_dir.clone();
-            let has_all = run_blocking_cancellable(&op_token, move |tok| {
+            let has_all = run_blocking_cancellable(op_token, move |tok| {
                 has_all_disabled_files(&dd_check, &files_check, &tok)
             })
             .await?;
@@ -1229,31 +1423,31 @@ impl DeployEngine {
             });
         }
 
-        if let Err(err) = check_collisions(&gs, &plan, &ignore_mod_ids) {
-            self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+        if let Err(err) = check_collisions(gs, &plan, &ignore_mod_ids) {
+            self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
             return Err(err);
         }
 
         let stage = StageDir::create_cancellable(
-            game_dir.clone(),
-            self.next_stage_op_id("enable", mod_id),
-            &op_token,
+            game_dir.to_path_buf(),
+            self.next_stage_op_id(stage_prefix, op_label),
+            op_token,
         )
         .await?;
         let snap_dir = stage.path().join("snaps");
 
         self.emit_op(
             game_id,
-            mod_id,
+            op_label,
             "enabling",
             0.0,
-            format!("Enabling {mod_id}"),
+            format!("Enabling {op_label}"),
         );
 
-        let game_dir_bg = game_dir.clone();
+        let game_dir_bg = game_dir.to_path_buf();
         let existing_backups = gs.backups.clone();
         let enabled_ids: Vec<String> = plan.iter().map(|p| p.id.clone()).collect();
-        let block_res = run_blocking_cancellable(&op_token, move |tok| {
+        let block_res = run_blocking_cancellable(op_token, move |tok| {
             let mut txn = DeployTxn::new();
             let mut pending_backups: BTreeMap<String, BackupEntry> = BTreeMap::new();
             let mut updated_files: HashMap<String, Vec<DeployedFile>> = HashMap::new();
@@ -1298,14 +1492,14 @@ impl DeployEngine {
             Ok(v) => v,
             Err(err) => {
                 let _ = stage.cleanup_async().await;
-                self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+                self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
                 return Err(err);
             }
         };
 
         let now = now_rfc3339();
         let game_id_upd = game_id.to_string();
-        let game_dir_upd = game_dir.clone();
+        let game_dir_upd = game_dir.to_path_buf();
         let enabled_ids_upd = enabled_ids.clone();
         let update_res = self
             .state_store
@@ -1327,6 +1521,7 @@ impl DeployEngine {
                     m.status = ModStatus::Ok;
                     m.updated_at = now.clone();
                 }
+                cur_gs.vanilla_snapshot.clear();
                 Ok(())
             })
             .await;
@@ -1334,13 +1529,13 @@ impl DeployEngine {
         if let Err(err) = update_res {
             let _ = tokio::task::spawn_blocking(move || txn.rollback()).await;
             let _ = stage.cleanup_async().await;
-            self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+            self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
             return Err(err);
         }
 
         txn.commit();
 
-        let gd_cleanup = game_dir.clone();
+        let gd_cleanup = game_dir.to_path_buf();
         let ids_cleanup = enabled_ids.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let dr = disabled_root(&gd_cleanup);
@@ -1356,7 +1551,7 @@ impl DeployEngine {
         self.emit(CoreEvent::StateChanged {
             game_id: game_id.to_string(),
         });
-        self.emit_op(game_id, mod_id, "done", 100.0, "Enable complete");
+        self.emit_op(game_id, op_label, "done", 100.0, "Enable complete");
         Ok(enabled_ids)
     }
 
@@ -2041,6 +2236,7 @@ impl DeployEngine {
 
         let game_id_upd = game_id.to_string();
         let order_upd = order.clone();
+        let order_set_upd = order_set.clone();
         let update_res = self
             .state_store
             .update(move |cur| {
@@ -2051,6 +2247,9 @@ impl DeployEngine {
                 for key in deleted_backup_keys {
                     cur_gs.backups.remove(&key);
                 }
+                cur_gs
+                    .vanilla_snapshot
+                    .retain(|id| !order_set_upd.contains(id));
                 Ok(())
             })
             .await;
@@ -2183,6 +2382,9 @@ impl DeployEngine {
                         cur_gs.mods.clear();
                         cur_gs.backups.clear();
                     }
+                    if differs_or_unset {
+                        cur_gs.vanilla_snapshot.clear();
+                    }
                     cur_gs.deployed_root = Some(p);
                     Ok(())
                 })
@@ -2243,6 +2445,7 @@ impl DeployEngine {
                     cur_gs.mods.clear();
                     cur_gs.backups.clear();
                 }
+                cur_gs.vanilla_snapshot.clear();
                 cur_gs.deployed_root = None;
                 Ok(())
             })
@@ -3093,21 +3296,31 @@ fn check_mod_conflicts(
         active.insert(id.as_str());
     }
 
-    let mut conflict_ids: HashSet<String> = HashSet::new();
+    let mut conflicts_by_mod: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
     for id in enabling_ids {
         if let Some(peers) = adj.get(id.as_str()) {
             for &peer in peers {
                 if peer != id.as_str() && active.contains(peer) {
-                    conflict_ids.insert(peer.to_string());
+                    conflicts_by_mod
+                        .entry(id.as_str())
+                        .or_default()
+                        .insert(peer.to_string());
                 }
             }
         }
     }
-    if !conflict_ids.is_empty() {
+    if !conflicts_by_mod.is_empty() {
+        let (blamed_id, conflict_ids) = if conflicts_by_mod.contains_key(target_mod_id) {
+            let all: HashSet<String> = conflicts_by_mod.into_values().flatten().collect();
+            (target_mod_id.to_string(), all)
+        } else {
+            let (first_id, peers) = conflicts_by_mod.into_iter().next().unwrap();
+            (first_id.to_string(), peers)
+        };
         let mut sorted: Vec<String> = conflict_ids.into_iter().collect();
         sorted.sort();
         return Err(AppError::ModConflict {
-            mod_id: target_mod_id.to_string(),
+            mod_id: blamed_id,
             conflict_ids: sorted,
         });
     }
@@ -3312,6 +3525,44 @@ fn sort_mods_topo(
         visit(id.as_str(), all_mods, candidates, &mut color, &mut order)?;
     }
     Ok(order)
+}
+
+fn sort_installed_mods_topo(gs: &GameState, candidates: &HashSet<String>) -> Vec<String> {
+    let mut ids: Vec<&String> = candidates.iter().collect();
+    ids.sort();
+
+    let mut color: HashMap<&str, u8> = HashMap::new();
+    let mut order: Vec<String> = Vec::with_capacity(candidates.len());
+
+    fn visit<'a>(
+        id: &'a str,
+        gs: &'a GameState,
+        candidates: &HashSet<String>,
+        color: &mut HashMap<&'a str, u8>,
+        order: &mut Vec<String>,
+    ) {
+        if color.get(id).copied().unwrap_or(0) != 0 {
+            return;
+        }
+        let Some(m) = gs.mods.get(id) else {
+            return;
+        };
+        color.insert(id, 1);
+        let mut deps: Vec<&str> = m.requires.iter().map(String::as_str).collect();
+        deps.sort_unstable();
+        for dep in deps {
+            visit(dep, gs, candidates, color, order);
+        }
+        color.insert(id, 2);
+        if candidates.contains(id) {
+            order.push(id.to_string());
+        }
+    }
+
+    for id in ids {
+        visit(id.as_str(), gs, candidates, &mut color, &mut order);
+    }
+    order
 }
 
 fn detect_unmanaged_bepinex(game_dir: &Path, gs: &GameState) -> bool {
@@ -5384,5 +5635,503 @@ mod tests {
             !tmp_dir.exists(),
             "empty .rainstaller/tmp must be removed after failed extract"
         );
+    }
+
+    #[tokio::test]
+    async fn disable_all_mods_stashes_in_reverse_topo_order_and_saves_snapshot() {
+        let h = setup_harness().await;
+        let fw_zip = make_zip(&[("core/fw.dll", b"fw")]);
+        let lib_zip = make_zip(&[("plugins/lib.dll", b"lib")]);
+        let plug_zip = make_zip(&[("plugins/plug.dll", b"plug")]);
+        let srv = start_server(vec![
+            ("/fw.zip".into(), fw_zip.clone()),
+            ("/lib.zip".into(), lib_zip.clone()),
+            ("/plug.zip".into(), plug_zip.clone()),
+        ])
+        .await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "vanilla".into(),
+            catalog_name: "Vanilla".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "fw",
+                    "1.0.0",
+                    Some("framework"),
+                    vec![],
+                    format!("http://{}/fw.zip", srv.addr),
+                    &fw_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "lib",
+                    "1.0.0",
+                    Some("library"),
+                    vec!["fw"],
+                    format!("http://{}/lib.zip", srv.addr),
+                    &lib_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "plug",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec!["lib"],
+                    format!("http://{}/plug.zip", srv.addr),
+                    &plug_zip,
+                    vec![],
+                ),
+            ],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "plug", CancellationToken::new())
+            .await
+            .expect("install chain");
+        assert!(h.game_path.join("core/fw.dll").exists());
+        assert!(h.game_path.join("plugins/lib.dll").exists());
+        assert!(h.game_path.join("plugins/plug.dll").exists());
+
+        let disabled = h
+            .engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable_all_mods");
+        assert_eq!(disabled, vec!["plug", "lib", "fw"]);
+
+        assert!(!h.game_path.join("core/fw.dll").exists());
+        assert!(!h.game_path.join("plugins/lib.dll").exists());
+        assert!(!h.game_path.join("plugins/plug.dll").exists());
+
+        let st = h.state_store.load().await.expect("load state");
+        let gs = &st.games[GAME_ID];
+        assert!(gs.mods.values().all(|m| !m.enabled));
+        let snap_set: HashSet<&str> = gs.vanilla_snapshot.iter().map(String::as_str).collect();
+        assert_eq!(snap_set, HashSet::from(["fw", "lib", "plug"]));
+    }
+
+    #[tokio::test]
+    async fn disable_all_mods_when_none_enabled_preserves_existing_snapshot() {
+        let h = setup_harness().await;
+        let mod_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let srv = start_server(vec![("/a.zip".into(), mod_zip.clone())]).await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "vanilla-noop".into(),
+            catalog_name: "Vanilla Noop".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", srv.addr),
+                &mod_zip,
+                vec![],
+            )],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install");
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("first disable_all");
+
+        let second = h
+            .engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("second disable_all must be no-op");
+        assert!(second.is_empty());
+
+        let st = h.state_store.load().await.expect("load state");
+        assert_eq!(st.games[GAME_ID].vanilla_snapshot, vec!["a"]);
+    }
+
+    #[tokio::test]
+    async fn restore_vanilla_snapshot_enables_in_topo_order_skips_uninstalled_and_clears_snapshot()
+    {
+        let h = setup_harness().await;
+        let fw_zip = make_zip(&[("core/fw.dll", b"fw")]);
+        let lib_zip = make_zip(&[("plugins/lib.dll", b"lib")]);
+        let plug_zip = make_zip(&[("plugins/plug.dll", b"plug")]);
+        let solo_zip = make_zip(&[("plugins/solo.dll", b"solo")]);
+        let srv = start_server(vec![
+            ("/fw.zip".into(), fw_zip.clone()),
+            ("/lib.zip".into(), lib_zip.clone()),
+            ("/plug.zip".into(), plug_zip.clone()),
+            ("/solo.zip".into(), solo_zip.clone()),
+        ])
+        .await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "vanilla-restore".into(),
+            catalog_name: "Vanilla Restore".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "fw",
+                    "1.0.0",
+                    Some("framework"),
+                    vec![],
+                    format!("http://{}/fw.zip", srv.addr),
+                    &fw_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "lib",
+                    "1.0.0",
+                    Some("library"),
+                    vec!["fw"],
+                    format!("http://{}/lib.zip", srv.addr),
+                    &lib_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "plug",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec!["lib"],
+                    format!("http://{}/plug.zip", srv.addr),
+                    &plug_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "solo",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/solo.zip", srv.addr),
+                    &solo_zip,
+                    vec![],
+                ),
+            ],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "plug", CancellationToken::new())
+            .await
+            .expect("install chain");
+        h.engine
+            .install_mod(&cat, GAME_ID, "solo", CancellationToken::new())
+            .await
+            .expect("install solo");
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable all");
+
+        // Simulate a stale/uninstalled entry remaining in vanilla_snapshot plus an uninstalled mod.
+        h.engine
+            .uninstall_mod(GAME_ID, "solo", false, false, CancellationToken::new())
+            .await
+            .expect("uninstall solo");
+        h.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID)
+                    .vanilla_snapshot
+                    .push("ghost-uninstalled".into());
+                Ok(())
+            })
+            .await
+            .expect("inject ghost");
+
+        let restored = h
+            .engine
+            .restore_vanilla_snapshot(Some(&cat), GAME_ID, CancellationToken::new())
+            .await
+            .expect("restore snapshot");
+        assert_eq!(restored, vec!["fw", "lib", "plug"]);
+
+        assert!(h.game_path.join("core/fw.dll").exists());
+        assert!(h.game_path.join("plugins/lib.dll").exists());
+        assert!(h.game_path.join("plugins/plug.dll").exists());
+
+        let st = h.state_store.load().await.expect("load state");
+        let gs = &st.games[GAME_ID];
+        assert!(gs.vanilla_snapshot.is_empty());
+        assert!(gs.mods["fw"].enabled);
+        assert!(gs.mods["lib"].enabled);
+        assert!(gs.mods["plug"].enabled);
+    }
+
+    #[tokio::test]
+    async fn manual_enable_uninstall_and_folder_change_maintain_vanilla_snapshot() {
+        let h = setup_harness().await;
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let b_zip = make_zip(&[("plugins/b.dll", b"b")]);
+        let srv = start_server(vec![
+            ("/a.zip".into(), a_zip.clone()),
+            ("/b.zip".into(), b_zip.clone()),
+        ])
+        .await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "vanilla-hygiene".into(),
+            catalog_name: "Vanilla Hygiene".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "a",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/a.zip", srv.addr),
+                    &a_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "b",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec![],
+                    format!("http://{}/b.zip", srv.addr),
+                    &b_zip,
+                    vec![],
+                ),
+            ],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a");
+        h.engine
+            .install_mod(&cat, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect("install b");
+
+        // 1. Uninstall prunes only that mod from vanilla_snapshot.
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable all");
+        h.engine
+            .uninstall_mod(GAME_ID, "a", false, false, CancellationToken::new())
+            .await
+            .expect("uninstall a");
+        let st = h.state_store.load().await.expect("state after uninstall a");
+        assert_eq!(st.games[GAME_ID].vanilla_snapshot, vec!["b"]);
+
+        // 2. Manual enable clears vanilla_snapshot.
+        h.engine
+            .enable_mod(Some(&cat), GAME_ID, "b", false, CancellationToken::new())
+            .await
+            .expect("manual enable b");
+        let st = h.state_store.load().await.expect("state after enable b");
+        assert!(st.games[GAME_ID].vanilla_snapshot.is_empty());
+
+        // 3. set_game_folder clears vanilla_snapshot.
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable all again");
+        assert_eq!(
+            h.state_store.load().await.unwrap().games[GAME_ID].vanilla_snapshot,
+            vec!["b"]
+        );
+        let alt_dir = TempDir::new().expect("alt game dir");
+        h.engine
+            .set_game_folder(GAME_ID, alt_dir.path().to_path_buf())
+            .await
+            .expect("set_game_folder");
+        assert!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .is_empty()
+        );
+
+        // 4. reset_game_folder clears vanilla_snapshot.
+        h.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID).vanilla_snapshot = vec!["b".into()];
+                Ok(())
+            })
+            .await
+            .expect("seed snapshot");
+        h.engine
+            .reset_game_folder(GAME_ID)
+            .await
+            .expect("reset_game_folder");
+        assert!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_vanilla_snapshot_enforces_guards_and_preserves_snapshot_on_error() {
+        let h = setup_harness().await;
+        let fw_zip = make_zip(&[("core/fw.dll", b"fw")]);
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let b_zip = make_zip(&[("plugins/b.dll", b"b")]);
+        let srv = start_server(vec![
+            ("/fw.zip".into(), fw_zip.clone()),
+            ("/a.zip".into(), a_zip.clone()),
+            ("/b.zip".into(), b_zip.clone()),
+        ])
+        .await;
+        let mut cat = Catalog {
+            schema_version: 2,
+            catalog_id: "vanilla-guards".into(),
+            catalog_name: "Vanilla Guards".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![
+                make_archive_mod(
+                    "fw",
+                    "1.0.0",
+                    Some("framework"),
+                    vec![],
+                    format!("http://{}/fw.zip", srv.addr),
+                    &fw_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "a",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec!["fw"],
+                    format!("http://{}/a.zip", srv.addr),
+                    &a_zip,
+                    vec![],
+                ),
+                make_archive_mod(
+                    "b",
+                    "1.0.0",
+                    Some("plugin"),
+                    vec!["fw"],
+                    format!("http://{}/b.zip", srv.addr),
+                    &b_zip,
+                    vec![],
+                ),
+            ],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a");
+        h.engine
+            .install_mod(&cat, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect("install b");
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable all");
+
+        // 1. Symmetric conflict added in updated catalog blames the conflicting mod (not fw/game_id).
+        cat.mods[1].conflicts = vec!["b".into()];
+        let err = h
+            .engine
+            .restore_vanilla_snapshot(Some(&cat), GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("conflicting snapshot must fail");
+        assert!(
+            matches!(
+                err,
+                AppError::ModConflict {
+                    ref mod_id,
+                    ref conflict_ids
+                } if mod_id == "a" && conflict_ids == &vec!["b".to_string()]
+            ),
+            "got {err:?}"
+        );
+        assert_eq!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .len(),
+            3,
+            "snapshot must remain intact after failed restore"
+        );
+        cat.mods[1].conflicts.clear();
+
+        // 2. minAppVersion guard rejects restore and preserves snapshot.
+        cat.mods[2].requires_app_update = true;
+        cat.mods[2].min_app_version = Some("9.9.9".into());
+        let err = h
+            .engine
+            .restore_vanilla_snapshot(Some(&cat), GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("minAppVersion guard must reject");
+        assert!(matches!(err, AppError::Validation { .. }), "got {err:?}");
+        cat.mods[2].requires_app_update = false;
+        cat.mods[2].min_app_version = None;
+
+        // 3. Missing disabled payload fails atomically and preserves snapshot.
+        let b_disabled = disabled_mod_dir(&h.game_path, "b").join("plugins/b.dll");
+        fs::remove_file(&b_disabled).expect("remove disabled payload");
+        let err = h
+            .engine
+            .restore_vanilla_snapshot(Some(&cat), GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("missing payload must fail");
+        assert!(matches!(err, AppError::NotFound { .. }), "got {err:?}");
+        assert!(
+            !h.game_path.join("core/fw.dll").exists(),
+            "failed restore must not partially deploy fw"
+        );
+        assert_eq!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .len(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn disable_all_mods_on_deleted_folder_clears_orphans_and_snapshot() {
+        let h = setup_harness().await;
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let srv = start_server(vec![("/a.zip".into(), a_zip.clone())]).await;
+        let cat = Catalog {
+            schema_version: 2,
+            catalog_id: "vanilla-deleted".into(),
+            catalog_name: "Vanilla Deleted".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods: vec![make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", srv.addr),
+                &a_zip,
+                vec![],
+            )],
+        };
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a");
+        fs::remove_dir_all(&h.game_path).expect("delete game folder");
+
+        let cleared = h
+            .engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable_all on missing folder clears orphans");
+        assert_eq!(cleared, vec!["a"]);
+        let st = h.state_store.load().await.expect("load state");
+        let gs = &st.games[GAME_ID];
+        assert!(gs.mods.is_empty());
+        assert!(gs.vanilla_snapshot.is_empty());
     }
 }

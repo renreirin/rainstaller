@@ -20,6 +20,7 @@ pub use config::{
 pub use deploy::{CoreEvent, DeployEngine, InstallResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
 pub use error::{AppError, Result};
+pub use platform::LaunchOutcome;
 pub use reconcile::VerifyResult;
 pub use state::{
     BackupEntry, DeployedFile, GameState, InstalledMod, ModStatus, STATE_SCHEMA_VERSION, State,
@@ -222,7 +223,7 @@ impl CoreEngine {
         platform::open_folder(path).await
     }
 
-    pub async fn launch_game(&self, game_id: &str) -> Result<()> {
+    pub async fn launch_game(&self, game_id: &str) -> Result<LaunchOutcome> {
         self.launch_game_with(game_id, platform::spawn_game_exe_os, platform::open_url_os)
             .await
     }
@@ -232,7 +233,7 @@ impl CoreEngine {
         game_id: &str,
         spawn_exe: S,
         open_url: O,
-    ) -> Result<()>
+    ) -> Result<LaunchOutcome>
     where
         S: FnMut(&Path, &Path) -> Result<()> + Send + 'static,
         O: FnMut(&str) -> Result<()> + Send + 'static,
@@ -326,6 +327,19 @@ impl CoreEngine {
     ) -> Result<Vec<String>> {
         self.deploy
             .disable_mod(game_id, mod_id, cascade, token)
+            .await
+    }
+
+    pub async fn disable_all_mods(&self, game_id: &str) -> Result<Vec<String>> {
+        self.deploy
+            .disable_all_mods(game_id, CancellationToken::new())
+            .await
+    }
+
+    pub async fn restore_vanilla_snapshot(&self, game_id: &str) -> Result<Vec<String>> {
+        let cat = self.get_catalog().await.ok();
+        self.deploy
+            .restore_vanilla_snapshot(cat.as_ref(), game_id, CancellationToken::new())
             .await
     }
 
@@ -1077,7 +1091,7 @@ mod tests {
         let spawned = Arc::new(AtomicBool::new(false));
         let sp = spawned.clone();
         let oc = opener_called.clone();
-        engine
+        let direct = engine
             .launch_game_with(
                 "test-game",
                 move |exe, cwd| {
@@ -1093,12 +1107,13 @@ mod tests {
             )
             .await
             .expect("launch ok");
+        assert_eq!(direct, LaunchOutcome::DirectExe);
         assert!(spawned.load(Ordering::SeqCst));
         assert!(!opener_called.load(Ordering::SeqCst));
 
         let opened_url = Arc::new(std::sync::Mutex::new(None::<String>));
         let ou = opened_url.clone();
-        engine
+        let fallback = engine
             .launch_game_with(
                 "test-game",
                 |_, _| Err(AppError::Io(io::Error::other("spawn denied"))),
@@ -1109,6 +1124,7 @@ mod tests {
             )
             .await
             .expect("steam fallback ok");
+        assert_eq!(fallback, LaunchOutcome::SteamFallback);
         assert_eq!(
             opened_url.lock().expect("lock").as_deref(),
             Some("steam://rungameid/632360")

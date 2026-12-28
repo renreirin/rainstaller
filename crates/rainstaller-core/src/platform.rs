@@ -7,6 +7,13 @@ use std::{
 
 use crate::error::{AppError, Result, map_io_error};
 
+/// Distinguishes direct executable launch from `steam://` protocol fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    DirectExe,
+    SteamFallback,
+}
+
 fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
@@ -124,7 +131,7 @@ pub fn launch_game_sync_with<S, O>(
     steam_app_id: Option<&str>,
     mut spawn_exe: S,
     mut open_url: O,
-) -> Result<()>
+) -> Result<LaunchOutcome>
 where
     S: FnMut(&Path, &Path) -> Result<()>,
     O: FnMut(&str) -> Result<()>,
@@ -132,12 +139,12 @@ where
     let exe_path = resolve_game_exe_sync(game_id, game_dir, executable)?;
     let launch_dir = clean_dir_for_launch(game_dir);
     let spawn_err = match spawn_exe(&exe_path, &launch_dir) {
-        Ok(()) => return Ok(()),
+        Ok(()) => return Ok(LaunchOutcome::DirectExe),
         Err(err) => err,
     };
     if let Some(app_id) = steam_app_id.filter(|id| is_valid_steam_app_id(id)) {
         let url = format!("steam://rungameid/{app_id}");
-        return open_url(&url);
+        return open_url(&url).map(|()| LaunchOutcome::SteamFallback);
     }
     Err(spawn_err)
 }
@@ -508,7 +515,7 @@ mod tests {
 
         let mut spawned = Vec::new();
         let mut opened = Vec::new();
-        launch_game_sync_with(
+        let outcome = launch_game_sync_with(
             "ror2",
             dir.path(),
             "Game.exe",
@@ -524,6 +531,7 @@ mod tests {
         )
         .expect("launch ok");
 
+        assert_eq!(outcome, LaunchOutcome::DirectExe);
         assert_eq!(spawned.len(), 1);
         assert_eq!(spawned[0].0, exe);
         assert_eq!(spawned[0].1, dir.path());
@@ -536,7 +544,7 @@ mod tests {
         std::fs::write(dir.path().join("Game.exe"), b"bin").expect("write exe");
 
         let mut opened = Vec::new();
-        launch_game_sync_with(
+        let outcome = launch_game_sync_with(
             "ror2",
             dir.path(),
             "Game.exe",
@@ -549,6 +557,7 @@ mod tests {
         )
         .expect("fallback succeeds");
 
+        assert_eq!(outcome, LaunchOutcome::SteamFallback);
         assert_eq!(opened, vec!["steam://rungameid/632360"]);
     }
 
