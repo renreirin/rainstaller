@@ -222,6 +222,70 @@ impl CoreEngine {
         platform::open_folder(path).await
     }
 
+    pub async fn launch_game(&self, game_id: &str) -> Result<()> {
+        self.launch_game_with(game_id, platform::spawn_game_exe_os, platform::open_url_os)
+            .await
+    }
+
+    pub(crate) async fn launch_game_with<S, O>(
+        &self,
+        game_id: &str,
+        spawn_exe: S,
+        open_url: O,
+    ) -> Result<()>
+    where
+        S: FnMut(&Path, &Path) -> Result<()> + Send + 'static,
+        O: FnMut(&str) -> Result<()> + Send + 'static,
+    {
+        let _op_rw = self.deploy.try_acquire_op()?;
+        let _game_guard = self.deploy.try_game_lock(game_id).await?;
+
+        let game = self.find_game(game_id).await?;
+        let cfg = self.cfg_store.load().await?;
+        let game_dir = if let Some(override_dir) = cfg
+            .game_folders
+            .get(game_id)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            override_dir.clone()
+        } else if let Some(detected) = self
+            .steam_det
+            .detect_game(&game.detect)
+            .await
+            .ok()
+            .and_then(|d| d.path)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            detected
+        } else {
+            let st = self.state_store.load().await?;
+            st.games
+                .get(game_id)
+                .and_then(|gs| gs.deployed_root.clone())
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| AppError::GameExeMissing {
+                    game_id: game.id.clone(),
+                    path: PathBuf::new(),
+                    executable: game.detect.executable.clone(),
+                })?
+        };
+
+        let steam_app_id = game.detect.steam_app_id.map(|id| id.to_string());
+        let gid = game.id;
+        let exe = game.detect.executable;
+        tokio::task::spawn_blocking(move || {
+            platform::launch_game_sync_with(
+                &gid,
+                &game_dir,
+                &exe,
+                steam_app_id.as_deref(),
+                spawn_exe,
+                open_url,
+            )
+        })
+        .await?
+    }
+
     pub async fn get_game_state(&self, game_id: &str) -> Result<GameState> {
         self.deploy.reconcile_game(game_id).await
     }
@@ -908,5 +972,146 @@ mod tests {
         assert!(!tmp_dir.exists(), "dropping last stage removes empty tmp");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn core_engine_launch_game_rejects_unconfigured_deleted_and_busy_without_steam() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let base_dir = tmp.path().join("cfg");
+        let game_dir = tmp.path().join("game");
+        fs::create_dir_all(&base_dir).expect("base dir");
+        fs::create_dir_all(&game_dir).expect("game dir");
+        fs::write(game_dir.join("Game.exe"), b"exe").expect("write exe");
+
+        let cfg_store = ConfigStore::new(base_dir.clone());
+        let cat_client =
+            CatalogClient::with_http_allowed_for_tests(cfg_store.catalog_cache_path(), USER_AGENT)
+                .expect("cat client");
+        let downloader = Downloader::with_http_allowed_for_tests(USER_AGENT).expect("downloader");
+        let steam_det = SteamDetector::with_root(tmp.path().join("no-steam"));
+        let engine = CoreEngine::with_test_deps(base_dir, steam_det, cat_client, downloader);
+
+        *engine.current_catalog.write().await = Some(Catalog {
+            schema_version: 2,
+            catalog_id: "launch".into(),
+            catalog_name: "Launch".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![Game {
+                id: "test-game".into(),
+                name: "Test Game".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(632360),
+                    steam_folder_name: Some("Test Game".into()),
+                    executable: "Game.exe".into(),
+                },
+            }],
+            mods: vec![],
+        });
+
+        // 1. Unconfigured game folder rejects without Steam fallback.
+        let opener_called = Arc::new(AtomicBool::new(false));
+        let oc = opener_called.clone();
+        let err = engine
+            .launch_game_with(
+                "test-game",
+                |_, _| Ok(()),
+                move |_| {
+                    oc.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .expect_err("unconfigured folder must fail");
+        assert!(matches!(err, AppError::GameExeMissing { .. }));
+        assert!(!opener_called.load(Ordering::SeqCst));
+
+        // 2. Deleted override folder rejects without Steam fallback.
+        engine
+            .set_game_folder("test-game", game_dir.clone())
+            .await
+            .expect("set folder");
+        fs::remove_dir_all(&game_dir).expect("delete folder");
+        let oc = opener_called.clone();
+        let err = engine
+            .launch_game_with(
+                "test-game",
+                |_, _| Ok(()),
+                move |_| {
+                    oc.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .expect_err("deleted folder must fail");
+        assert!(matches!(err, AppError::GameExeMissing { .. }));
+        assert!(!opener_called.load(Ordering::SeqCst));
+
+        // 3. Busy game lock rejects launch without invoking spawner or fallback.
+        fs::create_dir_all(&game_dir).expect("recreate folder");
+        fs::write(game_dir.join("Game.exe"), b"exe").expect("rewrite exe");
+        let held_guard = engine
+            .deploy
+            .try_game_lock("test-game")
+            .await
+            .expect("lock");
+        let oc = opener_called.clone();
+        let err = engine
+            .launch_game_with(
+                "test-game",
+                |_, _| panic!("must not spawn while busy"),
+                move |_| {
+                    oc.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .expect_err("busy game must reject launch");
+        assert!(matches!(err, AppError::Busy(_)));
+        assert!(!opener_called.load(Ordering::SeqCst));
+        drop(held_guard);
+
+        // 4. Configured valid folder spawns detached without fallback, and falls back on spawn error.
+        let spawned = Arc::new(AtomicBool::new(false));
+        let sp = spawned.clone();
+        let oc = opener_called.clone();
+        engine
+            .launch_game_with(
+                "test-game",
+                move |exe, cwd| {
+                    assert_eq!(exe, game_dir.join("Game.exe"));
+                    assert_eq!(cwd, game_dir);
+                    sp.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                move |_| {
+                    oc.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .expect("launch ok");
+        assert!(spawned.load(Ordering::SeqCst));
+        assert!(!opener_called.load(Ordering::SeqCst));
+
+        let opened_url = Arc::new(std::sync::Mutex::new(None::<String>));
+        let ou = opened_url.clone();
+        engine
+            .launch_game_with(
+                "test-game",
+                |_, _| Err(AppError::Io(io::Error::other("spawn denied"))),
+                move |url| {
+                    *ou.lock().expect("lock") = Some(url.to_string());
+                    Ok(())
+                },
+            )
+            .await
+            .expect("steam fallback ok");
+        assert_eq!(
+            opened_url.lock().expect("lock").as_deref(),
+            Some("steam://rungameid/632360")
+        );
     }
 }

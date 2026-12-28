@@ -377,6 +377,20 @@ impl DeployEngine {
         mutex.lock_owned().await
     }
 
+    pub(crate) async fn try_game_lock(&self, game_id: &str) -> Result<OwnedMutexGuard<()>> {
+        let mutex = {
+            let mut map = self.game_locks.lock().await;
+            map.entry(game_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        mutex.try_lock_owned().map_err(|_| {
+            AppError::Busy(format!(
+                "cannot run while another operation is active for {game_id}"
+            ))
+        })
+    }
+
     pub(crate) fn emit(&self, event: CoreEvent) {
         let _ = self.events_tx.send(event);
     }
