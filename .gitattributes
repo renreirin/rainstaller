@@ -1,0 +1,6 @@
+# Keep text files LF in the working tree regardless of core.autocrlf.
+* text=auto eol=lf
+
+# cmd.exe mis-parses labels in LF-only batch files.
+*.bat text eol=crlf
+*.cmd text eol=crlf
