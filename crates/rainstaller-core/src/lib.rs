@@ -329,6 +329,19 @@ impl CoreEngine {
             .await
     }
 
+    pub async fn disable_all_mods(&self, game_id: &str) -> Result<Vec<String>> {
+        self.deploy
+            .disable_all_mods(game_id, CancellationToken::new())
+            .await
+    }
+
+    pub async fn restore_vanilla_snapshot(&self, game_id: &str) -> Result<Vec<String>> {
+        let cat = self.get_catalog().await.ok();
+        self.deploy
+            .restore_vanilla_snapshot(cat.as_ref(), game_id, CancellationToken::new())
+            .await
+    }
+
     pub async fn update_mod(
         &self,
         game_id: &str,

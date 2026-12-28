@@ -50,6 +50,8 @@ pub struct GameState {
     pub mods: BTreeMap<String, InstalledMod>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub backups: BTreeMap<String, BackupEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vanilla_snapshot: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -565,5 +567,34 @@ mod tests {
         let parsed: InstalledMod = serde_json::from_str(raw).expect("v0.1.1 InstalledMod parses");
         assert!(parsed.conflicts.is_empty());
         assert_eq!(parsed.requires, vec!["gtfo-bepinexpack"]);
+    }
+
+    #[test]
+    fn state_json_deserializes_without_vanilla_snapshot_and_omits_when_empty() {
+        let raw = r#"{
+            "schemaVersion": 2,
+            "games": {
+                "ror2": {
+                    "deployedRoot": "C:/Games/RoR2",
+                    "mods": {}
+                }
+            }
+        }"#;
+        let parsed: State = serde_json::from_str(raw).expect("pre-v0.1.4 state parses");
+        assert!(parsed.games["ror2"].vanilla_snapshot.is_empty());
+
+        let encoded = serde_json::to_value(&parsed).expect("encode state");
+        assert!(
+            encoded["games"]["ror2"].get("vanillaSnapshot").is_none(),
+            "empty vanillaSnapshot must be omitted: {encoded}"
+        );
+
+        let mut with_snap = parsed;
+        with_snap.ensure_game("ror2").vanilla_snapshot = vec!["fw".into(), "plugin".into()];
+        let encoded_with = serde_json::to_value(&with_snap).expect("encode with snapshot");
+        assert_eq!(
+            encoded_with["games"]["ror2"]["vanillaSnapshot"],
+            serde_json::json!(["fw", "plugin"])
+        );
     }
 }
