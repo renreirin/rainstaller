@@ -1,13 +1,13 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
-    App, Bounds, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    App, Bounds, BoxShadow, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    base::{ElementExt as _, motion::transition},
+    base::{Button as BaseButton, ElementExt as _, motion::transition},
     canvas,
-    component::{ActiveTheme as _, Icon, h_flex, v_flex},
-    div,
+    component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
+    div, point,
     prelude::FluentBuilder as _,
     px,
 };
@@ -30,6 +30,14 @@ pub(crate) fn sidebar_count_badge(counts: GameCounts) -> Option<usize> {
     (counts.enabled > 0).then_some(counts.enabled)
 }
 
+pub(crate) fn sidebar_toggle_aria_label(collapsed: bool) -> &'static str {
+    if collapsed {
+        "Expand sidebar"
+    } else {
+        "Collapse sidebar"
+    }
+}
+
 struct SidebarGameRow {
     id: String,
     name: String,
@@ -41,6 +49,7 @@ struct SidebarGameRow {
 #[derive(Default)]
 struct NavGeom {
     container_top: Option<Pixels>,
+    games_viewport: Option<Bounds<Pixels>>,
     items: HashMap<SharedString, Bounds<Pixels>>,
 }
 
@@ -51,6 +60,17 @@ impl NavGeom {
             .is_none_or(|old| f32::from(old - top).abs() > GEOM_EPS);
         if changed {
             self.container_top = Some(top);
+        }
+        changed
+    }
+
+    fn record_games_viewport(&mut self, bounds: Bounds<Pixels>) -> bool {
+        let changed = self.games_viewport.is_none_or(|old| {
+            f32::from(old.top() - bounds.top()).abs() > GEOM_EPS
+                || f32::from(old.size.height - bounds.size.height).abs() > GEOM_EPS
+        });
+        if changed {
+            self.games_viewport = Some(bounds);
         }
         changed
     }
@@ -69,6 +89,12 @@ impl NavGeom {
     fn marker_top(&self, key: &str) -> Option<f32> {
         let container_top = self.container_top?;
         let item = self.items.get(key)?;
+        if key.starts_with("game:")
+            && let Some(vp) = self.games_viewport
+            && (item.top() < vp.top() - px(1.0) || item.bottom() > vp.bottom() + px(1.0))
+        {
+            return None;
+        }
         Some(f32::from(item.center().y - container_top) - 8.0)
     }
 }
@@ -181,8 +207,10 @@ pub fn render_sidebar(
             let item_key: SharedString = format!("game:{game_id}").into();
             let item_geom = geom.clone();
 
+            let aria_name = game_name.clone();
             h_flex()
                 .id(SharedString::from(format!("nav-game-{game_id}")))
+                .aria_label(aria_name)
                 .relative()
                 .w_full()
                 .h(px(36.0))
@@ -302,12 +330,15 @@ pub fn render_sidebar(
     let no_games = game_items.is_empty();
     let container_geom = geom.clone();
     let home_geom = geom.clone();
+    let games_vp_geom = geom.clone();
     let settings_geom = geom;
+    let toggle_aria = sidebar_toggle_aria_label(collapsed);
     let toggle_tip = if collapsed {
         "Expand sidebar (Ctrl+B)"
     } else {
         "Collapse sidebar (Ctrl+B)"
     };
+    let accent = p.accent;
 
     v_flex()
         .w(px(width))
@@ -319,14 +350,11 @@ pub fn render_sidebar(
         .gap(px(4.0))
         .child(
             // Top menu toggle matches Argus `nav-toggle` row.
-            h_flex()
-                .id("toggle-sidebar")
+            BaseButton::new("toggle-sidebar")
+                .accessibility_label(toggle_aria)
                 .w_full()
                 .h(px(36.0))
                 .px(px(NAV_SPACING))
-                .gap(px(NAV_SPACING * reveal))
-                .items_center()
-                .justify_start()
                 .rounded(theme::RADIUS_CONTROL)
                 .text_color(p.muted)
                 .cursor_pointer()
@@ -334,19 +362,30 @@ pub fn render_sidebar(
                 .tooltip(move |window, cx| controls::tooltip(toggle_tip, window, cx))
                 .hover(move |s| s.bg(hover).text_color(ink))
                 .active(move |s| s.bg(press))
+                .focus_visible(move |s| {
+                    s.shadow(vec![BoxShadow {
+                        color: accent,
+                        offset: point(px(0.0), px(0.0)),
+                        blur_radius: px(0.0),
+                        spread_radius: px(2.0),
+                        inset: false,
+                    }])
+                })
                 .on_click(move |_, _, cx| {
                     toggle_view.update(cx, |this, cx| {
                         this.toggle_sidebar(cx);
                     });
                 })
                 .child(
-                    Icon::new(IconName::PanelLeft)
-                        .size(px(16.0))
-                        .flex_shrink_0(),
+                    h_flex().w_full().items_center().justify_start().child(
+                        Icon::new(IconName::PanelLeft)
+                            .size(px(16.0))
+                            .flex_shrink_0(),
+                    ),
                 ),
         )
         .child(
-            // Shared nav column: Home pinned top, Games list, active ops + Settings + version at bottom.
+            // Shared nav column: Home pinned top, scrollable Games list, active ops + Settings at bottom.
             v_flex()
                 .relative()
                 .flex_1()
@@ -367,6 +406,7 @@ pub fn render_sidebar(
                 .child(
                     h_flex()
                         .id("nav-home")
+                        .aria_label("Home")
                         .relative()
                         .w_full()
                         .h(px(36.0))
@@ -440,23 +480,45 @@ pub fn render_sidebar(
                             .child("Games"),
                     )
                 })
-                .when(no_games && show_labels, |this| {
-                    this.child(
-                        div()
-                            .px(px(NAV_SPACING))
-                            .py_2()
-                            .opacity(reveal)
-                            .text_size(px(12.0))
-                            .text_color(p.faint)
-                            .child(if catalog_loading {
-                                "Loading games…"
-                            } else {
-                                "No games in catalog"
-                            }),
-                    )
-                })
-                .children(game_items)
-                .child(div().flex_1())
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .on_prepaint(move |bounds, window, _| {
+                            if games_vp_geom.borrow_mut().record_games_viewport(bounds) {
+                                window.request_animation_frame();
+                            }
+                        })
+                        .child(
+                            div()
+                                .size_full()
+                                .overflow_y_scrollbar()
+                                .id("sidebar-games-scroll")
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap(px(4.0))
+                                        .when(no_games && show_labels, |this| {
+                                            this.child(
+                                                div()
+                                                    .px(px(NAV_SPACING))
+                                                    .py_2()
+                                                    .opacity(reveal)
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.faint)
+                                                    .child(if catalog_loading {
+                                                        "Loading games…"
+                                                    } else {
+                                                        "No games in catalog"
+                                                    }),
+                                            )
+                                        })
+                                        .children(game_items),
+                                ),
+                        ),
+                )
                 .when(active_count > 0, |this| {
                     let pct_label =
                         active_pct.map(|pct| format!("{}%", pct.round().clamp(0.0, 100.0) as u32));
@@ -495,6 +557,7 @@ pub fn render_sidebar(
                 .child(
                     h_flex()
                         .id("nav-settings")
+                        .aria_label("Settings")
                         .relative()
                         .w_full()
                         .h(px(36.0))
@@ -610,5 +673,49 @@ mod tests {
             }),
             Some(2)
         );
+    }
+
+    #[test]
+    fn sidebar_toggle_aria_label_switches_with_collapsed_state() {
+        assert_eq!(sidebar_toggle_aria_label(true), "Expand sidebar");
+        assert_eq!(sidebar_toggle_aria_label(false), "Collapse sidebar");
+    }
+
+    #[test]
+    fn nav_geom_hides_game_marker_when_scrolled_out_of_viewport() {
+        use gpui_kit::{point, size};
+
+        let mut geom = NavGeom::default();
+        geom.record_container(px(40.0));
+        geom.record_games_viewport(Bounds::new(
+            point(px(0.0), px(100.0)),
+            size(px(200.0), px(120.0)),
+        ));
+        geom.record_item(
+            "home".into(),
+            Bounds::new(point(px(0.0), px(44.0)), size(px(200.0), px(36.0))),
+        );
+        geom.record_item(
+            "game:visible".into(),
+            Bounds::new(point(px(0.0), px(120.0)), size(px(200.0), px(36.0))),
+        );
+        geom.record_item(
+            "game:above".into(),
+            Bounds::new(point(px(0.0), px(70.0)), size(px(200.0), px(36.0))),
+        );
+        geom.record_item(
+            "game:below".into(),
+            Bounds::new(point(px(0.0), px(230.0)), size(px(200.0), px(36.0))),
+        );
+        geom.record_item(
+            "settings".into(),
+            Bounds::new(point(px(0.0), px(400.0)), size(px(200.0), px(36.0))),
+        );
+
+        assert!(geom.marker_top("home").is_some());
+        assert!(geom.marker_top("settings").is_some());
+        assert!(geom.marker_top("game:visible").is_some());
+        assert_eq!(geom.marker_top("game:above"), None);
+        assert_eq!(geom.marker_top("game:below"), None);
     }
 }
