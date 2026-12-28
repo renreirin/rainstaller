@@ -13,14 +13,22 @@ use rainstaller_core::GameState;
 
 use crate::{
     controls::{self, Tone},
-    state::{self, AppModel, GameFolderInfo, OpsModel},
+    state::{self, AppModel, GameFolderInfo, ModFilter, OpsModel},
     theme,
     window::RainstallerWindow,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeAttentionRoute {
+    pub label: &'static str,
+    pub game_id: String,
+    pub filter: ModFilter,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HomeAttention {
     pub missing_folder_games: Vec<String>,
+    pub first_missing_folder_game_id: Option<String>,
     pub pending_update_count: usize,
     pub first_update_game_id: Option<String>,
 }
@@ -28,6 +36,26 @@ pub struct HomeAttention {
 impl HomeAttention {
     pub fn needs_attention(&self) -> bool {
         !self.missing_folder_games.is_empty() || self.pending_update_count > 0
+    }
+
+    pub fn primary_route(&self) -> Option<HomeAttentionRoute> {
+        if let Some(gid) = &self.first_missing_folder_game_id {
+            Some(HomeAttentionRoute {
+                label: "Fix folders",
+                game_id: gid.clone(),
+                filter: ModFilter::All,
+            })
+        } else if self.pending_update_count > 0
+            && let Some(gid) = &self.first_update_game_id
+        {
+            Some(HomeAttentionRoute {
+                label: "Review updates",
+                game_id: gid.clone(),
+                filter: ModFilter::Updates,
+            })
+        } else {
+            None
+        }
     }
 
     pub fn summary(&self) -> Option<String> {
@@ -80,6 +108,9 @@ pub fn compute_home_attention(app: &AppModel) -> HomeAttention {
         let gs = app.game_states.get(&game.id);
         if game_has_missing_configured_folder(&folder, gs) {
             attention.missing_folder_games.push(game.name.clone());
+            if attention.first_missing_folder_game_id.is_none() {
+                attention.first_missing_folder_game_id = Some(game.id.clone());
+            }
         }
         let counts = app.counts_for_game(&game.id);
         if counts.updates > 0 {
@@ -101,6 +132,7 @@ struct HomeGameCardData {
     enabled: usize,
     updates: usize,
     busy: bool,
+    launching: bool,
     can_play: bool,
 }
 
@@ -134,6 +166,7 @@ pub fn render_home(
                     enabled: counts.enabled,
                     updates: counts.updates,
                     busy: ops.has_active_game_op(&game.id),
+                    launching: ops.is_launching(&game.id),
                     can_play: app.can_play_game(&game.id, ops),
                 }
             })
@@ -236,16 +269,13 @@ pub fn render_home(
             )
     });
 
-    let attention_banner = if attention.needs_attention() {
+    let attention_banner = if attention.needs_attention()
+        && let Some(route) = attention.primary_route()
+    {
         let summary = attention.summary().unwrap_or_default();
-        let has_missing = !attention.missing_folder_games.is_empty();
-        let action_label = if has_missing {
-            "Fix folders"
-        } else {
-            "Review updates"
-        };
         let action_view = view.clone();
-        let target_game = attention.first_update_game_id;
+        let route_gid = route.game_id;
+        let route_filter = route.filter;
         Some(
             h_flex()
                 .id("home-attention-banner")
@@ -282,23 +312,18 @@ pub fn render_home(
                 .child(
                     controls::button_small(
                         "home-attention-action",
-                        action_label,
+                        route.label,
                         None,
                         Tone::Plain,
                         false,
                         false,
                         &p,
                     )
-                    .on_click(move |_, _, cx| {
-                        if has_missing {
-                            action_view.update(cx, |this, cx| {
-                                this.open_settings(cx);
-                            });
-                        } else if let Some(gid) = target_game.clone() {
-                            action_view.update(cx, |this, cx| {
-                                this.select_game(gid, cx);
-                            });
-                        }
+                    .on_click(move |_, window, cx| {
+                        let gid = route_gid.clone();
+                        action_view.update(cx, |this, cx| {
+                            this.select_game_with_filter(gid, route_filter, window, cx);
+                        });
                     }),
                 ),
         )
@@ -314,13 +339,13 @@ pub fn render_home(
         .map(|card| {
             let game_id = card.id;
             let nav_id = game_id.clone();
-            let manage_id = game_id.clone();
             let play_gid = game_id.clone();
             let card_view = view.clone();
-            let manage_view = view.clone();
             let play_view = view.clone();
             let play_disabled = !card.can_play;
-            let play_tip = if card.busy {
+            let play_tip = if card.launching {
+                format!("Launching {}…", card.name)
+            } else if card.busy {
                 "Wait for active mod operation to finish".to_string()
             } else if !card.is_verified {
                 "Set a valid game folder to play".to_string()
@@ -362,10 +387,10 @@ pub fn render_home(
                 .cursor_pointer()
                 .hover(move |s| s.bg(layer_strong).border_color(stroke_strong))
                 .active(move |s| s.bg(layer))
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     let gid = nav_id.clone();
                     card_view.update(cx, |this, cx| {
-                        this.select_game(gid, cx);
+                        this.select_game(gid, window, cx);
                     });
                 })
                 .child(
@@ -474,7 +499,7 @@ pub fn render_home(
                 )
                 .child(
                     h_flex()
-                        .gap(px(6.0))
+                        .gap(px(10.0))
                         .items_center()
                         .flex_shrink_0()
                         .child(
@@ -487,8 +512,8 @@ pub fn render_home(
                                         SharedString::from(format!("home-play-{game_id}")),
                                         "Play",
                                         Some(IconName::Play),
-                                        Tone::Plain,
-                                        false,
+                                        Tone::Accent,
+                                        card.launching,
                                         play_disabled,
                                         &p,
                                     )
@@ -507,22 +532,10 @@ pub fn render_home(
                                 ),
                         )
                         .child(
-                            controls::button(
-                                SharedString::from(format!("home-manage-{game_id}")),
-                                "Manage",
-                                None,
-                                Tone::Ghost,
-                                false,
-                                false,
-                                &p,
-                            )
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                let gid = manage_id.clone();
-                                manage_view.update(cx, |this, cx| {
-                                    this.select_game(gid, cx);
-                                });
-                            }),
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .text_color(p.muted),
                         ),
                 )
         })
@@ -746,6 +759,118 @@ mod tests {
         assert_eq!(
             attn.summary().as_deref(),
             Some("1 game folder missing · 1 mod update available")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attention_banner_route_picks_first_update_game_with_updates_filter_and_first_missing_folder_game()
+     {
+        let (mut model, dir) = test_model();
+        // Add a second game so routing must select the specific affected game, not just games[0].
+        if let Some(cat) = model.catalog.as_mut() {
+            cat.games.push(Game {
+                id: "ror2".into(),
+                name: "Risk of Rain 2".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(632360),
+                    steam_folder_name: Some("Risk of Rain 2".into()),
+                    executable: "Risk of Rain 2.exe".into(),
+                },
+            });
+            cat.mods.push(Mod {
+                id: "r1".into(),
+                game_id: "ror2".into(),
+                name: "RoR2 Mod".into(),
+                summary: String::new(),
+                description: None,
+                author: None,
+                version: "2.0.0".into(),
+                role: Some("plugin".into()),
+                tags: vec![],
+                min_app_version: None,
+                requires: vec![],
+                conflicts: vec![],
+                recommends: vec![],
+                download: ModDownload {
+                    urls: vec!["https://example.invalid/r1.zip".into()],
+                    filename: "r1.zip".into(),
+                    size_bytes: 1024,
+                    sha256: "b".repeat(64),
+                },
+                install: ModInstall {
+                    install_type: "archive".into(),
+                    target_dir: "BepInEx".into(),
+                    target_name: None,
+                    archive_root: None,
+                    strip_components: 0,
+                    exclude: vec![],
+                    preserve_paths: vec![],
+                },
+                unsupported_strategy: false,
+                requires_app_update: false,
+            });
+        }
+
+        // Healthy -> no route.
+        for gid in ["gtfo", "ror2"] {
+            model.game_folders.insert(
+                gid.into(),
+                GameFolderInfo {
+                    override_path: Some(PathBuf::from(format!(r"D:\Games\{gid}"))),
+                    detected: None,
+                    override_verified: true,
+                },
+            );
+        }
+        assert_eq!(compute_home_attention(&model).primary_route(), None);
+
+        // Only ror2 has an update -> Review updates routes to ror2 with ModFilter::Updates.
+        let mut ror2_gs = GameState::default();
+        ror2_gs.mods.insert(
+            "r1".into(),
+            InstalledMod {
+                id: "r1".into(),
+                game_id: "ror2".into(),
+                name: "RoR2 Mod".into(),
+                version: "1.0.0".into(),
+                role: "plugin".into(),
+                enabled: true,
+                status: ModStatus::Ok,
+                requires: vec![],
+                conflicts: vec![],
+                installed_at: String::new(),
+                updated_at: String::new(),
+                files: vec![],
+            },
+        );
+        model.game_states.insert("ror2".into(), ror2_gs);
+        assert_eq!(
+            compute_home_attention(&model).primary_route(),
+            Some(HomeAttentionRoute {
+                label: "Review updates",
+                game_id: "ror2".into(),
+                filter: crate::state::ModFilter::Updates,
+            })
+        );
+
+        // Missing folder on ror2 takes priority -> Fix folders routes directly to ror2 (ModFilter::All).
+        model.game_folders.insert(
+            "ror2".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Missing\ror2")),
+                detected: None,
+                override_verified: false,
+            },
+        );
+        assert_eq!(
+            compute_home_attention(&model).primary_route(),
+            Some(HomeAttentionRoute {
+                label: "Fix folders",
+                game_id: "ror2".into(),
+                filter: crate::state::ModFilter::All,
+            })
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -258,9 +258,36 @@ impl AppModel {
         self.catalog = Some(catalog);
     }
 
+    pub fn select_game(&mut self, game_id: &str, filter: ModFilter) -> bool {
+        let changed = self.selected_game_id.as_deref() != Some(game_id);
+        self.active_view = WorkspaceView::Game;
+        self.selected_game_id = Some(game_id.to_string());
+        self.filter = filter;
+        self.search_query.clear();
+        if changed {
+            self.selected_mod_id = None;
+            self.inspector_open = false;
+        }
+        changed
+    }
+
+    pub fn vanilla_snapshot_count(&self, game_id: &str) -> usize {
+        self.game_states.get(game_id).map_or(0, |gs| {
+            gs.vanilla_snapshot
+                .iter()
+                .filter(|id| gs.mods.get(*id).is_some_and(|m| !m.enabled))
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+                .len()
+        })
+    }
+
     pub fn can_play_game(&self, game_id: &str, ops: &OpsModel) -> bool {
         let folder = self.folder_info(game_id);
-        folder.active_path().is_some() && folder.is_verified() && !ops.has_active_game_op(game_id)
+        folder.active_path().is_some()
+            && folder.is_verified()
+            && !ops.has_active_game_op(game_id)
+            && !ops.is_launching(game_id)
     }
 
     pub fn active_game(&self) -> Option<&Game> {
@@ -621,6 +648,7 @@ pub struct OpsModel {
     busy_mods: BTreeMap<String, ModOpState>,
     tokens: BTreeMap<String, (CancellationToken, String)>,
     active_game_ops: BTreeMap<String, usize>,
+    launching_games: BTreeSet<String>,
 }
 
 impl OpsModel {
@@ -792,6 +820,18 @@ impl OpsModel {
 
     pub fn has_active_game_op(&self, game_id: &str) -> bool {
         self.active_game_ops.contains_key(game_id)
+    }
+
+    pub fn start_launching(&mut self, game_id: &str) {
+        self.launching_games.insert(game_id.to_string());
+    }
+
+    pub fn finish_launching(&mut self, game_id: &str) {
+        self.launching_games.remove(game_id);
+    }
+
+    pub fn is_launching(&self, game_id: &str) -> bool {
+        self.launching_games.contains(game_id)
     }
 
     pub fn active_summary(&self) -> (usize, Option<f64>) {
@@ -1333,6 +1373,87 @@ mod tests {
         assert!(!model.can_play_game("gtfo", &ops));
         ops.finish_game_op("gtfo");
         assert!(model.can_play_game("gtfo", &ops));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn select_game_resets_search_query_and_filter_to_all() {
+        let (mut model, dir) = sample_model();
+        model.search_query = "zeta".into();
+        model.filter = ModFilter::Installed;
+        model.selected_mod_id = Some("z-plugin".into());
+        model.inspector_open = true;
+
+        let changed = model.select_game("ror2", ModFilter::All);
+        assert!(changed);
+        assert_eq!(model.active_view, WorkspaceView::Game);
+        assert_eq!(model.selected_game_id.as_deref(), Some("ror2"));
+        assert_eq!(model.filter, ModFilter::All);
+        assert!(model.search_query.is_empty());
+        assert!(model.selected_mod_id.is_none());
+        assert!(!model.inspector_open);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn select_game_with_updates_filter_lands_on_updates() {
+        let (mut model, dir) = sample_model();
+        model.search_query = "stale".into();
+        model.filter = ModFilter::Installed;
+
+        let changed = model.select_game("gtfo", ModFilter::Updates);
+        assert!(!changed);
+        assert_eq!(model.active_view, WorkspaceView::Game);
+        assert_eq!(model.filter, ModFilter::Updates);
+        assert!(model.search_query.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn can_play_game_returns_false_while_launching_and_recovers_on_finish() {
+        let (mut model, dir) = sample_model();
+        let mut ops = OpsModel::new();
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
+                detected: None,
+                override_verified: true,
+            },
+        );
+        assert!(model.can_play_game("gtfo", &ops));
+        assert!(!ops.is_launching("gtfo"));
+
+        ops.start_launching("gtfo");
+        assert!(ops.is_launching("gtfo"));
+        assert!(!model.can_play_game("gtfo", &ops));
+
+        ops.finish_launching("gtfo");
+        assert!(!ops.is_launching("gtfo"));
+        assert!(model.can_play_game("gtfo", &ops));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vanilla_snapshot_count_tracks_installed_snapshot_entries() {
+        let (mut model, dir) = sample_model();
+        assert_eq!(model.vanilla_snapshot_count("gtfo"), 0);
+
+        let gs = model.game_states.get_mut("gtfo").expect("gtfo state");
+        for m in gs.mods.values_mut() {
+            m.enabled = false;
+        }
+        gs.vanilla_snapshot = vec![
+            "z-plugin".into(),
+            "z-plugin".into(),
+            "b-fw".into(),
+            "uninstalled-ghost".into(),
+        ];
+        assert_eq!(model.vanilla_snapshot_count("gtfo"), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

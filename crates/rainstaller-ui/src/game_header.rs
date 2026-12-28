@@ -19,6 +19,42 @@ use crate::{
     window::RainstallerWindow,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VanillaAction {
+    DisableAll,
+    Restore(usize),
+}
+
+impl VanillaAction {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::DisableAll => "Disable all".to_string(),
+            Self::Restore(count) => format!("Restore ({count})"),
+        }
+    }
+}
+
+pub(crate) fn vanilla_button_action(
+    enabled: usize,
+    snapshot_count: usize,
+) -> Option<VanillaAction> {
+    if enabled > 0 {
+        Some(VanillaAction::DisableAll)
+    } else if snapshot_count > 0 {
+        Some(VanillaAction::Restore(snapshot_count))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn play_button_tone(has_updates: bool) -> Tone {
+    if has_updates {
+        Tone::Plain
+    } else {
+        Tone::Accent
+    }
+}
+
 pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
@@ -30,8 +66,10 @@ pub fn render_game_header(
         game_id,
         title,
         counts,
+        snapshot_count,
         folder,
         game_busy,
+        is_launching,
         can_play,
         catalog_loading,
         updating_all,
@@ -50,6 +88,10 @@ pub fn render_game_header(
             .as_deref()
             .map(|id| app.counts_for_game(id))
             .unwrap_or_default();
+        let snapshot_count = game_id
+            .as_deref()
+            .map(|id| app.vanilla_snapshot_count(id))
+            .unwrap_or(0);
         let folder = game_id
             .as_deref()
             .map(|id| app.folder_info(id))
@@ -57,6 +99,7 @@ pub fn render_game_header(
         let game_busy = game_id
             .as_deref()
             .is_some_and(|id| ops.has_active_game_op(id));
+        let is_launching = game_id.as_deref().is_some_and(|id| ops.is_launching(id));
         let can_play = game_id
             .as_deref()
             .is_some_and(|id| app.can_play_game(id, ops));
@@ -64,8 +107,10 @@ pub fn render_game_header(
             game_id,
             title,
             counts,
+            snapshot_count,
             folder,
             game_busy,
+            is_launching,
             can_play,
             app.catalog_loading,
             app.updating_all,
@@ -105,13 +150,21 @@ pub fn render_game_header(
     let play_view = view.clone();
     let play_game_id = game_id.clone();
     let play_disabled = !can_play;
-    let play_tip = if game_busy {
+    let play_tone = play_button_tone(counts.updates > 0);
+    let play_tip = if is_launching {
+        format!("Launching {title}…")
+    } else if game_busy {
         "Wait for active mod operation to finish".to_string()
     } else if !is_verified {
         "Set a valid game folder to play".to_string()
     } else {
         format!("Launch {title}")
     };
+    let vanilla_action = game_id.as_ref().and_then(|gid| {
+        vanilla_button_action(counts.enabled, snapshot_count).map(|a| (gid.clone(), a))
+    });
+    let vanilla_disabled = game_busy || is_launching;
+    let vanilla_view = view.clone();
     let refresh_view = view.clone();
     let update_all_view = view.clone();
     let update_all_game_id = game_id.clone();
@@ -276,14 +329,59 @@ pub fn render_game_header(
                         });
                     }),
                 )
+                .when_some(vanilla_action, |this, (gid, action)| {
+                    let label = action.label();
+                    let icon = match action {
+                        VanillaAction::DisableAll => None,
+                        VanillaAction::Restore(_) => Some(IconName::RotateCcw),
+                    };
+                    let tip = if is_launching {
+                        "Wait for game launch to settle".to_string()
+                    } else if game_busy {
+                        "Wait for active mod operation to finish".to_string()
+                    } else {
+                        match action {
+                            VanillaAction::DisableAll => {
+                                "Disable all enabled mods for a clean vanilla run".to_string()
+                            }
+                            VanillaAction::Restore(n) => {
+                                let noun = if n == 1 { "mod" } else { "mods" };
+                                format!("Re-enable {n} previously disabled {noun}")
+                            }
+                        }
+                    };
+                    let btn_id = match action {
+                        VanillaAction::DisableAll => format!("vanilla-disable-all-{gid}"),
+                        VanillaAction::Restore(_) => format!("vanilla-restore-{gid}"),
+                    };
+                    this.child(
+                        controls::button(
+                            SharedString::from(btn_id),
+                            label,
+                            icon,
+                            Tone::Plain,
+                            false,
+                            vanilla_disabled,
+                            &p,
+                        )
+                        .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            vanilla_view.update(cx, |this, cx| match action {
+                                VanillaAction::DisableAll => this.disable_all_mods(gid, cx),
+                                VanillaAction::Restore(_) => this.restore_vanilla_snapshot(gid, cx),
+                            });
+                        }),
+                    )
+                })
                 .when_some(play_game_id, |this, gid| {
                     this.child(
                         controls::button(
                             SharedString::from(format!("game-play-{gid}")),
                             "Play",
                             Some(IconName::Play),
-                            Tone::Plain,
-                            false,
+                            play_tone,
+                            is_launching,
                             play_disabled,
                             &p,
                         )
@@ -306,7 +404,7 @@ pub fn render_game_header(
                                 Some(IconName::ArrowDownToLine),
                                 Tone::Accent,
                                 updating_all,
-                                updating_all,
+                                updating_all || game_busy || is_launching,
                                 &p,
                             )
                             .on_click(move |_, _, cx| {
@@ -508,4 +606,31 @@ pub fn render_game_header(
         .flex_shrink_0()
         .child(header_row)
         .when_some(status_banner, |this, banner| this.child(banner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_button_action_selects_disable_restore_or_hidden() {
+        let disable = vanilla_button_action(3, 0);
+        assert_eq!(disable, Some(VanillaAction::DisableAll));
+        assert_eq!(disable.unwrap().label(), "Disable all");
+
+        // Enabled mods take precedence even if a stale snapshot count were present.
+        assert_eq!(vanilla_button_action(1, 2), Some(VanillaAction::DisableAll));
+
+        let restore = vanilla_button_action(0, 4);
+        assert_eq!(restore, Some(VanillaAction::Restore(4)));
+        assert_eq!(restore.unwrap().label(), "Restore (4)");
+
+        assert_eq!(vanilla_button_action(0, 0), None);
+    }
+
+    #[test]
+    fn play_button_tone_promotes_accent_unless_update_all_visible() {
+        assert_eq!(play_button_tone(false), Tone::Accent);
+        assert_eq!(play_button_tone(true), Tone::Plain);
+    }
 }

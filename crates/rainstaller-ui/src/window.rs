@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
@@ -17,7 +17,9 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rainstaller_core::{AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEvent, GameState};
+use rainstaller_core::{
+    AppError, CatalogSource, ConfigPatch, CoreEngine, CoreEvent, GameState, LaunchOutcome,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -565,20 +567,30 @@ impl RainstallerWindow {
         .detach();
     }
 
-    pub fn select_game(&mut self, game_id: String, cx: &mut Context<Self>) {
-        let changed = self.app.read(cx).selected_game_id.as_deref() != Some(game_id.as_str());
+    pub fn select_game(&mut self, game_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_game_with_filter(game_id, ModFilter::All, window, cx);
+    }
+
+    pub fn select_game_with_filter(
+        &mut self,
+        game_id: String,
+        filter: ModFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        self.app.update(cx, |app, cx| {
+            changed = app.select_game(&game_id, filter);
+            cx.notify();
+        });
         if changed {
             self.inspector_files_open = false;
         }
-        self.app.update(cx, |app, cx| {
-            app.active_view = WorkspaceView::Game;
-            app.selected_game_id = Some(game_id.clone());
-            if changed {
-                app.selected_mod_id = None;
-                app.inspector_open = false;
-            }
-            cx.notify();
-        });
+        if !self.search_input.read(cx).value().is_empty() {
+            self.search_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
         self.reload_game_state(game_id, cx);
     }
 
@@ -900,9 +912,13 @@ impl RainstallerWindow {
     }
 
     pub fn launch_game(&mut self, game_id: String, cx: &mut Context<Self>) {
-        if self.ops.read(cx).has_active_game_op(&game_id) {
+        if !self.app.read(cx).can_play_game(&game_id, self.ops.read(cx)) {
             return;
         }
+        self.ops.update(cx, |ops, cx| {
+            ops.start_launching(&game_id);
+            cx.notify();
+        });
         let (engine, game_name, override_path) = {
             let app = self.app.read(cx);
             let name = app
@@ -927,25 +943,203 @@ impl RainstallerWindow {
         });
         cx.spawn(async move |this, cx| {
             let Ok((res, refreshed)) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_launching(&game_id);
+                        cx.notify();
+                    });
+                });
                 return;
             };
+            let succeeded = res.is_ok();
             let _ = this.update(cx, |this, cx| {
                 if let Some((folder, state, _)) = refreshed {
                     this.app.update(cx, |app, cx| {
                         app.game_folders.insert(game_id.clone(), folder);
                         if let Some(gs) = state {
-                            app.game_states.insert(game_id, gs);
+                            app.game_states.insert(game_id.clone(), gs);
                         }
                         cx.notify();
                     });
                 }
-                if let Err(err) = res {
+                match res {
+                    Ok(LaunchOutcome::DirectExe) => {
+                        push_toast(
+                            handle,
+                            Notification::info(format!("Launching {game_name}…")),
+                            cx,
+                        );
+                    }
+                    Ok(LaunchOutcome::SteamFallback) => {
+                        push_toast(
+                            handle,
+                            Notification::info(format!("Launching {game_name} via Steam…")),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.ops.update(cx, |ops, cx| {
+                            ops.finish_launching(&game_id);
+                            cx.notify();
+                        });
+                        push_toast(
+                            handle,
+                            Notification::error(err.to_string())
+                                .title(format!("Failed to launch {game_name}")),
+                            cx,
+                        );
+                    }
+                }
+            });
+            if succeeded {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2500))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_launching(&game_id);
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn disable_all_mods(&mut self, game_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).has_active_game_op(&game_id)
+            || self.ops.read(cx).is_launching(&game_id)
+        {
+            return;
+        }
+        let engine = self.engine(cx);
+        self.ops.update(cx, |ops, cx| {
+            ops.begin_game_op(&game_id);
+            cx.notify();
+        });
+        let gid = game_id.clone();
+        let rx = bridge::spawn_tokio(async move {
+            let ids = engine.disable_all_mods(&gid).await?;
+            let cleared_orphans = !ids.is_empty()
+                && engine
+                    .get_game_state(&gid)
+                    .await
+                    .is_ok_and(|gs| ids.iter().any(|id| !gs.mods.contains_key(id)));
+            Ok::<_, AppError>((ids, cleared_orphans))
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_game_op(&game_id);
+                        cx.notify();
+                    });
                     push_toast(
-                        handle,
-                        Notification::error(err.to_string())
-                            .title(format!("Failed to launch {game_name}")),
+                        this.window_handle,
+                        Notification::error("Disable all task terminated unexpectedly.")
+                            .title("Disable all failed"),
                         cx,
                     );
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.ops.update(cx, |ops, cx| {
+                    ops.finish_game_op(&game_id);
+                    cx.notify();
+                });
+                match res {
+                    Ok((ids, cleared_orphans)) => {
+                        if cleared_orphans {
+                            this.app.update(cx, |app, cx| {
+                                for id in &ids {
+                                    app.verify_results
+                                        .remove(&AppModel::verify_result_key(&game_id, id));
+                                }
+                                cx.notify();
+                            });
+                            push_toast(
+                                this.window_handle,
+                                Notification::warning(cleared_mods_message(
+                                    ids.len(),
+                                    "Game folder was missing.",
+                                ))
+                                .title("Orphaned mods cleared"),
+                                cx,
+                            );
+                        } else if !ids.is_empty() {
+                            let noun = if ids.len() == 1 { "mod" } else { "mods" };
+                            push_toast(
+                                this.window_handle,
+                                Notification::success(format!("Disabled {} {noun}.", ids.len()))
+                                    .title("Vanilla mode enabled"),
+                                cx,
+                            );
+                        }
+                        this.reload_game_state(game_id, cx);
+                    }
+                    Err(err) => {
+                        this.handle_app_error(&game_id, None, err, ErrorIntent::General, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore_vanilla_snapshot(&mut self, game_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).has_active_game_op(&game_id)
+            || self.ops.read(cx).is_launching(&game_id)
+        {
+            return;
+        }
+        let engine = self.engine(cx);
+        self.ops.update(cx, |ops, cx| {
+            ops.begin_game_op(&game_id);
+            cx.notify();
+        });
+        let gid = game_id.clone();
+        let rx = bridge::spawn_tokio(async move { engine.restore_vanilla_snapshot(&gid).await });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_game_op(&game_id);
+                        cx.notify();
+                    });
+                    push_toast(
+                        this.window_handle,
+                        Notification::error("Restore task terminated unexpectedly.")
+                            .title("Restore failed"),
+                        cx,
+                    );
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.ops.update(cx, |ops, cx| {
+                    ops.finish_game_op(&game_id);
+                    cx.notify();
+                });
+                match res {
+                    Ok(ids) => {
+                        if !ids.is_empty() {
+                            let noun = if ids.len() == 1 { "mod" } else { "mods" };
+                            push_toast(
+                                this.window_handle,
+                                Notification::success(format!("Restored {} {noun}.", ids.len()))
+                                    .title("Mods restored"),
+                                cx,
+                            );
+                        }
+                        this.reload_game_state(game_id, cx);
+                    }
+                    Err(err) => {
+                        this.reload_game_state(game_id.clone(), cx);
+                        this.handle_app_error(&game_id, None, err, ErrorIntent::General, cx);
+                    }
                 }
             });
         })
@@ -1159,7 +1353,10 @@ impl RainstallerWindow {
     }
 
     pub fn update_all(&mut self, game_id: String, cx: &mut Context<Self>) {
-        if self.app.read(cx).updating_all {
+        if self.app.read(cx).updating_all
+            || self.ops.read(cx).has_active_game_op(&game_id)
+            || self.ops.read(cx).is_launching(&game_id)
+        {
             return;
         }
         let engine = self.engine(cx);
