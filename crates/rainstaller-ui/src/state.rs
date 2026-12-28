@@ -44,6 +44,7 @@ pub fn bind_app_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum WorkspaceView {
     #[default]
+    Home,
     Game,
     Settings,
 }
@@ -226,7 +227,7 @@ impl AppModel {
             offline_error: None,
             game_states: BTreeMap::new(),
             game_folders: BTreeMap::new(),
-            active_view: WorkspaceView::Game,
+            active_view: WorkspaceView::Home,
             selected_game_id: None,
             selected_mod_id: None,
             inspector_open: false,
@@ -242,6 +243,24 @@ impl AppModel {
 
     pub fn games(&self) -> &[Game] {
         self.catalog.as_ref().map_or(&[], |c| c.games.as_slice())
+    }
+
+    /// Stores a fetched catalog and keeps `selected_game_id` valid without changing `active_view`.
+    pub fn apply_catalog(&mut self, catalog: Catalog) {
+        if self.selected_game_id.is_none()
+            || !catalog
+                .games
+                .iter()
+                .any(|g| Some(g.id.as_str()) == self.selected_game_id.as_deref())
+        {
+            self.selected_game_id = catalog.games.first().map(|g| g.id.clone());
+        }
+        self.catalog = Some(catalog);
+    }
+
+    pub fn can_play_game(&self, game_id: &str, ops: &OpsModel) -> bool {
+        let folder = self.folder_info(game_id);
+        folder.active_path().is_some() && folder.is_verified() && !ops.has_active_game_op(game_id)
     }
 
     pub fn active_game(&self) -> Option<&Game> {
@@ -771,6 +790,10 @@ impl OpsModel {
             .filter(|op| op.game_id.is_empty() || op.game_id == game_id)
     }
 
+    pub fn has_active_game_op(&self, game_id: &str) -> bool {
+        self.active_game_ops.contains_key(game_id)
+    }
+
     pub fn active_summary(&self) -> (usize, Option<f64>) {
         if self.busy_mods.is_empty() {
             return (0, None);
@@ -1243,5 +1266,74 @@ mod tests {
         let compacted = compact_path(long);
         assert!(compacted.contains("..."));
         assert!(compacted.ends_with(r"common\Risk of Rain 2"));
+    }
+
+    #[test]
+    fn startup_view_defaults_to_home_and_stays_home_after_catalog_refresh() {
+        let (engine, dir) = test_engine();
+        let mut model = AppModel::new(engine);
+        assert_eq!(model.active_view, WorkspaceView::Home);
+
+        let cat1 = Catalog {
+            schema_version: 2,
+            catalog_id: "cat".into(),
+            catalog_name: "Cat 1".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![Game {
+                id: "gtfo".into(),
+                name: "GTFO".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(493520),
+                    steam_folder_name: Some("GTFO".into()),
+                    executable: "GTFO.exe".into(),
+                },
+            }],
+            mods: vec![],
+        };
+        model.apply_catalog(cat1.clone());
+        assert_eq!(model.active_view, WorkspaceView::Home);
+        assert_eq!(model.selected_game_id.as_deref(), Some("gtfo"));
+
+        let mut cat2 = cat1;
+        cat2.catalog_name = "Cat 2".into();
+        model.apply_catalog(cat2);
+        assert_eq!(model.active_view, WorkspaceView::Home);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ops_model_has_active_game_op_guards_play() {
+        let (mut model, dir) = sample_model();
+        let mut ops = OpsModel::new();
+
+        assert!(!ops.has_active_game_op("gtfo"));
+        assert!(!model.can_play_game("gtfo", &ops));
+
+        model.game_folders.insert(
+            "gtfo".into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
+                detected: None,
+                override_verified: true,
+            },
+        );
+        assert!(model.can_play_game("gtfo", &ops));
+
+        let _tok = ops.begin_op("gtfo".into(), "mod-a".into(), "installing", "Working");
+        assert!(ops.has_active_game_op("gtfo"));
+        assert!(!model.can_play_game("gtfo", &ops));
+        ops.finish_op("mod-a");
+        assert!(!ops.has_active_game_op("gtfo"));
+        assert!(model.can_play_game("gtfo", &ops));
+
+        ops.begin_game_op("gtfo");
+        assert!(ops.has_active_game_op("gtfo"));
+        assert!(!model.can_play_game("gtfo", &ops));
+        ops.finish_game_op("gtfo");
+        assert!(model.can_play_game("gtfo", &ops));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

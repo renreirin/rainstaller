@@ -76,7 +76,7 @@ pub fn render_sidebar(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let (collapsed, catalog_loading, settings_active, rows, active_count, active_pct) = {
+    let (collapsed, catalog_loading, home_active, settings_active, rows, active_count, active_pct) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
         let active_game_id = app.active_game().map(|g| g.id.as_str());
@@ -100,6 +100,7 @@ pub fn render_sidebar(
         (
             app.sidebar_collapsed,
             app.catalog_loading,
+            app.active_view == WorkspaceView::Home,
             app.active_view == WorkspaceView::Settings,
             rows,
             active_count,
@@ -132,7 +133,9 @@ pub fn render_sidebar(
         .read(cx)
         .clone();
 
-    let active_key: Option<SharedString> = if settings_active {
+    let active_key: Option<SharedString> = if home_active {
+        Some("home".into())
+    } else if settings_active {
         Some("settings".into())
     } else {
         rows.iter()
@@ -146,6 +149,7 @@ pub fn render_sidebar(
         marker_target.map(|y| transition(("sidebar-indicator", "y"), y, slow, window, cx));
 
     let toggle_view = view.clone();
+    let home_view = view.clone();
     let settings_view = view.clone();
     let hover = p.hover;
     let hover_strong = p.hover_strong;
@@ -293,6 +297,7 @@ pub fn render_sidebar(
 
     let no_games = game_items.is_empty();
     let container_geom = geom.clone();
+    let home_geom = geom.clone();
     let settings_geom = geom;
     let toggle_tip = if collapsed {
         "Expand sidebar (Ctrl+B)"
@@ -334,21 +339,10 @@ pub fn render_sidebar(
                     Icon::new(IconName::PanelLeft)
                         .size(px(16.0))
                         .flex_shrink_0(),
-                )
-                .when(show_labels, |this| {
-                    this.child(
-                        div()
-                            .opacity(reveal)
-                            .whitespace_nowrap()
-                            .text_size(px(12.0))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .text_color(p.faint)
-                            .child("Games"),
-                    )
-                }),
+                ),
         )
         .child(
-            // Shared nav column: game items on top, active ops + Settings + version at bottom.
+            // Shared nav column: Home pinned top, Games list, active ops + Settings + version at bottom.
             v_flex()
                 .relative()
                 .flex_1()
@@ -366,6 +360,82 @@ pub fn render_sidebar(
                     .absolute()
                     .inset_0(),
                 )
+                .child(
+                    h_flex()
+                        .id("nav-home")
+                        .relative()
+                        .w_full()
+                        .h(px(36.0))
+                        .px(px(NAV_SPACING))
+                        .gap(px(NAV_SPACING * reveal))
+                        .items_center()
+                        .rounded(theme::RADIUS_CONTROL)
+                        .bg(if home_active {
+                            hover_strong
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .text_color(if home_active { ink } else { p.muted })
+                        .cursor_pointer()
+                        .overflow_hidden()
+                        .when(collapsed, |this| {
+                            this.tooltip(|window, cx| controls::tooltip("Home", window, cx))
+                        })
+                        .hover(move |s| {
+                            s.bg(if home_active { hover_strong } else { hover })
+                                .text_color(ink)
+                        })
+                        .active(move |s| s.bg(if home_active { hover_strong } else { press }))
+                        .when(home_active && marker_top.is_none(), |this| {
+                            this.child(controls::selection_mark(p.accent))
+                        })
+                        .on_prepaint(move |bounds, window, _| {
+                            if home_geom.borrow_mut().record_item("home".into(), bounds) {
+                                window.request_animation_frame();
+                            }
+                        })
+                        .on_click(move |_, _, cx| {
+                            home_view.update(cx, |this, cx| {
+                                this.open_home(cx);
+                            });
+                        })
+                        .child(
+                            Icon::new(IconName::House)
+                                .size(px(16.0))
+                                .flex_shrink_0()
+                                .text_color(if home_active { ink } else { p.muted }),
+                        )
+                        .when(show_labels, |this| {
+                            this.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .opacity(reveal)
+                                    .text_size(px(13.0))
+                                    .font_weight(if home_active {
+                                        theme::LABEL_WEIGHT
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child("Home"),
+                            )
+                        }),
+                )
+                .when(show_labels, |this| {
+                    this.child(
+                        div()
+                            .px(px(NAV_SPACING))
+                            .pt(px(8.0))
+                            .pb(px(2.0))
+                            .opacity(reveal)
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.faint)
+                            .child("Games"),
+                    )
+                })
                 .when(no_games && show_labels, |this| {
                     this.child(
                         div()

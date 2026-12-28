@@ -1,4 +1,4 @@
-//! OS-specific helpers for Steam registry lookup, folder opening, and script launch.
+//! OS-specific helpers for Steam registry lookup, folder/URL opening, and game/script launch.
 
 use std::{
     fs,
@@ -9,6 +9,143 @@ use crate::error::{AppError, Result, map_io_error};
 
 fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
+}
+
+fn clean_dir_for_launch(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        clean_windows_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// Returns true for non-empty, ASCII-digits-only, non-zero Steam App IDs.
+pub fn is_valid_steam_app_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.bytes().any(|b| b != b'0')
+}
+
+/// Validates that `game_dir` is an existing directory and `executable` resolves to an existing
+/// regular file contained within `game_dir` (rejecting traversal, drive prefixes, and symlink escapes).
+pub fn resolve_game_exe_sync(game_id: &str, game_dir: &Path, executable: &str) -> Result<PathBuf> {
+    if is_blank_path(game_dir) {
+        return Err(AppError::GameExeMissing {
+            game_id: game_id.to_string(),
+            path: game_dir.to_path_buf(),
+            executable: executable.to_string(),
+        });
+    }
+    let dir_meta = fs::metadata(game_dir).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            AppError::GameExeMissing {
+                game_id: game_id.to_string(),
+                path: game_dir.to_path_buf(),
+                executable: executable.to_string(),
+            }
+        } else {
+            map_io_error(err, game_dir)
+        }
+    })?;
+    if !dir_meta.is_dir() {
+        return Err(AppError::GameExeMissing {
+            game_id: game_id.to_string(),
+            path: game_dir.to_path_buf(),
+            executable: executable.to_string(),
+        });
+    }
+
+    let exe_trimmed = executable.trim();
+    if exe_trimmed.is_empty() || exe_trimmed.contains('\0') || exe_trimmed.starts_with(['/', '\\'])
+    {
+        return Err(AppError::InvalidInput(format!(
+            "invalid executable path {executable:?} for {game_id}"
+        )));
+    }
+
+    let launch_dir = clean_dir_for_launch(game_dir);
+    let mut exe_path = launch_dir.clone();
+    let mut pushed = false;
+    for seg in exe_trimmed.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return Err(AppError::InvalidInput(format!(
+                "unsafe executable path {executable:?} for {game_id}"
+            )));
+        }
+        exe_path.push(seg);
+        pushed = true;
+    }
+    if !pushed || exe_path == launch_dir {
+        return Err(AppError::InvalidInput(format!(
+            "invalid executable path {executable:?} for {game_id}"
+        )));
+    }
+
+    let exe_meta = fs::metadata(&exe_path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            AppError::GameExeMissing {
+                game_id: game_id.to_string(),
+                path: game_dir.to_path_buf(),
+                executable: executable.to_string(),
+            }
+        } else {
+            map_io_error(err, &exe_path)
+        }
+    })?;
+    if !exe_meta.is_file() {
+        return Err(AppError::GameExeMissing {
+            game_id: game_id.to_string(),
+            path: game_dir.to_path_buf(),
+            executable: executable.to_string(),
+        });
+    }
+
+    let canon_dir = fs::canonicalize(game_dir).map_err(|err| map_io_error(err, game_dir))?;
+    let canon_exe = fs::canonicalize(&exe_path).map_err(|err| map_io_error(err, &exe_path))?;
+    if !canon_exe.starts_with(&canon_dir) {
+        return Err(AppError::InvalidInput(format!(
+            "executable {executable:?} escapes game folder for {game_id}"
+        )));
+    }
+
+    Ok(exe_path)
+}
+
+/// Validates game folder/exe containment, attempts detached direct spawn with `current_dir == game_dir`,
+/// and falls back to `steam://rungameid/<id>` only if spawning fails and `steam_app_id` is numeric.
+pub fn launch_game_sync_with<S, O>(
+    game_id: &str,
+    game_dir: &Path,
+    executable: &str,
+    steam_app_id: Option<&str>,
+    mut spawn_exe: S,
+    mut open_url: O,
+) -> Result<()>
+where
+    S: FnMut(&Path, &Path) -> Result<()>,
+    O: FnMut(&str) -> Result<()>,
+{
+    let exe_path = resolve_game_exe_sync(game_id, game_dir, executable)?;
+    let launch_dir = clean_dir_for_launch(game_dir);
+    let spawn_err = match spawn_exe(&exe_path, &launch_dir) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    if let Some(app_id) = steam_app_id.filter(|id| is_valid_steam_app_id(id)) {
+        let url = format!("steam://rungameid/{app_id}");
+        return open_url(&url);
+    }
+    Err(spawn_err)
+}
+
+/// Validates and opens a URL via the OS shell handler.
+#[allow(dead_code)]
+pub async fn open_url(url: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || open_url_os(&url)).await?
 }
 
 /// Validates that `path` is an existing directory and opens it in the OS file manager.
@@ -81,6 +218,75 @@ fn open_folder_os(path: &Path) -> Result<()> {
 fn open_folder_os(_path: &Path) -> Result<()> {
     Err(AppError::InvalidInput(
         "open_folder is not supported on this OS".into(),
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_game_exe_os(exe_path: &Path, game_dir: &Path) -> Result<()> {
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let clean_exe = clean_windows_path(exe_path);
+    let clean_dir = clean_windows_path(game_dir);
+    // Avoid CREATE_NO_WINDOW so GUI games and optional BepInEx consoles stay visible.
+    Command::new(&clean_exe)
+        .current_dir(&clean_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|err| map_io_error(err, &clean_exe))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spawn_game_exe_os(_exe_path: &Path, _game_dir: &Path) -> Result<()> {
+    Err(AppError::InvalidInput(
+        "game launch is not supported on this OS".into(),
+    ))
+}
+
+#[cfg(windows)]
+pub(crate) fn open_url_os(url: &str) -> Result<()> {
+    use std::io;
+    use windows::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::{PCWSTR, w},
+    };
+
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AppError::InvalidInput("URL is empty or invalid".into()));
+    }
+    let url_w: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `w!("open")` and `url_w` are NUL-terminated UTF-16 strings; optional args are null.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(url_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code <= 32 {
+        return Err(AppError::Io(io::Error::other(format!(
+            "failed to open URL {trimmed:?} (ShellExecuteW code {code})"
+        ))));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_url_os(_url: &str) -> Result<()> {
+    Err(AppError::InvalidInput(
+        "open_url is not supported on this OS".into(),
     ))
 }
 
@@ -291,6 +497,127 @@ mod tests {
                 .await
                 .expect_err("empty script path must fail");
             assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
+        }
+    }
+
+    #[test]
+    fn launch_game_spawns_detached_with_game_dir_cwd_and_skips_fallback() {
+        let dir = TempDir::new().expect("temp dir");
+        let exe = dir.path().join("Game.exe");
+        std::fs::write(&exe, b"bin").expect("write exe");
+
+        let mut spawned = Vec::new();
+        let mut opened = Vec::new();
+        launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            |p, cwd| {
+                spawned.push((p.to_path_buf(), cwd.to_path_buf()));
+                Ok(())
+            },
+            |url| {
+                opened.push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect("launch ok");
+
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].0, exe);
+        assert_eq!(spawned[0].1, dir.path());
+        assert!(opened.is_empty(), "steam fallback must not run on success");
+    }
+
+    #[test]
+    fn launch_game_spawn_failure_with_numeric_steam_id_falls_back_to_steam_url() {
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("Game.exe"), b"bin").expect("write exe");
+
+        let mut opened = Vec::new();
+        launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            |_, _| Err(AppError::Io(std::io::Error::other("access denied"))),
+            |url| {
+                opened.push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect("fallback succeeds");
+
+        assert_eq!(opened, vec!["steam://rungameid/632360"]);
+    }
+
+    #[test]
+    fn launch_game_spawn_failure_without_or_non_numeric_steam_id_errors_without_fallback() {
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("Game.exe"), b"bin").expect("write exe");
+
+        for app_id in [None, Some(""), Some("abc"), Some("123abc"), Some("0")] {
+            let mut opened = Vec::new();
+            let err = launch_game_sync_with(
+                "ror2",
+                dir.path(),
+                "Game.exe",
+                app_id,
+                |_, _| Err(AppError::Io(std::io::Error::other("spawn failed"))),
+                |url| {
+                    opened.push(url.to_string());
+                    Ok(())
+                },
+            )
+            .expect_err("must fail without valid steam app id");
+            assert!(matches!(err, AppError::Io(_)), "got {err:?}");
+            assert!(opened.is_empty(), "must not call fallback for {app_id:?}");
+        }
+    }
+
+    #[test]
+    fn launch_game_missing_or_deleted_folder_and_traversal_reject_without_fallback() {
+        let dir = TempDir::new().expect("temp dir");
+        let missing = dir.path().join("deleted");
+        let cases: Vec<(&Path, &str)> = vec![
+            (Path::new(""), "Game.exe"),
+            (&missing, "Game.exe"),
+            (dir.path(), "Missing.exe"),
+            (dir.path(), "../outside.exe"),
+            (dir.path(), "C:\\Windows\\notepad.exe"),
+        ];
+
+        for (game_dir, exe) in cases {
+            let mut spawned = false;
+            let mut opened = false;
+            let err = launch_game_sync_with(
+                "ror2",
+                game_dir,
+                exe,
+                Some("632360"),
+                |_, _| {
+                    spawned = true;
+                    Ok(())
+                },
+                |_| {
+                    opened = true;
+                    Ok(())
+                },
+            )
+            .expect_err("invalid folder/exe must fail");
+            assert!(
+                matches!(
+                    err,
+                    AppError::GameExeMissing { .. } | AppError::InvalidInput(_)
+                ),
+                "unexpected error for ({game_dir:?}, {exe:?}): {err:?}"
+            );
+            assert!(!spawned, "must not spawn for ({game_dir:?}, {exe:?})");
+            assert!(
+                !opened,
+                "must not call steam:// for ({game_dir:?}, {exe:?})"
+            );
         }
     }
 }

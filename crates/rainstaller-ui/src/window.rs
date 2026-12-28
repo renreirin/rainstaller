@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge,
     controls::{self, StateTone},
-    game_header, inspector, mod_list, mod_toolbar, settings, sidebar,
+    game_header, home, inspector, mod_list, mod_toolbar, settings, sidebar,
     state::{
         APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo, ModFilter,
         OpenSettings, OpsModel, PendingDialog, RefreshCatalog, ToggleSidebar, WorkspaceView,
@@ -107,6 +107,7 @@ fn apply_appearance_to_window(
 
 impl RainstallerWindow {
     pub fn new(engine: CoreEngine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        window.set_window_title("Rainstaller");
         let initial_pref = ThemePreference::System;
         let initial_backdrop = BackdropMode::Mica;
         let effective_backdrop =
@@ -312,15 +313,7 @@ impl RainstallerWindow {
                             app.offline_error = res.offline_error;
                             app.catalog_error = None;
                             if let Some(catalog) = res.catalog {
-                                if app.selected_game_id.is_none()
-                                    || !catalog.games.iter().any(|g| {
-                                        Some(g.id.as_str()) == app.selected_game_id.as_deref()
-                                    })
-                                {
-                                    app.selected_game_id =
-                                        catalog.games.first().map(|g| g.id.clone());
-                                }
-                                app.catalog = Some(catalog);
+                                app.apply_catalog(catalog);
                             }
                         }
                         Err(err) => {
@@ -421,6 +414,13 @@ impl RainstallerWindow {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
             app.sidebar_collapsed = !app.sidebar_collapsed;
+            cx.notify();
+        });
+    }
+
+    pub fn open_home(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.active_view = WorkspaceView::Home;
             cx.notify();
         });
     }
@@ -545,15 +545,7 @@ impl RainstallerWindow {
                             app.offline_error = res.offline_error;
                             app.catalog_error = None;
                             if let Some(catalog) = res.catalog {
-                                if app.selected_game_id.is_none()
-                                    || !catalog.games.iter().any(|g| {
-                                        Some(g.id.as_str()) == app.selected_game_id.as_deref()
-                                    })
-                                {
-                                    app.selected_game_id =
-                                        catalog.games.first().map(|g| g.id.clone());
-                                }
-                                app.catalog = Some(catalog);
+                                app.apply_catalog(catalog);
                             }
                         }
                         Err(err) => {
@@ -902,6 +894,59 @@ impl RainstallerWindow {
                     Notification::error(err.to_string()).title("Failed to open folder"),
                     cx,
                 );
+            });
+        })
+        .detach();
+    }
+
+    pub fn launch_game(&mut self, game_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).has_active_game_op(&game_id) {
+            return;
+        }
+        let (engine, game_name, override_path) = {
+            let app = self.app.read(cx);
+            let name = app
+                .games()
+                .iter()
+                .find(|g| g.id == game_id)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| game_id.clone());
+            let override_path = app.folder_info(&game_id).override_path;
+            (app.engine.clone(), name, override_path)
+        };
+        let handle = self.window_handle;
+        let gid = game_id.clone();
+        let rx = bridge::spawn_tokio(async move {
+            let res = engine.launch_game(&gid).await;
+            let refreshed = if matches!(res, Err(AppError::GameExeMissing { .. })) {
+                Some(fetch_game_snapshot(&engine, &gid, override_path).await)
+            } else {
+                None
+            };
+            (res, refreshed)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((res, refreshed)) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some((folder, state, _)) = refreshed {
+                    this.app.update(cx, |app, cx| {
+                        app.game_folders.insert(game_id.clone(), folder);
+                        if let Some(gs) = state {
+                            app.game_states.insert(game_id, gs);
+                        }
+                        cx.notify();
+                    });
+                }
+                if let Err(err) = res {
+                    push_toast(
+                        handle,
+                        Notification::error(err.to_string())
+                            .title(format!("Failed to launch {game_name}")),
+                        cx,
+                    );
+                }
             });
         })
         .detach();
@@ -2011,7 +2056,8 @@ impl RainstallerWindow {
                 .unwrap_or_default();
             (counts, !app.search_query.trim().is_empty())
         };
-        let header_el = game_header::render_game_header(view.clone(), &self.app, window, cx);
+        let header_el =
+            game_header::render_game_header(view.clone(), &self.app, &self.ops, window, cx);
         let toolbar_el = mod_toolbar::render_mod_toolbar(
             view.clone(),
             &self.app,
@@ -2090,6 +2136,15 @@ impl RainstallerWindow {
             )
     }
 
+    fn render_home_workspace(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity();
+        home::render_home(view, &self.app, &self.ops, window, cx)
+    }
+
     fn render_settings_workspace(
         &self,
         window: &mut Window,
@@ -2108,6 +2163,7 @@ impl Render for RainstallerWindow {
         let sidebar_el = sidebar::render_sidebar(view, &self.app, &self.ops, window, cx);
 
         let content_body = match active_view {
+            WorkspaceView::Home => self.render_home_workspace(window, cx).into_any_element(),
             WorkspaceView::Game => self.render_game_workspace(window, cx).into_any_element(),
             WorkspaceView::Settings => self
                 .render_settings_workspace(window, cx)
@@ -2148,12 +2204,12 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                let (has_pending, inspector_open, in_game_view) = {
+                let (has_pending, inspector_open, active_view) = {
                     let app = this.app.read(cx);
                     (
                         app.pending_dialog.is_some(),
                         app.inspector_open,
-                        app.active_view == WorkspaceView::Game,
+                        app.active_view,
                     )
                 };
                 if has_pending {
@@ -2163,22 +2219,25 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                if in_game_view && inspector_open {
+                if active_view == WorkspaceView::Game && inspector_open {
                     this.app.update(cx, |app, cx| {
                         app.inspector_open = false;
                         cx.notify();
                     });
                     return;
                 }
-                if !in_game_view {
+                if active_view == WorkspaceView::Settings {
                     if this.catalog_url_input.focus_handle(cx).is_focused(window) {
                         this.focus_handle.focus(window, cx);
                     } else {
                         this.app.update(cx, |app, cx| {
-                            app.active_view = WorkspaceView::Game;
+                            app.active_view = WorkspaceView::Home;
                             cx.notify();
                         });
                     }
+                    return;
+                }
+                if active_view == WorkspaceView::Home {
                     return;
                 }
                 if this.search_input.focus_handle(cx).is_focused(window) {
