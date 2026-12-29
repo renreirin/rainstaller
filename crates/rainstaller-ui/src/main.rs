@@ -8,11 +8,13 @@ mod home;
 mod inspector;
 mod mod_list;
 mod mod_toolbar;
+mod release_notes;
 mod segmented;
 mod settings;
 mod sidebar;
 mod state;
 mod theme;
+mod update_dialog;
 mod window;
 
 use std::borrow::Cow;
@@ -89,9 +91,20 @@ impl AssetSource for AppAssets {
     }
 }
 
+pub(crate) fn has_updated_cli_flag<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == "--updated")
+}
+
 fn main() -> anyhow::Result<()> {
+    let launched_after_update = has_updated_cli_flag(std::env::args());
     let app = gpui_kit::application().with_assets(AppAssets);
-    app.run(|cx| {
+    app.run(move |cx| {
         gpui_kit::init(cx);
         theme::install_transparent_root(cx);
         state::bind_app_keys(cx);
@@ -168,7 +181,9 @@ fn main() -> anyhow::Result<()> {
         };
 
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| RainstallerWindow::new(engine, initial_config, window, cx))
+            cx.new(|cx| {
+                RainstallerWindow::new(engine, initial_config, launched_after_update, window, cx)
+            })
         })
         .detach_and_log_err(cx);
     });
@@ -240,5 +255,19 @@ mod tests {
             let text = String::from_utf8_lossy(&bytes);
             assert!(text.contains("<svg"), "{icon:?} ({path}) is not svg");
         }
+    }
+
+    #[test]
+    fn has_updated_cli_flag_detects_flag_after_argv0_only() {
+        assert!(!has_updated_cli_flag::<_, &str>([]));
+        assert!(!has_updated_cli_flag(["Rainstaller.exe"]));
+        assert!(!has_updated_cli_flag(["--updated"]));
+        assert!(!has_updated_cli_flag(["Rainstaller.exe", "--updated=true"]));
+        assert!(has_updated_cli_flag(["Rainstaller.exe", "--updated"]));
+        assert!(has_updated_cli_flag([
+            "Rainstaller.exe",
+            "--other",
+            "--updated"
+        ]));
     }
 }

@@ -147,6 +147,14 @@ pub struct Config {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub backdrop_mode: Backdrop,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_updates: bool,
+    #[serde(default = "default_true")]
+    pub show_whats_new: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_update_version: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -168,6 +176,10 @@ impl Default for Config {
             window_bounds: None,
             sidebar_collapsed: false,
             backdrop_mode: Backdrop::default(),
+            auto_check_updates: true,
+            auto_download_updates: true,
+            show_whats_new: true,
+            dismissed_update_version: None,
         }
     }
 }
@@ -181,6 +193,10 @@ pub struct ConfigPatch {
     pub window_bounds: Option<WindowBounds>,
     pub sidebar_collapsed: Option<bool>,
     pub backdrop_mode: Option<Backdrop>,
+    pub auto_check_updates: Option<bool>,
+    pub auto_download_updates: Option<bool>,
+    pub show_whats_new: Option<bool>,
+    pub dismissed_update_version: Option<Option<String>>,
 }
 
 struct TempFileGuard {
@@ -281,6 +297,11 @@ fn normalize_config(cfg: &mut Config) -> Result<()> {
     if trimmed_url.is_empty() || trimmed_url.eq_ignore_ascii_case(LEGACY_JSDELIVR_CATALOG_URL) {
         cfg.catalog_url = DEFAULT_CATALOG_URL.to_string();
     }
+    cfg.dismissed_update_version = cfg
+        .dismissed_update_version
+        .take()
+        .map(|ver| ver.trim().to_string())
+        .filter(|ver| !ver.is_empty());
     Ok(())
 }
 
@@ -389,6 +410,20 @@ impl ConfigStore {
             }
             if let Some(backdrop_mode) = patch.backdrop_mode {
                 cfg.backdrop_mode = backdrop_mode;
+            }
+            if let Some(auto_check_updates) = patch.auto_check_updates {
+                cfg.auto_check_updates = auto_check_updates;
+            }
+            if let Some(auto_download_updates) = patch.auto_download_updates {
+                cfg.auto_download_updates = auto_download_updates;
+            }
+            if let Some(show_whats_new) = patch.show_whats_new {
+                cfg.show_whats_new = show_whats_new;
+            }
+            if let Some(dismissed_update_version) = patch.dismissed_update_version {
+                cfg.dismissed_update_version = dismissed_update_version
+                    .map(|ver| ver.trim().to_string())
+                    .filter(|ver| !ver.is_empty());
             }
             if let Some(game_folders) = patch.game_folders {
                 for (game_id, folder) in game_folders {
@@ -811,5 +846,80 @@ mod tests {
             validate_window_bounds(&on_left, &[primary, left_monitor], 920.0, 620.0),
             Some(on_left)
         );
+    }
+
+    #[tokio::test]
+    async fn config_without_updater_fields_defaults_to_enabled_and_undismissed() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.config_path(),
+            "schema_version = 1\ntheme = \"dark\"\nanimations = true\n",
+        )
+        .expect("write legacy config");
+
+        let cfg = store.load().await.expect("load legacy config");
+        assert!(cfg.auto_check_updates);
+        assert!(cfg.auto_download_updates);
+        assert!(cfg.show_whats_new);
+        assert_eq!(cfg.dismissed_update_version, None);
+    }
+
+    #[tokio::test]
+    async fn config_round_trips_updater_preferences_and_omits_none_dismissed() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+
+        let updated = store
+            .update(ConfigPatch {
+                auto_check_updates: Some(false),
+                auto_download_updates: Some(false),
+                show_whats_new: Some(false),
+                dismissed_update_version: Some(Some(" 0.2.0 ".into())),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("update preferences");
+
+        assert!(!updated.auto_check_updates);
+        assert!(!updated.auto_download_updates);
+        assert!(!updated.show_whats_new);
+        assert_eq!(updated.dismissed_update_version.as_deref(), Some("0.2.0"));
+
+        let reloaded = store.load().await.expect("reload updated");
+        assert_eq!(reloaded, updated);
+
+        // Blank string trims to None and omits dismissed_update_version from TOML.
+        let cleared = store
+            .update(ConfigPatch {
+                dismissed_update_version: Some(Some("   ".into())),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("clear via blank");
+        assert_eq!(cleared.dismissed_update_version, None);
+
+        let raw = fs::read_to_string(store.config_path()).expect("read config.toml");
+        assert!(
+            !raw.contains("dismissed_update_version"),
+            "expected None dismissed_update_version to be omitted from config.toml, got:\n{raw}"
+        );
+
+        // Explicit Some(None) clears a previously set value.
+        store
+            .update(ConfigPatch {
+                dismissed_update_version: Some(Some("0.3.0".into())),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("set version");
+        let cleared_explicit = store
+            .update(ConfigPatch {
+                dismissed_update_version: Some(None),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("clear explicit");
+        assert_eq!(cleared_explicit.dismissed_update_version, None);
     }
 }

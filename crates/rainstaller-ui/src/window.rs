@@ -6,7 +6,8 @@ use gpui_kit::{
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
     Task, UniformListScrollHandle, Window,
     component::{
-        TitleBar, WindowExt as _,
+        Sizable as _, TitleBar, WindowExt as _,
+        button::{Button, ButtonVariants as _},
         dialog::DialogId,
         h_flex,
         input::{InputEvent, InputState},
@@ -18,10 +19,11 @@ use gpui_kit::{
     px,
 };
 use rainstaller_core::{
-    AppError, CatalogSource, Config, ConfigPatch, CoreEngine, CoreEvent, GameState, LaunchOutcome,
-    WindowBounds as CoreWindowBounds,
+    APP_VERSION, AppError, AppUpdateStatus, CatalogSource, Config, ConfigPatch, CoreEngine,
+    CoreEvent, GameState, LaunchOutcome, UpdateInfo, WindowBounds as CoreWindowBounds,
+    auto_update_enabled_for_build,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge,
@@ -33,10 +35,16 @@ use crate::{
         ModListToggle, ModListUp, ModRowKeyAction, ModRowKeyInput, OpenHome, OpenSettings,
         OpsModel, PendingDialog, PlayActiveGame, QuickSearch, RefreshCatalog, SelectGame1,
         SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7, SelectGame8,
-        SelectGame9, ToggleSidebar, WorkspaceView,
+        SelectGame9, ToggleSidebar, UpdateDialogMode, UpdatedLaunchOutcome, WorkspaceView,
     },
     theme::{self, BackdropMode, ThemePreference},
+    update_dialog,
 };
+
+const AUTO_UPDATE_INITIAL_DELAY: Duration = Duration::from_secs(4);
+const AUTO_UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(3600);
+
+struct AppUpdateToastId;
 
 #[derive(Clone, Debug)]
 enum ErrorIntent {
@@ -56,13 +64,17 @@ pub struct RainstallerWindow {
     pub focus_handle: FocusHandle,
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
+    pub update_dialog_id: Option<DialogId>,
     app_update_cancel: Option<CancellationToken>,
+    auto_update_stop: CancellationToken,
+    _auto_update_guard: DropGuard,
     last_valid_bounds: Option<CoreWindowBounds>,
     bounds_dirty: bool,
     bounds_save_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
     _event_task: Task<()>,
+    _auto_update_task: Task<()>,
 }
 
 async fn fetch_game_snapshot(
@@ -132,6 +144,7 @@ impl RainstallerWindow {
     pub fn new(
         engine: CoreEngine,
         initial_config: Config,
+        launched_after_update: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,6 +188,10 @@ impl RainstallerWindow {
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = close_view.update(cx, |this, cx| {
+                this.auto_update_stop.cancel();
+                if let Some(token) = this.app_update_cancel.take() {
+                    token.cancel();
+                }
                 this.record_window_bounds(window);
                 this.flush_window_bounds(cx, true);
             });
@@ -189,12 +206,23 @@ impl RainstallerWindow {
         }));
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_in(&app, window, |this, app, window, cx| {
-            let needs_sync =
-                app.read(cx).pending_dialog.is_some() != this.active_dialog_id.is_some();
-            if needs_sync {
+            let (needs_pending_sync, needs_update_sync) = {
+                let model = app.read(cx);
+                (
+                    model.pending_dialog.is_some() != this.active_dialog_id.is_some(),
+                    model.update_dialog.is_some() != this.update_dialog_id.is_some(),
+                )
+            };
+            if needs_pending_sync {
                 let entity = cx.entity();
                 window.defer(cx, move |window, cx| {
                     action_dialog::sync_pending_dialog(entity, window, cx);
+                });
+            }
+            if needs_update_sync {
+                let entity = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    update_dialog::sync_update_dialog(entity, window, cx);
                 });
             }
         }));
@@ -239,13 +267,8 @@ impl RainstallerWindow {
                                 cx.notify();
                             });
                         }
-                        CoreEvent::AppUpdateProgress(progress) => {
-                            this.app.update(cx, |app, cx| {
-                                if app.app_update.applying {
-                                    app.app_update.progress = Some(progress);
-                                    cx.notify();
-                                }
-                            });
+                        CoreEvent::AppUpdateStatus(status) => {
+                            this.apply_app_update_status(status, cx);
                         }
                         CoreEvent::ModOp {
                             game_id,
@@ -278,6 +301,180 @@ impl RainstallerWindow {
             }
         });
 
+        let auto_update_stop = CancellationToken::new();
+        let auto_update_guard = auto_update_stop.clone().drop_guard();
+        let updater_engine = engine.clone();
+        let updater_stop = auto_update_stop.clone();
+        let auto_update_enabled = auto_update_enabled_for_build(
+            cfg!(debug_assertions),
+            std::env::var("RAINSTALLER_AUTO_UPDATE").ok().as_deref(),
+        );
+        let auto_update_task = cx.spawn(async move |this, cx| {
+            // 1-2. Load announced_version and consume --updated applied notes before any status events fire.
+            let init_engine = updater_engine.clone();
+            let init_rx = bridge::spawn_tokio(async move {
+                let announced = init_engine.get_updater_announced_version().await;
+                let applied = if launched_after_update {
+                    init_engine
+                        .take_applied_update(APP_VERSION)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                (announced, applied)
+            });
+            let Ok((announced, applied)) = init_rx.recv().await else {
+                return;
+            };
+            let alive = this
+                .update(cx, |this, cx| {
+                    let show_whats_new = this.app.update(cx, |app, cx| {
+                        app.announced_update_version = announced;
+                        cx.notify();
+                        app.config.show_whats_new
+                    });
+                    match state::resolve_updated_launch(
+                        launched_after_update,
+                        applied,
+                        APP_VERSION,
+                        show_whats_new,
+                    ) {
+                        UpdatedLaunchOutcome::OpenWhatsNew(applied) => {
+                            this.open_update_dialog(UpdateDialogMode::WhatsNew(applied), cx);
+                        }
+                        UpdatedLaunchOutcome::ShowToast(msg) => {
+                            push_toast(this.window_handle, Notification::info(msg), cx);
+                        }
+                        UpdatedLaunchOutcome::None => {}
+                    }
+                })
+                .is_ok();
+            if !alive || updater_stop.is_cancelled() {
+                return;
+            }
+
+            // 3. Restore and verify any pre-downloaded pending update on startup.
+            let restore_engine = updater_engine.clone();
+            let restore_rx =
+                bridge::spawn_tokio(async move { restore_engine.restore_pending_update().await });
+            if let Ok(restored) = restore_rx.recv().await {
+                let alive = this
+                    .update(cx, |this, cx| {
+                        let current_is_idle =
+                            matches!(this.app.read(cx).app_update_status, AppUpdateStatus::Idle);
+                        if !matches!(restored, AppUpdateStatus::Idle) || current_is_idle {
+                            this.apply_app_update_status(restored, cx);
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+
+            // 4. Periodic background auto-check + optional auto-download loop.
+            if !auto_update_enabled {
+                return;
+            }
+
+            let mut delay = AUTO_UPDATE_INITIAL_DELAY;
+            loop {
+                let sleep_stop = updater_stop.clone();
+                let sleep_rx = bridge::spawn_tokio(async move {
+                    tokio::select! {
+                        _ = sleep_stop.cancelled() => false,
+                        _ = tokio::time::sleep(delay) => true,
+                    }
+                });
+                match sleep_rx.recv().await {
+                    Ok(true) => {}
+                    _ => break,
+                }
+                delay = AUTO_UPDATE_POLL_INTERVAL;
+
+                let should_check = this
+                    .update(cx, |this, cx| {
+                        let app = this.app.read(cx);
+                        let busy = this.app_update_cancel.is_some()
+                            || matches!(
+                                app.app_update_status,
+                                AppUpdateStatus::Checking
+                                    | AppUpdateStatus::Downloading { .. }
+                                    | AppUpdateStatus::Installing
+                            );
+                        app.config.auto_check_updates && !busy
+                    })
+                    .unwrap_or(false);
+
+                if !should_check {
+                    if this.upgrade().is_none() || updater_stop.is_cancelled() {
+                        break;
+                    }
+                    continue;
+                }
+
+                let check_engine = updater_engine.clone();
+                let check_token = updater_stop.child_token();
+                let check_rx = bridge::spawn_tokio(async move {
+                    check_engine.check_for_update(false, check_token).await
+                });
+                let Ok(res) = check_rx.recv().await else {
+                    break;
+                };
+
+                let alive = this
+                    .update(cx, |this, cx| match res {
+                        Ok(status) => {
+                            let in_flight = this.app_update_cancel.is_some()
+                                || matches!(
+                                    this.app.read(cx).app_update_status,
+                                    AppUpdateStatus::Downloading { .. }
+                                        | AppUpdateStatus::Installing
+                                );
+                            if !in_flight {
+                                let auto_download_info = {
+                                    let cfg = &this.app.read(cx).config;
+                                    match &status {
+                                        AppUpdateStatus::Available(info)
+                                            if info.has_update
+                                                && cfg.auto_download_updates
+                                                && !state::is_update_dismissed(
+                                                    cfg.dismissed_update_version.as_deref(),
+                                                    &info.latest_version,
+                                                ) =>
+                                        {
+                                            Some(info.clone())
+                                        }
+                                        _ => None,
+                                    }
+                                };
+                                this.apply_app_update_status(status, cx);
+                                if let Some(info) = auto_download_info {
+                                    this.start_download_app_update(info, false, cx);
+                                }
+                            }
+                        }
+                        Err(AppError::Cancelled) => {
+                            this.app.update(cx, |app, cx| {
+                                if matches!(app.app_update_status, AppUpdateStatus::Checking) {
+                                    app.app_update_status = AppUpdateStatus::Idle;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            // Background checks fail silently without interrupting the user.
+                        }
+                    })
+                    .is_ok();
+                if !alive || updater_stop.is_cancelled() {
+                    break;
+                }
+            }
+        });
+
         let view = Self {
             app,
             ops,
@@ -287,13 +484,17 @@ impl RainstallerWindow {
             focus_handle,
             inspector_files_open: false,
             active_dialog_id: None,
+            update_dialog_id: None,
             app_update_cancel: None,
+            auto_update_stop,
+            _auto_update_guard: auto_update_guard,
             last_valid_bounds: initial_saved_bounds,
             bounds_dirty: false,
             bounds_save_task: None,
             window_handle,
             _subscriptions: subscriptions,
             _event_task: event_task,
+            _auto_update_task: auto_update_task,
         };
 
         // Run live startup sequence against CoreEngine on the shared Tokio runtime.
@@ -436,7 +637,8 @@ impl RainstallerWindow {
 
     fn is_dialog_open(&self, window: &mut Window, cx: &mut App) -> bool {
         self.active_dialog_id.is_some()
-            || self.app.read(cx).pending_dialog.is_some()
+            || self.update_dialog_id.is_some()
+            || self.app.read(cx).is_dialog_open()
             || window.has_active_dialog(cx)
     }
 
@@ -1989,50 +2191,234 @@ impl RainstallerWindow {
         });
     }
 
+    fn patch_updater_config(&mut self, patch: ConfigPatch, cx: &mut Context<Self>) {
+        let engine = self.engine(cx);
+        let handle = self.window_handle;
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(cfg) => {
+                    this.app.update(cx, |app, cx| {
+                        app.config = cfg;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    push_toast(
+                        handle,
+                        Notification::error(err.to_string()).title("Failed to save preference"),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.config.auto_check_updates = enabled;
+            cx.notify();
+        });
+        self.patch_updater_config(
+            ConfigPatch {
+                auto_check_updates: Some(enabled),
+                ..ConfigPatch::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn set_auto_download_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.config.auto_download_updates = enabled;
+            cx.notify();
+        });
+        self.patch_updater_config(
+            ConfigPatch {
+                auto_download_updates: Some(enabled),
+                ..ConfigPatch::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn set_show_whats_new(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.config.show_whats_new = enabled;
+            cx.notify();
+        });
+        self.patch_updater_config(
+            ConfigPatch {
+                show_whats_new: Some(enabled),
+                ..ConfigPatch::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn open_update_dialog(&mut self, mode: UpdateDialogMode, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.update_dialog = Some(mode);
+            cx.notify();
+        });
+    }
+
+    pub fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.update_dialog.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn dismiss_update_version(&mut self, version: String, cx: &mut Context<Self>) {
+        let normalized = state::normalize_version_tag(&version).to_string();
+        if normalized.is_empty() {
+            self.close_update_dialog(cx);
+            return;
+        }
+        self.app.update(cx, |app, cx| {
+            app.config.dismissed_update_version = Some(normalized.clone());
+            app.update_dialog = None;
+            cx.notify();
+        });
+        self.patch_updater_config(
+            ConfigPatch {
+                dismissed_update_version: Some(Some(normalized)),
+                ..ConfigPatch::default()
+            },
+            cx,
+        );
+    }
+
+    fn apply_app_update_status(&mut self, status: AppUpdateStatus, cx: &mut Context<Self>) {
+        let announce = self.app.update(cx, |app, cx| {
+            if !state::should_apply_incoming_update_status(&app.app_update_status, &status) {
+                return None;
+            }
+            let is_ready = matches!(status, AppUpdateStatus::Ready(_));
+            let announce_ver = state::should_announce_update(
+                &status,
+                app.config.auto_download_updates,
+                app.config.dismissed_update_version.as_deref(),
+                app.announced_update_version.as_deref(),
+            );
+            app.app_update_status = status;
+            if let Some(ref ver) = announce_ver {
+                app.announced_update_version = Some(ver.clone());
+            }
+            cx.notify();
+            announce_ver.map(|ver| (ver, is_ready))
+        });
+
+        if let Some((ver, is_ready)) = announce {
+            let engine = self.engine(cx);
+            let persist_ver = ver.clone();
+            let _ = bridge::spawn_tokio(async move {
+                let _ = engine.mark_update_announced(&persist_ver).await;
+            });
+
+            let (title, message) = if is_ready {
+                (
+                    "Update ready",
+                    format!("Rainstaller v{ver} is ready to install."),
+                )
+            } else {
+                (
+                    "Update available",
+                    format!("Rainstaller v{ver} is available."),
+                )
+            };
+            let weak_win = cx.entity().downgrade();
+            let note = Notification::info(message)
+                .id::<AppUpdateToastId>()
+                .title(title)
+                .action(move |_, _, cx| {
+                    let weak_win = weak_win.clone();
+                    Button::new("update-toast-view")
+                        .small()
+                        .primary()
+                        .label("View")
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            note.dismiss(window, cx);
+                            let _ = weak_win.update(cx, |win, cx| {
+                                win.open_update_dialog(UpdateDialogMode::Update, cx);
+                            });
+                        }))
+                });
+            push_toast(self.window_handle, note, cx);
+        }
+    }
+
     pub fn check_for_update(&mut self, cx: &mut Context<Self>) {
-        let busy = {
-            let update = &self.app.read(cx).app_update;
-            update.checking || update.applying
-        };
+        let busy = self.app_update_cancel.is_some()
+            || matches!(
+                self.app.read(cx).app_update_status,
+                AppUpdateStatus::Checking
+                    | AppUpdateStatus::Downloading { .. }
+                    | AppUpdateStatus::Installing
+            );
         if busy {
             return;
         }
+        let prev_ready = match &self.app.read(cx).app_update_status {
+            AppUpdateStatus::Ready(pending) => Some(pending.clone()),
+            _ => None,
+        };
         let engine = self.engine(cx);
         let handle = self.window_handle;
+        let check_token = self.auto_update_stop.child_token();
         self.app.update(cx, |app, cx| {
-            app.app_update.checking = true;
-            app.app_update.error = None;
+            app.app_update_status = AppUpdateStatus::Checking;
             cx.notify();
         });
         let rx =
-            bridge::spawn_tokio(
-                async move { engine.check_for_update(CancellationToken::new()).await },
-            );
+            bridge::spawn_tokio(async move { engine.check_for_update(true, check_token).await });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
                     this.app.update(cx, |app, cx| {
-                        app.app_update.checking = false;
-                        app.app_update.error =
-                            Some("Update check task terminated unexpectedly.".to_string());
+                        app.app_update_status = match prev_ready {
+                            Some(pending) => AppUpdateStatus::Ready(pending),
+                            None => AppUpdateStatus::Failed {
+                                message: "Update check task terminated unexpectedly.".to_string(),
+                                retryable_info: None,
+                            },
+                        };
                         cx.notify();
                     });
                 });
                 return;
             };
             let _ = this.update(cx, |this, cx| match res {
-                Ok(info) => {
+                Ok(status) => {
+                    this.apply_app_update_status(status, cx);
+                }
+                Err(AppError::Cancelled) => {
                     this.app.update(cx, |app, cx| {
-                        app.app_update.checking = false;
-                        app.app_update.info = Some(info);
-                        cx.notify();
+                        if matches!(app.app_update_status, AppUpdateStatus::Checking) {
+                            app.app_update_status = prev_ready
+                                .map(AppUpdateStatus::Ready)
+                                .unwrap_or(AppUpdateStatus::Idle);
+                            cx.notify();
+                        }
                     });
                 }
                 Err(err) => {
                     let msg = err.to_string();
                     this.app.update(cx, |app, cx| {
-                        app.app_update.checking = false;
-                        app.app_update.error = Some(msg.clone());
+                        if let Some(pending) = prev_ready {
+                            app.app_update_status = AppUpdateStatus::Ready(pending);
+                        } else if matches!(app.app_update_status, AppUpdateStatus::Checking) {
+                            app.app_update_status = AppUpdateStatus::Failed {
+                                message: msg.clone(),
+                                retryable_info: None,
+                            };
+                        }
                         cx.notify();
                     });
                     push_toast(
@@ -2046,28 +2432,46 @@ impl RainstallerWindow {
         .detach();
     }
 
-    pub fn apply_app_update(&mut self, cx: &mut Context<Self>) {
-        let (applying, urls) = {
-            let update = &self.app.read(cx).app_update;
-            let urls = update.info.as_ref().and_then(|info| {
-                (info.has_update && !info.exe_url.is_empty() && !info.sha256_url.is_empty())
-                    .then(|| (info.exe_url.clone(), info.sha256_url.clone()))
-            });
-            (update.applying, urls)
+    pub fn download_app_update(&mut self, cx: &mut Context<Self>) {
+        let info = {
+            let status = &self.app.read(cx).app_update_status;
+            match status {
+                AppUpdateStatus::Available(info)
+                    if info.has_update
+                        && !info.exe_url.is_empty()
+                        && !info.sha256_url.is_empty() =>
+                {
+                    Some(info.clone())
+                }
+                AppUpdateStatus::Failed {
+                    retryable_info: Some(info),
+                    ..
+                } if info.has_update && !info.exe_url.is_empty() && !info.sha256_url.is_empty() => {
+                    Some(info.clone())
+                }
+                _ => None,
+            }
         };
-        if applying {
-            return;
-        }
-        let Some((exe_url, sha256_url)) = urls else {
+        let Some(info) = info else {
             return;
         };
-        if self.ops.read(cx).active_summary().0 > 0 {
-            push_toast(
-                self.window_handle,
-                Notification::warning("Finish active mod operations before updating Rainstaller.")
-                    .title("Operations in progress"),
-                cx,
-            );
+        self.start_download_app_update(info, true, cx);
+    }
+
+    fn start_download_app_update(
+        &mut self,
+        info: UpdateInfo,
+        toast_on_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_update_cancel.is_some()
+            || matches!(
+                self.app.read(cx).app_update_status,
+                AppUpdateStatus::Downloading { .. } | AppUpdateStatus::Installing
+            )
+            || info.exe_url.is_empty()
+            || info.sha256_url.is_empty()
+        {
             return;
         }
 
@@ -2076,24 +2480,25 @@ impl RainstallerWindow {
         let token = CancellationToken::new();
         self.app_update_cancel = Some(token.clone());
         self.app.update(cx, |app, cx| {
-            app.app_update.applying = true;
-            app.app_update.progress = None;
-            app.app_update.error = None;
+            app.app_update_status = AppUpdateStatus::Downloading {
+                info: info.clone(),
+                downloaded: 0,
+                total: None,
+            };
             cx.notify();
         });
 
-        let rx = bridge::spawn_tokio(async move {
-            engine.apply_app_update(&exe_url, &sha256_url, token).await
-        });
+        let retry_info = info.clone();
+        let rx = bridge::spawn_tokio(async move { engine.download_update(info, token).await });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
                     this.app_update_cancel = None;
                     this.app.update(cx, |app, cx| {
-                        app.app_update.applying = false;
-                        app.app_update.progress = None;
-                        app.app_update.error =
-                            Some("Update task terminated unexpectedly.".to_string());
+                        app.app_update_status = AppUpdateStatus::Failed {
+                            message: "Update download task terminated unexpectedly.".to_string(),
+                            retryable_info: Some(retry_info),
+                        };
                         cx.notify();
                     });
                 });
@@ -2102,26 +2507,92 @@ impl RainstallerWindow {
             let _ = this.update(cx, |this, cx| {
                 this.app_update_cancel = None;
                 match res {
-                    Ok(_script_path) => {
-                        cx.quit();
+                    Ok(pending) => {
+                        this.apply_app_update_status(AppUpdateStatus::Ready(pending), cx);
                     }
                     Err(AppError::Cancelled) => {
                         this.app.update(cx, |app, cx| {
-                            app.app_update.applying = false;
-                            app.app_update.progress = None;
+                            app.app_update_status = AppUpdateStatus::Available(retry_info);
                             cx.notify();
                         });
                     }
                     Err(err) => {
                         let msg = err.to_string();
                         this.app.update(cx, |app, cx| {
-                            app.app_update.applying = false;
-                            app.app_update.progress = None;
-                            app.app_update.error = Some(msg.clone());
+                            app.app_update_status = AppUpdateStatus::Failed {
+                                message: msg.clone(),
+                                retryable_info: Some(retry_info),
+                            };
                             cx.notify();
                         });
-                        push_toast(handle, Notification::error(msg).title("Update failed"), cx);
+                        if toast_on_error {
+                            push_toast(
+                                handle,
+                                Notification::error(msg).title("Update download failed"),
+                                cx,
+                            );
+                        }
                     }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_pending_update(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.app.read(cx).app_update_status,
+            AppUpdateStatus::Ready(_)
+        ) {
+            return;
+        }
+        if self.ops.read(cx).active_summary().0 > 0 {
+            push_toast(
+                self.window_handle,
+                Notification::warning("Finish active mod operations before restarting.")
+                    .title("Operations in progress"),
+                cx,
+            );
+            return;
+        }
+
+        let engine = self.engine(cx);
+        let handle = self.window_handle;
+        self.app.update(cx, |app, cx| {
+            app.app_update_status = AppUpdateStatus::Installing;
+            cx.notify();
+        });
+
+        let rx = bridge::spawn_tokio(async move { engine.install_pending_update().await });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.app_update_status = AppUpdateStatus::Failed {
+                            message: "Update install task terminated unexpectedly.".to_string(),
+                            retryable_info: None,
+                        };
+                        cx.notify();
+                    });
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => {
+                    cx.quit();
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    this.app.update(cx, |app, cx| {
+                        if matches!(app.app_update_status, AppUpdateStatus::Installing) {
+                            app.app_update_status = AppUpdateStatus::Failed {
+                                message: msg.clone(),
+                                retryable_info: None,
+                            };
+                            cx.notify();
+                        }
+                    });
+                    push_toast(handle, Notification::error(msg).title("Update failed"), cx);
                 }
             });
         })
@@ -2639,7 +3110,14 @@ impl RainstallerWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let view = cx.entity();
-        settings::render_settings(view, &self.app, &self.catalog_url_input, window, cx)
+        settings::render_settings(
+            view,
+            &self.app,
+            &self.ops,
+            &self.catalog_url_input,
+            window,
+            cx,
+        )
     }
 }
 
@@ -2747,10 +3225,19 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                let (has_pending, inspector_open, active_view) = {
+                if let Some(id) = this.update_dialog_id.take() {
+                    window.close_dialog_by_id(id, cx);
+                    this.app.update(cx, |app, cx| {
+                        app.update_dialog = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                let (has_pending, has_update_dialog, inspector_open, active_view) = {
                     let app = this.app.read(cx);
                     (
                         app.pending_dialog.is_some(),
+                        app.update_dialog.is_some(),
                         app.inspector_open,
                         app.active_view,
                     )
@@ -2758,6 +3245,13 @@ impl Render for RainstallerWindow {
                 if has_pending {
                     this.app.update(cx, |app, cx| {
                         app.pending_dialog = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                if has_update_dialog {
+                    this.app.update(cx, |app, cx| {
+                        app.update_dialog = None;
                         cx.notify();
                     });
                     return;
