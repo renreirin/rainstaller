@@ -31,14 +31,16 @@ pub use state::{
 pub use steam::{DetectResult, DetectSource, SteamDetector};
 pub use updater::{
     AppUpdateStatus, RELEASE_API_URL, UpdateInfo, Updater, auto_update_enabled_for_build,
-    is_auto_check_due,
+    is_auto_check_due, stage_verified_copy,
 };
 pub use updater_state::{AppliedUpdate, PendingUpdate, UpdaterCacheState, UpdaterStore};
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::{RwLock, broadcast};
@@ -579,7 +581,13 @@ impl CoreEngine {
             Ok(updater::CheckOutcome::NotModified) => {
                 state.last_check_unix = Some(now_unix);
                 state.last_check_ok = true;
-                self.updater_store.save_async(&state).await?;
+                if let Err(err) = self.updater_store.save_async(&state).await {
+                    self.emit_update_status(&AppUpdateStatus::Failed {
+                        message: err.to_string(),
+                        retryable_info: None,
+                    });
+                    return Err(err);
+                }
 
                 let status = if let Some(cached) = state.cached_release.as_ref() {
                     let evaluated = updater::evaluate_cached_release(current_version, cached);
@@ -611,7 +619,13 @@ impl CoreEngine {
                 state.cached_release = Some(info.clone());
                 state.last_check_unix = Some(now_unix);
                 state.last_check_ok = true;
-                self.updater_store.save_async(&state).await?;
+                if let Err(err) = self.updater_store.save_async(&state).await {
+                    self.emit_update_status(&AppUpdateStatus::Failed {
+                        message: err.to_string(),
+                        retryable_info: None,
+                    });
+                    return Err(err);
+                }
 
                 let status = if info.has_update {
                     if let Some(pending) = verified_pending.filter(|p| {
@@ -646,6 +660,269 @@ impl CoreEngine {
                 });
                 Err(err)
             }
+        }
+    }
+
+    pub async fn download_update(
+        &self,
+        info: UpdateInfo,
+        cancel: CancellationToken,
+    ) -> Result<PendingUpdate> {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+
+        let sanitized_version = match updater::sanitize_version_for_filename(&info.latest_version) {
+            Ok(v) => v,
+            Err(err) => {
+                self.emit_update_status(&AppUpdateStatus::Failed {
+                    message: err.to_string(),
+                    retryable_info: Some(info),
+                });
+                return Err(err);
+            }
+        };
+        let exe_filename = format!("Rainstaller-{sanitized_version}.exe");
+        let dest_path = self.updater_store.updates_dir().join(&exe_filename);
+
+        self.emit_update_status(&AppUpdateStatus::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total: None,
+        });
+
+        let want_sha = match self.updater.fetch_sha256(&info.sha256_url, &cancel).await {
+            Ok(sha) => sha,
+            Err(AppError::Cancelled) => {
+                self.emit_update_status(&AppUpdateStatus::Available(info));
+                return Err(AppError::Cancelled);
+            }
+            Err(err) => {
+                self.emit_update_status(&AppUpdateStatus::Failed {
+                    message: err.to_string(),
+                    retryable_info: Some(info),
+                });
+                return Err(err);
+            }
+        };
+
+        let events_tx = self.events_tx.clone();
+        let progress_info = info.clone();
+        let throttle = Duration::from_millis(250);
+        let mut last_emit = Instant::now();
+
+        let download_res = self
+            .updater
+            .download_exe(&info.exe_url, &dest_path, &want_sha, &cancel, move |p| {
+                let is_final = (p.percent - 100.0).abs() < f64::EPSILON
+                    || (p.total_bytes > 0 && p.bytes_downloaded >= p.total_bytes);
+                let now = Instant::now();
+                if is_final || now.duration_since(last_emit) >= throttle {
+                    last_emit = now;
+                    let total = (p.total_bytes > 0).then_some(p.total_bytes);
+                    let _ =
+                        events_tx.send(CoreEvent::AppUpdateStatus(AppUpdateStatus::Downloading {
+                            info: progress_info.clone(),
+                            downloaded: p.bytes_downloaded,
+                            total,
+                        }));
+                }
+            })
+            .await;
+
+        let (size_bytes, _actual_sha) = match download_res {
+            Ok(res) => res,
+            Err(AppError::Cancelled) => {
+                self.emit_update_status(&AppUpdateStatus::Available(info));
+                return Err(AppError::Cancelled);
+            }
+            Err(err) => {
+                self.emit_update_status(&AppUpdateStatus::Failed {
+                    message: err.to_string(),
+                    retryable_info: Some(info),
+                });
+                return Err(err);
+            }
+        };
+
+        self.updater_store
+            .cleanup_old_cached_exes_async(Some(&exe_filename))
+            .await;
+
+        let published_at = {
+            let trimmed = info.published_at.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        let pending = PendingUpdate {
+            version: info.latest_version.clone(),
+            sha256: want_sha,
+            size_bytes,
+            exe_filename,
+            notes: info.notes.clone(),
+            published_at,
+            release_url: info.release_url.clone(),
+        };
+
+        let mut state = self.updater_store.load_async().await;
+        state.pending = Some(pending.clone());
+        if let Err(err) = self.updater_store.save_async(&state).await {
+            self.emit_update_status(&AppUpdateStatus::Failed {
+                message: err.to_string(),
+                retryable_info: Some(info),
+            });
+            return Err(err);
+        }
+
+        self.emit_update_status(&AppUpdateStatus::Ready(pending.clone()));
+        Ok(pending)
+    }
+
+    pub async fn install_pending_update(&self) -> Result<()> {
+        let current_exe = tokio::task::spawn_blocking(std::env::current_exe).await??;
+        self.install_pending_update_for_exe(&current_exe).await
+    }
+
+    pub(crate) async fn install_pending_update_for_exe(&self, current_exe: &Path) -> Result<()> {
+        let mut state = self.updater_store.load_async().await;
+        let Some(pending) = state.pending.clone() else {
+            return Err(AppError::NotFound {
+                resource: "pending_update".into(),
+                message: "No pending update is ready to install".into(),
+            });
+        };
+
+        let retryable_info = state
+            .cached_release
+            .as_ref()
+            .filter(|cached| {
+                updater::versions_equal(&cached.latest_version, &pending.version)
+                    && !cached.exe_url.is_empty()
+                    && !cached.sha256_url.is_empty()
+            })
+            .cloned();
+
+        let cached_exe = self.updater_store.pending_exe_path(&pending);
+        let verify_path = cached_exe.clone();
+        let expected_sha = pending.sha256.clone();
+        let verify_res = tokio::task::spawn_blocking(move || {
+            updater::verify_cached_exe_strict(&verify_path, &expected_sha)
+        })
+        .await?;
+
+        if let Err(err) = verify_res {
+            let remove_path = cached_exe;
+            let _ = tokio::task::spawn_blocking(move || fs::remove_file(remove_path)).await;
+            state.pending = None;
+            let _ = self.updater_store.save_async(&state).await;
+            self.emit_update_status(&AppUpdateStatus::Failed {
+                message: err.to_string(),
+                retryable_info,
+            });
+            return Err(err);
+        }
+
+        self.emit_update_status(&AppUpdateStatus::Installing);
+
+        let install_res: Result<()> = async {
+            let clean_target = updater::validate_target_exe_path(current_exe)?;
+            let target_dir = clean_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| AppError::Validation {
+                    message: "Invalid current executable path".into(),
+                    details: None,
+                })?
+                .to_path_buf();
+
+            let stage_dir =
+                tokio::task::spawn_blocking(move || updater::create_stage_dir(&target_dir))
+                    .await??;
+            let mut stage_guard = updater::UpdateStageGuard::new(stage_dir.clone());
+            let staged_exe = stage_dir.join(updater::EXE_ASSET_NAME);
+
+            let copy_src = cached_exe;
+            let copy_dst = staged_exe.clone();
+            let copy_sha = pending.sha256.clone();
+            tokio::task::spawn_blocking(move || {
+                updater::stage_verified_copy(&copy_src, &copy_dst, &copy_sha)
+            })
+            .await??;
+
+            let script = updater::generate_swap_script(
+                std::process::id(),
+                &clean_target,
+                &staged_exe,
+                &stage_dir,
+            );
+            let script_path = stage_dir.join("rainstaller-swap.cmd");
+            let script_path_write = script_path.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let mut file = File::create(&script_path_write)
+                    .map_err(|err| error::map_io_error(err, &script_path_write))?;
+                file.write_all(script.as_bytes())
+                    .map_err(|err| error::map_io_error(err, &script_path_write))?;
+                file.sync_all()
+                    .map_err(|err| error::map_io_error(err, &script_path_write))?;
+                Ok(())
+            })
+            .await??;
+
+            let prev_applied = state.applied.clone();
+            let prev_pending = state.pending.clone();
+            state.applied = Some(AppliedUpdate {
+                version: pending.version.clone(),
+                notes: pending.notes.clone(),
+                published_at: pending.published_at.clone(),
+            });
+            state.pending = None;
+            self.updater_store.save_async(&state).await?;
+
+            if let Err(err) = self.updater.launch_swap(script_path).await {
+                state.applied = prev_applied;
+                state.pending = prev_pending;
+                let _ = self.updater_store.save_async(&state).await;
+                return Err(err);
+            }
+
+            stage_guard.disarm();
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = install_res {
+            self.emit_update_status(&AppUpdateStatus::Failed {
+                message: err.to_string(),
+                retryable_info,
+            });
+            return Err(err);
+        }
+
+        Ok(())
+    }
+
+    pub async fn mark_update_announced(&self, version: &str) -> Result<()> {
+        let mut state = self.updater_store.load_async().await;
+        state.announced_version = Some(version.trim().to_string());
+        self.updater_store.save_async(&state).await
+    }
+
+    pub async fn get_updater_announced_version(&self) -> Option<String> {
+        self.updater_store.load_async().await.announced_version
+    }
+
+    pub async fn take_applied_update(
+        &self,
+        current_version: &str,
+    ) -> Result<Option<AppliedUpdate>> {
+        let mut state = self.updater_store.load_async().await;
+        let Some(applied) = state.applied.take() else {
+            return Ok(None);
+        };
+        self.updater_store.save_async(&state).await?;
+        if updater::versions_equal(&applied.version, current_version) {
+            Ok(Some(applied))
+        } else {
+            Ok(None)
         }
     }
 
