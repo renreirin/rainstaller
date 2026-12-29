@@ -9,6 +9,7 @@ pub mod reconcile;
 pub mod state;
 pub mod steam;
 pub mod updater;
+pub mod updater_state;
 
 pub use catalog::{
     Catalog, CatalogMeta, CatalogSource, FetchResult, Game, GameDetect, Mod, ModDownload,
@@ -29,6 +30,7 @@ pub use state::{
 };
 pub use steam::{DetectResult, DetectSource, SteamDetector};
 pub use updater::{RELEASE_API_URL, UpdateInfo, Updater};
+pub use updater_state::{AppliedUpdate, PendingUpdate, UpdaterCacheState, UpdaterStore};
 
 use std::{
     fs, io,
@@ -53,6 +55,7 @@ pub struct CoreEngine {
     #[allow(dead_code)]
     downloader: Downloader,
     updater: Updater,
+    updater_store: UpdaterStore,
     deploy: DeployEngine,
     current_catalog: Arc<RwLock<Option<Catalog>>>,
     events_tx: broadcast::Sender<CoreEvent>,
@@ -65,6 +68,7 @@ impl CoreEngine {
         cat_client: CatalogClient,
         downloader: Downloader,
         updater: Updater,
+        updater_store: UpdaterStore,
     ) -> Self {
         let state_store = StateStore::new(cfg_store.state_path());
         let (events_tx, _rx) = broadcast::channel(EVENTS_CHANNEL_CAPACITY);
@@ -82,6 +86,7 @@ impl CoreEngine {
             steam_det,
             downloader,
             updater,
+            updater_store,
             deploy,
             current_catalog: Arc::new(RwLock::new(None)),
             events_tx,
@@ -93,9 +98,18 @@ impl CoreEngine {
         let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
         let downloader = Downloader::new(USER_AGENT)?;
         let updater = Updater::new(downloader.clone(), None, None, Some(USER_AGENT))?;
+        let updates_dir = dirs::data_local_dir()
+            .map(|d| d.join("Rainstaller").join("updates"))
+            .unwrap_or_else(|| cfg_store.base_dir().join("updates"));
+        let updater_store = UpdaterStore::new(updates_dir);
         let steam_det = SteamDetector::default_detector();
         Ok(Self::build(
-            cfg_store, steam_det, cat_client, downloader, updater,
+            cfg_store,
+            steam_det,
+            cat_client,
+            downloader,
+            updater,
+            updater_store,
         ))
     }
 
@@ -104,9 +118,15 @@ impl CoreEngine {
         let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
         let downloader = Downloader::new(USER_AGENT)?;
         let updater = Updater::new(downloader.clone(), None, None, Some(USER_AGENT))?;
+        let updater_store = UpdaterStore::new(cfg_store.base_dir().join("updates"));
         let steam_det = SteamDetector::default_detector();
         Ok(Self::build(
-            cfg_store, steam_det, cat_client, downloader, updater,
+            cfg_store,
+            steam_det,
+            cat_client,
+            downloader,
+            updater,
+            updater_store,
         ))
     }
 
@@ -120,7 +140,19 @@ impl CoreEngine {
         let cfg_store = ConfigStore::new(base_dir);
         let updater =
             Updater::new(downloader.clone(), None, None, Some(USER_AGENT)).expect("updater");
-        Self::build(cfg_store, steam_det, cat_client, downloader, updater)
+        let updater_store = UpdaterStore::new(cfg_store.base_dir().join("updates"));
+        Self::build(
+            cfg_store,
+            steam_det,
+            cat_client,
+            downloader,
+            updater,
+            updater_store,
+        )
+    }
+
+    pub fn updater_store(&self) -> &UpdaterStore {
+        &self.updater_store
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<CoreEvent> {
