@@ -55,6 +55,35 @@ pub(crate) fn play_button_tone(has_updates: bool) -> Tone {
     }
 }
 
+pub(crate) fn copy_loadout_button_state(
+    enabled_catalog_mods: usize,
+    game_busy: bool,
+    is_launching: bool,
+) -> (bool, &'static str) {
+    if is_launching {
+        (true, "Wait for game launch to settle")
+    } else if game_busy {
+        (true, "Wait for active mod operation to finish")
+    } else if enabled_catalog_mods == 0 {
+        (true, "Enable at least one catalog mod to copy a loadout")
+    } else {
+        (false, "Copy loadout code")
+    }
+}
+
+pub(crate) fn import_loadout_button_state(
+    game_busy: bool,
+    is_launching: bool,
+) -> (bool, &'static str) {
+    if is_launching {
+        (true, "Wait for game launch to settle")
+    } else if game_busy {
+        (true, "Wait for active mod operation to finish")
+    } else {
+        (false, "Import loadout code")
+    }
+}
+
 pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
@@ -66,6 +95,7 @@ pub fn render_game_header(
         game_id,
         title,
         counts,
+        enabled_catalog_mods,
         snapshot_count,
         folder,
         game_busy,
@@ -88,6 +118,10 @@ pub fn render_game_header(
             .as_deref()
             .map(|id| app.counts_for_game(id))
             .unwrap_or_default();
+        let enabled_catalog_mods = game_id
+            .as_deref()
+            .map(|id| app.enabled_catalog_mod_count(id))
+            .unwrap_or(0);
         let snapshot_count = game_id
             .as_deref()
             .map(|id| app.vanilla_snapshot_count(id))
@@ -107,6 +141,7 @@ pub fn render_game_header(
             game_id,
             title,
             counts,
+            enabled_catalog_mods,
             snapshot_count,
             folder,
             game_busy,
@@ -166,8 +201,14 @@ pub fn render_game_header(
     let vanilla_disabled = game_busy || is_launching;
     let vanilla_view = view.clone();
     let refresh_view = view.clone();
+    let copy_loadout_view = view.clone();
+    let import_loadout_view = view.clone();
     let update_all_view = view.clone();
     let update_all_game_id = game_id.clone();
+    let (copy_loadout_disabled, copy_loadout_tip) =
+        copy_loadout_button_state(enabled_catalog_mods, game_busy, is_launching);
+    let (import_loadout_disabled, import_loadout_tip) =
+        import_loadout_button_state(game_busy, is_launching);
 
     let header_row = h_flex()
         .px(px(16.0))
@@ -342,6 +383,48 @@ pub fn render_game_header(
                         });
                     }),
                 )
+                .when_some(game_id.clone(), |this, gid| {
+                    let copy_gid = gid.clone();
+                    this.child(
+                        controls::button(
+                            SharedString::from(format!("copy-loadout-{gid}")),
+                            "",
+                            Some(IconName::Share2),
+                            Tone::Plain,
+                            false,
+                            copy_loadout_disabled,
+                            &p,
+                        )
+                        .accessibility_label("Copy loadout")
+                        .tooltip(move |window, cx| controls::tooltip(copy_loadout_tip, window, cx))
+                        .on_click(move |_, _, cx| {
+                            let gid = copy_gid.clone();
+                            copy_loadout_view.update(cx, |this, cx| {
+                                this.copy_game_loadout(gid, cx);
+                            });
+                        }),
+                    )
+                    .child(
+                        controls::button(
+                            SharedString::from(format!("import-loadout-{gid}")),
+                            "",
+                            Some(IconName::Import),
+                            Tone::Plain,
+                            false,
+                            import_loadout_disabled,
+                            &p,
+                        )
+                        .accessibility_label("Import loadout")
+                        .tooltip(move |window, cx| {
+                            controls::tooltip(import_loadout_tip, window, cx)
+                        })
+                        .on_click(move |_, window, cx| {
+                            import_loadout_view.update(cx, |this, cx| {
+                                this.open_import_loadout_dialog(window, cx);
+                            });
+                        }),
+                    )
+                })
                 .when_some(vanilla_action, |this, (gid, action)| {
                     let label = action.label();
                     let icon = match action {
@@ -645,5 +728,38 @@ mod tests {
     fn play_button_tone_promotes_accent_unless_update_all_visible() {
         assert_eq!(play_button_tone(false), Tone::Accent);
         assert_eq!(play_button_tone(true), Tone::Plain);
+    }
+
+    #[test]
+    fn copy_and_import_loadout_button_states_handle_busy_launching_and_empty() {
+        assert_eq!(
+            copy_loadout_button_state(2, false, false),
+            (false, "Copy loadout code")
+        );
+        assert_eq!(
+            copy_loadout_button_state(0, false, false),
+            (true, "Enable at least one catalog mod to copy a loadout")
+        );
+        assert_eq!(
+            copy_loadout_button_state(2, true, false),
+            (true, "Wait for active mod operation to finish")
+        );
+        assert_eq!(
+            copy_loadout_button_state(0, true, true),
+            (true, "Wait for game launch to settle")
+        );
+
+        assert_eq!(
+            import_loadout_button_state(false, false),
+            (false, "Import loadout code")
+        );
+        assert_eq!(
+            import_loadout_button_state(true, false),
+            (true, "Wait for active mod operation to finish")
+        );
+        assert_eq!(
+            import_loadout_button_state(false, true),
+            (true, "Wait for game launch to settle")
+        );
     }
 }

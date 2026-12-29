@@ -181,7 +181,7 @@ pub fn render_home(
 
     let p = theme::shell_palette(cx);
     let mono_family = cx.theme().mono_font_family.clone();
-    let refresh_view = view.clone();
+    let import_view = view.clone();
 
     let header_row = h_flex()
         .w_full()
@@ -197,19 +197,19 @@ pub fn render_home(
                 .child("Home"),
         )
         .child(
-            controls::button_small(
-                "home-refresh-catalog",
-                "Refresh",
-                Some(IconName::RefreshCw),
+            controls::button(
+                "home-import-loadout",
+                "Import loadout",
+                Some(IconName::Import),
                 Tone::Plain,
-                catalog_loading,
+                false,
                 false,
                 &p,
             )
-            .tooltip(|window, cx| controls::tooltip("Refresh catalog (Ctrl+R)", window, cx))
-            .on_click(move |_, _, cx| {
-                refresh_view.update(cx, |this, cx| {
-                    this.refresh_catalog(true, cx);
+            .tooltip(|window, cx| controls::tooltip("Import a co-op loadout code", window, cx))
+            .on_click(move |_, window, cx| {
+                import_view.update(cx, |this, cx| {
+                    this.open_import_loadout_dialog(window, cx);
                 });
             }),
         );

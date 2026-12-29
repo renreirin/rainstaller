@@ -310,8 +310,13 @@ fn is_windows_reserved_name(name: &str) -> bool {
     )
 }
 
-fn validate_safe_id_segment(val: &str, label: &str, details: serde_json::Value) -> Result<()> {
-    if val == "."
+pub(crate) fn validate_safe_id_segment(
+    val: &str,
+    label: &str,
+    details: serde_json::Value,
+) -> Result<()> {
+    if val.trim().is_empty()
+        || val == "."
         || val == ".."
         || val.contains(['/', '\\', ':', '\0'])
         || val.ends_with('.')

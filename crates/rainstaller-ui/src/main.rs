@@ -6,6 +6,7 @@ mod controls;
 mod game_header;
 mod home;
 mod inspector;
+mod loadout_dialog;
 mod mod_list;
 mod mod_toolbar;
 mod release_notes;
@@ -39,11 +40,13 @@ gpui_kit::assets::icon_assets!(
         ArrowDownToLine,
         Blocks,
         Boxes,
+        ClipboardPaste,
         Download,
         Droplets,
         FolderCheck,
         Gamepad2,
         House,
+        Import,
         Keyboard,
         Layers,
         Monitor,
@@ -52,6 +55,7 @@ gpui_kit::assets::icon_assets!(
         Play,
         Puzzle,
         RotateCcw,
+        Share2,
         ShieldCheck,
         Sparkles,
         SunMoon,
@@ -212,12 +216,15 @@ mod tests {
     fn all_used_icons_resolve_in_app_assets() {
         let used = [
             IconName::ArrowDownToLine,
+            IconName::ArrowUp,
             IconName::Blocks,
             IconName::Boxes,
+            IconName::Check,
             IconName::ChevronDown,
             IconName::ChevronRight,
             IconName::CircleAlert,
             IconName::CircleCheck,
+            IconName::ClipboardPaste,
             IconName::Close,
             IconName::Download,
             IconName::ExternalLink,
@@ -226,18 +233,22 @@ mod tests {
             IconName::Gamepad2,
             IconName::Globe,
             IconName::House,
+            IconName::Import,
             IconName::Info,
             IconName::Keyboard,
             IconName::Layers,
+            IconName::Minus,
             IconName::Package,
             IconName::PanelLeft,
             IconName::Pencil,
             IconName::Play,
+            IconName::Plus,
             IconName::Puzzle,
             IconName::RefreshCw,
             IconName::RotateCcw,
             IconName::Search,
             IconName::Settings,
+            IconName::Share2,
             IconName::ShieldCheck,
             IconName::Sparkles,
             IconName::SunMoon,
