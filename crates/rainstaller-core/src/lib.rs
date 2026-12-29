@@ -925,21 +925,6 @@ impl CoreEngine {
             Ok(None)
         }
     }
-
-    pub async fn apply_app_update(
-        &self,
-        exe_url: &str,
-        sha256_url: &str,
-        token: CancellationToken,
-    ) -> Result<PathBuf> {
-        let current_exe = tokio::task::spawn_blocking(std::env::current_exe).await??;
-        let events_tx = self.events_tx.clone();
-        self.updater
-            .apply(exe_url, sha256_url, &current_exe, &token, move |progress| {
-                let _ = events_tx.send(CoreEvent::AppUpdateProgress(progress));
-            })
-            .await
-    }
 }
 
 pub(crate) fn remove_empty_dir_if_present(dir: &Path) {

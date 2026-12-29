@@ -366,8 +366,6 @@ pub enum PendingDialog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateDialogMode {
     Update,
-    // Constructed by the post-update `--updated` startup flow in Task 6.
-    #[allow(dead_code)]
     WhatsNew(AppliedUpdate),
 }
 
@@ -387,8 +385,6 @@ pub fn is_update_dismissed(dismissed: Option<&str>, version: &str) -> bool {
 }
 
 /// Determines whether the sidebar update pill should be shown for the current update status.
-// Consumed by the sidebar update pill in Task 6.
-#[allow(dead_code)]
 pub fn should_show_update_pill(status: &AppUpdateStatus, dismissed: Option<&str>) -> bool {
     match status {
         AppUpdateStatus::Available(info) => {
@@ -403,6 +399,63 @@ pub fn should_show_update_pill(status: &AppUpdateStatus, dismissed: Option<&str>
         | AppUpdateStatus::UpToDate { .. }
         | AppUpdateStatus::Installing
         | AppUpdateStatus::Failed { .. } => false,
+    }
+}
+
+/// Determines whether a once-per-version update toast should fire for `status`.
+pub fn should_announce_update(
+    status: &AppUpdateStatus,
+    auto_download: bool,
+    dismissed: Option<&str>,
+    announced: Option<&str>,
+) -> Option<String> {
+    let version = match status {
+        AppUpdateStatus::Ready(pending) => pending.version.as_str(),
+        AppUpdateStatus::Available(info) if !auto_download && info.has_update => {
+            info.latest_version.as_str()
+        }
+        _ => return None,
+    };
+    let normalized = normalize_version_tag(version);
+    if normalized.is_empty()
+        || is_update_dismissed(dismissed, normalized)
+        || is_update_dismissed(announced, normalized)
+    {
+        return None;
+    }
+    Some(normalized.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdatedLaunchOutcome {
+    OpenWhatsNew(AppliedUpdate),
+    ShowToast(String),
+    None,
+}
+
+/// Resolves the post-update `--updated` startup action, ignoring missing or mismatched versions.
+pub fn resolve_updated_launch(
+    launched_after_update: bool,
+    applied: Option<AppliedUpdate>,
+    current_version: &str,
+    show_whats_new: bool,
+) -> UpdatedLaunchOutcome {
+    if !launched_after_update {
+        return UpdatedLaunchOutcome::None;
+    }
+    let Some(applied) = applied else {
+        return UpdatedLaunchOutcome::None;
+    };
+    if !is_update_dismissed(Some(&applied.version), current_version) {
+        return UpdatedLaunchOutcome::None;
+    }
+    if show_whats_new {
+        UpdatedLaunchOutcome::OpenWhatsNew(applied)
+    } else {
+        UpdatedLaunchOutcome::ShowToast(format!(
+            "Updated to Rainstaller v{}",
+            normalize_version_tag(current_version)
+        ))
     }
 }
 
@@ -435,8 +488,6 @@ pub struct AppModel {
     pub update_dialog: Option<UpdateDialogMode>,
     pub updating_all: bool,
     pub app_update_status: AppUpdateStatus,
-    // Read by the once-per-version toast gate in Task 6.
-    #[allow(dead_code)]
     pub announced_update_version: Option<String>,
 }
 
@@ -2407,5 +2458,206 @@ mod tests {
         assert!(!model.is_dialog_open());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn should_announce_update_fires_once_on_ready_when_auto_download_and_on_available_when_manual()
+    {
+        let info = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.5".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let info_no_update = UpdateInfo {
+            current_version: "0.1.5".into(),
+            latest_version: "0.1.5".into(),
+            has_update: false,
+            ..Default::default()
+        };
+        let pending = rainstaller_core::PendingUpdate {
+            version: "0.1.5".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 2048,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: "Notes".into(),
+            published_at: None,
+            release_url: String::new(),
+        };
+
+        // auto_download == true: only Ready announces, not Available or Downloading
+        assert_eq!(
+            should_announce_update(&AppUpdateStatus::Available(info.clone()), true, None, None),
+            None
+        );
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Downloading {
+                    info: info.clone(),
+                    downloaded: 50,
+                    total: Some(100),
+                },
+                true,
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            should_announce_update(&AppUpdateStatus::Ready(pending.clone()), true, None, None),
+            Some("0.1.5".to_string())
+        );
+        // Already announced -> None
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Ready(pending.clone()),
+                true,
+                None,
+                Some("v0.1.5"),
+            ),
+            None
+        );
+
+        // auto_download == false: Available (with has_update) and Ready announce once
+        assert_eq!(
+            should_announce_update(&AppUpdateStatus::Available(info.clone()), false, None, None),
+            Some("0.1.5".to_string())
+        );
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Available(info_no_update),
+                false,
+                None,
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Available(info.clone()),
+                false,
+                None,
+                Some("0.1.5"),
+            ),
+            None
+        );
+        assert_eq!(
+            should_announce_update(&AppUpdateStatus::Ready(pending.clone()), false, None, None),
+            Some("0.1.5".to_string())
+        );
+        assert_eq!(
+            should_announce_update(&AppUpdateStatus::Ready(pending), false, None, Some("0.1.5"),),
+            None
+        );
+        assert_eq!(
+            should_announce_update(&AppUpdateStatus::Idle, false, None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn should_announce_update_respects_dismissed_and_resets_for_newer_version() {
+        let info_015 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.5".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let info_016 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.6".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let pending_015 = rainstaller_core::PendingUpdate {
+            version: "0.1.5".into(),
+            sha256: "b".repeat(64),
+            size_bytes: 1024,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: String::new(),
+            published_at: None,
+            release_url: String::new(),
+        };
+        let pending_016 = rainstaller_core::PendingUpdate {
+            version: "v0.1.6".into(),
+            ..pending_015.clone()
+        };
+
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Ready(pending_015.clone()),
+                true,
+                Some("v0.1.5"),
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Available(info_015),
+                false,
+                Some("0.1.5"),
+                None,
+            ),
+            None
+        );
+        // Newer version resurfaces even when 0.1.5 was both dismissed and announced.
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Ready(pending_016),
+                true,
+                Some("0.1.5"),
+                Some("0.1.5"),
+            ),
+            Some("0.1.6".to_string())
+        );
+        assert_eq!(
+            should_announce_update(
+                &AppUpdateStatus::Available(info_016),
+                false,
+                Some("0.1.5"),
+                Some("v0.1.5"),
+            ),
+            Some("0.1.6".to_string())
+        );
+    }
+
+    #[test]
+    fn updated_flag_resolution_opens_whats_new_or_toast_and_ignores_mismatch() {
+        let applied = AppliedUpdate {
+            version: "v0.1.5".into(),
+            notes: "### What's New\n- Cool stuff".into(),
+            published_at: Some("2026-12-29T00:00:00Z".into()),
+        };
+
+        // Flag off -> never opens even if applied matches
+        assert_eq!(
+            resolve_updated_launch(false, Some(applied.clone()), "0.1.5", true),
+            UpdatedLaunchOutcome::None
+        );
+        // Missing applied -> None
+        assert_eq!(
+            resolve_updated_launch(true, None, "0.1.5", true),
+            UpdatedLaunchOutcome::None
+        );
+        // Stale / mismatched version -> None (never shows stale notes)
+        assert_eq!(
+            resolve_updated_launch(true, Some(applied.clone()), "0.1.6", true),
+            UpdatedLaunchOutcome::None
+        );
+        assert_eq!(
+            resolve_updated_launch(true, Some(applied.clone()), "0.1.6", false),
+            UpdatedLaunchOutcome::None
+        );
+        // Matching version + show_whats_new = true -> OpenWhatsNew
+        assert_eq!(
+            resolve_updated_launch(true, Some(applied.clone()), "0.1.5", true),
+            UpdatedLaunchOutcome::OpenWhatsNew(applied.clone())
+        );
+        // Matching version + show_whats_new = false -> ShowToast
+        assert_eq!(
+            resolve_updated_launch(true, Some(applied), "0.1.5", false),
+            UpdatedLaunchOutcome::ShowToast("Updated to Rainstaller v0.1.5".into())
+        );
     }
 }

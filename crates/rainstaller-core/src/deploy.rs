@@ -53,7 +53,6 @@ impl From<&ModInstall> for ExtractOptions {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum CoreEvent {
     DownloadProgress(DownloadProgress),
-    AppUpdateProgress(DownloadProgress),
     AppUpdateStatus(AppUpdateStatus),
     ModOp {
         game_id: String,

@@ -2,20 +2,24 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
     App, Bounds, BoxShadow, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, ElementExt as _, motion::transition},
     canvas,
     component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
     div, point,
     prelude::FluentBuilder as _,
-    px,
+    px, relative,
 };
-use rainstaller_core::APP_VERSION;
+use rainstaller_core::{APP_VERSION, AppUpdateStatus};
 
 use crate::{
     controls::{self, StateTone},
-    state::{AppModel, GameCounts, OpsModel, WorkspaceView},
+    state::{
+        AppModel, GameCounts, OpsModel, UpdateDialogMode, WorkspaceView, normalize_version_tag,
+        should_show_update_pill,
+    },
     theme,
     window::RainstallerWindow,
 };
@@ -35,6 +39,74 @@ pub(crate) fn sidebar_toggle_aria_label(collapsed: bool) -> &'static str {
         "Expand sidebar"
     } else {
         "Collapse sidebar"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarUpdatePill {
+    pub version: String,
+    pub label: String,
+    pub tooltip: String,
+    pub progress: Option<f32>,
+    pub filled: bool,
+}
+
+pub(crate) fn sidebar_update_pill(
+    status: &AppUpdateStatus,
+    dismissed: Option<&str>,
+) -> Option<SidebarUpdatePill> {
+    if !should_show_update_pill(status, dismissed) {
+        return None;
+    }
+    match status {
+        AppUpdateStatus::Downloading {
+            info,
+            downloaded,
+            total,
+        } => {
+            let ver = normalize_version_tag(&info.latest_version).to_string();
+            let progress = total
+                .filter(|&t| t > 0)
+                .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
+            let label = match progress {
+                Some(pct) => format!("Updating… {}%", (pct * 100.0).round() as u32),
+                None => "Downloading…".to_string(),
+            };
+            Some(SidebarUpdatePill {
+                tooltip: format!(
+                    "Downloading Rainstaller v{ver} — click for details, right-click to dismiss"
+                ),
+                version: ver,
+                label,
+                progress,
+                filled: false,
+            })
+        }
+        AppUpdateStatus::Ready(pending) => {
+            let ver = normalize_version_tag(&pending.version).to_string();
+            Some(SidebarUpdatePill {
+                tooltip: format!(
+                    "Rainstaller v{ver} ready — click to review & restart, right-click to dismiss"
+                ),
+                version: ver,
+                label: "Restart to update".to_string(),
+                progress: None,
+                filled: true,
+            })
+        }
+        AppUpdateStatus::Available(info) => {
+            let ver = normalize_version_tag(&info.latest_version).to_string();
+            Some(SidebarUpdatePill {
+                tooltip: format!(
+                    "Rainstaller v{ver} available — click to view, right-click to dismiss"
+                ),
+                label: format!("Update v{ver}"),
+                version: ver,
+                progress: None,
+                filled: true,
+            })
+        }
+        _ => None,
     }
 }
 
@@ -106,7 +178,16 @@ pub fn render_sidebar(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let (collapsed, catalog_loading, home_active, settings_active, rows, active_count, active_pct) = {
+    let (
+        collapsed,
+        catalog_loading,
+        home_active,
+        settings_active,
+        rows,
+        active_count,
+        active_pct,
+        update_pill,
+    ) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
         let active_game_id = app.active_game().map(|g| g.id.as_str());
@@ -127,6 +208,10 @@ pub fn render_sidebar(
             })
             .collect();
         let (active_count, active_pct) = ops.active_summary();
+        let update_pill = sidebar_update_pill(
+            &app.app_update_status,
+            app.config.dismissed_update_version.as_deref(),
+        );
         (
             app.sidebar_collapsed,
             app.catalog_loading,
@@ -135,6 +220,7 @@ pub fn render_sidebar(
             rows,
             active_count,
             active_pct,
+            update_pill,
         )
     };
 
@@ -181,6 +267,7 @@ pub fn render_sidebar(
     let toggle_view = view.clone();
     let home_view = view.clone();
     let settings_view = view.clone();
+    let update_view = view.clone();
     let hover = p.hover;
     let hover_strong = p.hover_strong;
     let press = p.press;
@@ -635,16 +722,169 @@ pub fn render_sidebar(
                     )
                 }),
         )
-        .when(show_labels, |this| {
-            this.child(
+        .when(update_pill.is_some() || show_labels, |this| {
+            this.child(if let Some(pill) = update_pill {
+                let open_view = update_view.clone();
+                let dismiss_view = update_view;
+                let dismiss_version = pill.version.clone();
+                let tip = pill.tooltip.clone();
+                let aria = pill.tooltip.clone();
+                let on_accent = p.on_accent;
+                let accent_hover = controls::brighter(accent);
+                let layer = p.layer;
+                let stroke = p.stroke;
+
+                if show_labels {
+                    let filled = pill.filled;
+                    BaseButton::new("sidebar-update-pill")
+                        .accessibility_label(aria)
+                        .relative()
+                        .w_full()
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .rounded(theme::RADIUS_PILL)
+                        .overflow_hidden()
+                        .opacity(reveal)
+                        .cursor_pointer()
+                        .text_color(if filled { on_accent } else { ink })
+                        .when(filled, |b| {
+                            b.bg(accent)
+                                .hover(move |s| s.bg(accent_hover))
+                                .active(|s| s.opacity(0.9))
+                        })
+                        .when(!filled, |b| {
+                            b.bg(layer)
+                                .border_1()
+                                .border_color(stroke)
+                                .hover(move |s| s.bg(hover))
+                                .active(move |s| s.bg(press))
+                                .when_some(pill.progress, |b, progress| {
+                                    b.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(relative(progress))
+                                            .bg(accent.opacity(0.22)),
+                                    )
+                                })
+                        })
+                        .focus_visible(move |s| {
+                            s.shadow(vec![BoxShadow {
+                                color: accent,
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(0.0),
+                                spread_radius: px(2.0),
+                                inset: false,
+                            }])
+                        })
+                        .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                        .on_click(move |_, _, cx| {
+                            open_view.update(cx, |this, cx| {
+                                this.open_update_dialog(UpdateDialogMode::Update, cx);
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let version = dismiss_version.clone();
+                            dismiss_view.update(cx, |this, cx| {
+                                this.dismiss_update_version(version, cx);
+                            });
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h_full()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .child(
+                                    Icon::new(IconName::ArrowDownToLine)
+                                        .size(px(13.0))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.0))
+                                        .font_weight(theme::LABEL_WEIGHT)
+                                        .font_features(theme::tabular())
+                                        .child(pill.label),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    let icon_color = if pill.filled { accent } else { ink };
+                    BaseButton::new("sidebar-update-pill-compact")
+                        .accessibility_label(aria)
+                        .w_full()
+                        .h(px(32.0))
+                        .rounded(theme::RADIUS_CONTROL)
+                        .text_color(icon_color)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(press))
+                        .focus_visible(move |s| {
+                            s.shadow(vec![BoxShadow {
+                                color: accent,
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(0.0),
+                                spread_radius: px(2.0),
+                                inset: false,
+                            }])
+                        })
+                        .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                        .on_click(move |_, _, cx| {
+                            open_view.update(cx, |this, cx| {
+                                this.open_update_dialog(UpdateDialogMode::Update, cx);
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let version = dismiss_version.clone();
+                            dismiss_view.update(cx, |this, cx| {
+                                this.dismiss_update_version(version, cx);
+                            });
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h_full()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_shrink_0()
+                                        .child(
+                                            Icon::new(IconName::ArrowDownToLine)
+                                                .size(px(16.0))
+                                                .text_color(icon_color),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-2.0))
+                                                .right(px(-3.0))
+                                                .size(px(6.0))
+                                                .rounded_full()
+                                                .bg(accent),
+                                        ),
+                                ),
+                        )
+                        .into_any_element()
+                }
+            } else {
                 div()
                     .px(px(NAV_SPACING))
                     .opacity(reveal)
                     .font_family(mono_family)
                     .text_size(px(11.0))
                     .text_color(p.faint)
-                    .child(format!("v{APP_VERSION}")),
-            )
+                    .child(format!("v{APP_VERSION}"))
+                    .into_any_element()
+            })
         })
 }
 
@@ -717,5 +957,96 @@ mod tests {
         assert!(geom.marker_top("game:visible").is_some());
         assert_eq!(geom.marker_top("game:above"), None);
         assert_eq!(geom.marker_top("game:below"), None);
+    }
+
+    #[test]
+    fn sidebar_footer_pill_tracks_downloading_ready_available_and_dismissed() {
+        use rainstaller_core::{AppUpdateStatus, PendingUpdate, UpdateInfo};
+
+        let info = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.5".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let info_016 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "0.1.6".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let pending = PendingUpdate {
+            version: "v0.1.5".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 1024,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: String::new(),
+            published_at: None,
+            release_url: String::new(),
+        };
+
+        assert_eq!(sidebar_update_pill(&AppUpdateStatus::Idle, None), None);
+        assert_eq!(sidebar_update_pill(&AppUpdateStatus::Checking, None), None);
+
+        // Downloading with known total
+        let dl = sidebar_update_pill(
+            &AppUpdateStatus::Downloading {
+                info: info.clone(),
+                downloaded: 42,
+                total: Some(100),
+            },
+            None,
+        )
+        .expect("downloading pill");
+        assert_eq!(dl.version, "0.1.5");
+        assert_eq!(dl.label, "Updating… 42%");
+        assert!(!dl.filled);
+        assert_eq!(dl.progress, Some(0.42));
+        assert!(dl.tooltip.contains("0.1.5"));
+
+        // Downloading with unknown total
+        let dl_unknown = sidebar_update_pill(
+            &AppUpdateStatus::Downloading {
+                info: info.clone(),
+                downloaded: 42,
+                total: None,
+            },
+            None,
+        )
+        .expect("downloading unknown pill");
+        assert_eq!(dl_unknown.label, "Downloading…");
+        assert_eq!(dl_unknown.progress, None);
+        assert!(!dl_unknown.filled);
+
+        // Ready
+        let ready = sidebar_update_pill(&AppUpdateStatus::Ready(pending.clone()), None)
+            .expect("ready pill");
+        assert_eq!(ready.version, "0.1.5");
+        assert_eq!(ready.label, "Restart to update");
+        assert!(ready.filled);
+        assert_eq!(ready.progress, None);
+        assert!(ready.tooltip.contains("0.1.5"));
+
+        // Available
+        let avail = sidebar_update_pill(&AppUpdateStatus::Available(info.clone()), None)
+            .expect("available pill");
+        assert_eq!(avail.version, "0.1.5");
+        assert_eq!(avail.label, "Update v0.1.5");
+        assert!(avail.filled);
+        assert_eq!(avail.progress, None);
+
+        // Dismissed matching version hides pill; newer version resurfaces
+        assert_eq!(
+            sidebar_update_pill(&AppUpdateStatus::Ready(pending), Some("0.1.5")),
+            None
+        );
+        assert_eq!(
+            sidebar_update_pill(&AppUpdateStatus::Available(info), Some("v0.1.5")),
+            None
+        );
+        let newer = sidebar_update_pill(&AppUpdateStatus::Available(info_016), Some("0.1.5"))
+            .expect("newer version resurfaces");
+        assert_eq!(newer.version, "0.1.6");
+        assert_eq!(newer.label, "Update v0.1.6");
     }
 }
