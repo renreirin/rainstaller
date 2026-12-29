@@ -8,6 +8,7 @@ mod home;
 mod inspector;
 mod mod_list;
 mod mod_toolbar;
+mod release_notes;
 mod segmented;
 mod settings;
 mod sidebar;
