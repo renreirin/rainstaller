@@ -282,6 +282,7 @@ impl RainstallerWindow {
                                 cx.notify();
                             });
                         }
+                        CoreEvent::LoadoutProgress { .. } => {}
                         CoreEvent::StateChanged { game_id } => {
                             this.reload_game_state(game_id, cx);
                         }

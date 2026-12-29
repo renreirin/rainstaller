@@ -20,7 +20,7 @@ pub use config::{
     APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, Theme,
     USER_AGENT, WindowBounds, WorkArea, validate_window_bounds,
 };
-pub use deploy::{CoreEvent, DeployEngine, InstallResult, UpdateAllResult};
+pub use deploy::{CoreEvent, DeployEngine, InstallResult, LoadoutApplyResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
 pub use error::{AppError, Result};
 pub use loadout::{
@@ -357,6 +357,15 @@ impl CoreEngine {
         let state = self.state_store.load().await?;
         let gs = state.games.get(game_id).cloned().unwrap_or_default();
         export_game_loadout(&cat, &gs, game_id)
+    }
+
+    pub async fn apply_loadout(
+        &self,
+        plan: &LoadoutPlan,
+        token: CancellationToken,
+    ) -> Result<LoadoutApplyResult> {
+        let cat = self.get_catalog().await?;
+        self.deploy.apply_loadout(&cat, plan, token).await
     }
 
     pub async fn install_mod(

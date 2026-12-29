@@ -23,6 +23,7 @@ use crate::{
     download::{DownloadProgress, Downloader},
     error::{AppError, Result, map_io_error},
     extract::{self, ExtractLimits, ExtractOptions, StagedFile},
+    loadout::LoadoutPlan,
     state::{
         BackupEntry, DeployedFile, GameState, InstalledMod, ModStatus, StateStore, backup_filename,
         normalize_path_key, now_rfc3339,
@@ -61,6 +62,14 @@ pub enum CoreEvent {
         percent: f64,
         message: String,
     },
+    LoadoutProgress {
+        game_id: String,
+        step: usize,
+        total: usize,
+        mod_id: Option<String>,
+        stage: String,
+        message: String,
+    },
     StateChanged {
         game_id: String,
     },
@@ -85,6 +94,18 @@ pub struct UpdateAllResult {
     pub updated: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failed: BTreeMap<String, String>,
+}
+
+/// Result returned by [`DeployEngine::apply_loadout`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadoutApplyResult {
+    pub disabled: Vec<String>,
+    pub installed: Vec<String>,
+    pub updated: Vec<String>,
+    pub enabled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 pub fn rainstaller_dir(game_dir: &Path) -> PathBuf {
@@ -413,6 +434,47 @@ impl DeployEngine {
         });
     }
 
+    fn emit_loadout_progress(
+        &self,
+        game_id: &str,
+        step: usize,
+        total: usize,
+        mod_id: Option<&str>,
+        stage: &str,
+        message: impl Into<String>,
+    ) {
+        self.emit(CoreEvent::LoadoutProgress {
+            game_id: game_id.to_string(),
+            step,
+            total,
+            mod_id: mod_id.map(str::to_string),
+            stage: stage.to_string(),
+            message: message.into(),
+        });
+    }
+
+    async fn clear_vanilla_snapshot_if_needed(&self, game_id: &str) -> Result<()> {
+        let gid = game_id.to_string();
+        let cleared = self
+            .state_store
+            .update(move |cur| {
+                let cur_gs = cur.ensure_game(&gid);
+                if cur_gs.vanilla_snapshot.is_empty() {
+                    Ok(false)
+                } else {
+                    cur_gs.vanilla_snapshot.clear();
+                    Ok(true)
+                }
+            })
+            .await?;
+        if cleared {
+            self.emit(CoreEvent::StateChanged {
+                game_id: game_id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn next_stage_op_id(&self, prefix: &str, _mod_id: &str) -> String {
         let seq = self.next_op_id.fetch_add(1, Ordering::Relaxed);
         let safe_prefix: String = prefix
@@ -562,13 +624,28 @@ impl DeployEngine {
         token: CancellationToken,
     ) -> Result<InstallResult> {
         validate_mod_id_segment(mod_id)?;
-        let (op_token, _op_guard) = self.register_active_op(mod_id, &token);
-        if op_token.is_cancelled() {
+        if token.is_cancelled() {
             return Err(AppError::Cancelled);
         }
 
         let _op_rw = self.try_acquire_op()?;
         let _game_guard = self.game_lock(game_id).await;
+        self.install_mod_locked(cat, game_id, mod_id, &token).await
+    }
+
+    /// Assumes caller holds `_op_rw` (`try_acquire_op`) and `_game_guard` (`game_lock`).
+    async fn install_mod_locked(
+        &self,
+        cat: &Catalog,
+        game_id: &str,
+        mod_id: &str,
+        token: &CancellationToken,
+    ) -> Result<InstallResult> {
+        validate_mod_id_segment(mod_id)?;
+        let (op_token, _op_guard) = self.register_active_op(mod_id, token);
+        if op_token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
 
         let cfg = self.cfg_store.load().await?;
         let state = self.state_store.load().await?;
@@ -2039,6 +2116,318 @@ impl DeployEngine {
         }
 
         Ok(res)
+    }
+
+    pub async fn apply_loadout(
+        &self,
+        cat: &Catalog,
+        plan: &LoadoutPlan,
+        token: CancellationToken,
+    ) -> Result<LoadoutApplyResult> {
+        // Pre-flight blocker validation before touching locks, disk, or state.
+        if !plan.game_in_catalog {
+            return Err(AppError::NotFound {
+                resource: "game".into(),
+                message: format!("game {:?} not found in catalog", plan.game_id),
+            });
+        }
+        if plan.target_mod_ids.is_empty() {
+            return Err(AppError::Validation {
+                message: "loadout contains no catalog mods for this game".into(),
+                details: None,
+            });
+        }
+        if let Some(pair) = plan.internal_conflicts.first() {
+            return Err(AppError::ModConflict {
+                mod_id: pair.mod_a.clone(),
+                conflict_ids: vec![pair.mod_b.clone()],
+            });
+        }
+        if !plan.unsupported_targets.is_empty() {
+            let summary = plan
+                .unsupported_targets
+                .iter()
+                .map(|u| format!("{}: {}", u.mod_id, u.reason))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(AppError::Validation {
+                message: format!("loadout contains unsupported target mod(s): {summary}"),
+                details: None,
+            });
+        }
+        for id in &plan.target_mod_ids {
+            validate_mod_id_segment(id)?;
+        }
+        for item in &plan.disable {
+            validate_mod_id_segment(&item.mod_id)?;
+        }
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+
+        let _op_rw = self.try_acquire_op()?;
+        let _game_guard = self.game_lock(&plan.game_id).await;
+
+        let cfg = self.cfg_store.load().await?;
+        let state = self.state_store.load().await?;
+        let gs = state.games.get(&plan.game_id).cloned().unwrap_or_default();
+
+        let game = find_catalog_game(cat, &plan.game_id)?;
+        let game_dir = self.resolve_game_dir(&cfg, &gs, game).await?;
+
+        if let Some(prev) = gs.deployed_root.as_deref()
+            && Self::has_enabled_mods(&gs)
+            && !same_path_cmp(prev, &game_dir)
+        {
+            return Err(AppError::EnabledModsExist {
+                game_id: plan.game_id.clone(),
+                deployed_root: prev.to_path_buf(),
+                target_root: game_dir,
+            });
+        }
+
+        // Verify all target mods still exist in the current catalog before mutating state.
+        let mut target_mods: Vec<Mod> = Vec::with_capacity(plan.target_mod_ids.len());
+        for id in &plan.target_mod_ids {
+            target_mods.push(find_catalog_mod(cat, &plan.game_id, id)?);
+        }
+
+        if plan.change_count() == 0 {
+            return Ok(LoadoutApplyResult::default());
+        }
+
+        // Filter disables to mods currently installed and enabled (idempotency).
+        let disable_order: Vec<String> = plan
+            .disable
+            .iter()
+            .filter(|item| gs.mods.get(&item.mod_id).is_some_and(|m| m.enabled))
+            .map(|item| item.mod_id.clone())
+            .collect();
+
+        let pending_targets = target_mods
+            .iter()
+            .filter(|cm| match gs.mods.get(&cm.id) {
+                None => true,
+                Some(ex) => ex.version != cm.version || !ex.enabled,
+            })
+            .count();
+
+        if disable_order.is_empty() && pending_targets == 0 {
+            return Ok(LoadoutApplyResult::default());
+        }
+
+        let total = usize::from(!disable_order.is_empty()) + pending_targets;
+        let mut step = 0usize;
+        let mut active_mod_id: Option<String> = None;
+        let mut changed = false;
+        let mut result = LoadoutApplyResult::default();
+
+        let run_res = self
+            .apply_loadout_steps(
+                cat,
+                plan,
+                &cfg,
+                &gs,
+                &game_dir,
+                disable_order,
+                &target_mods,
+                total,
+                &mut step,
+                &mut active_mod_id,
+                &mut changed,
+                &mut result,
+                &token,
+            )
+            .await;
+
+        if changed {
+            if run_res.is_ok() {
+                self.clear_vanilla_snapshot_if_needed(&plan.game_id).await?;
+            } else {
+                let _ = self.clear_vanilla_snapshot_if_needed(&plan.game_id).await;
+            }
+        }
+
+        match run_res {
+            Ok(()) => {
+                self.emit_loadout_progress(
+                    &plan.game_id,
+                    total,
+                    total,
+                    None,
+                    "done",
+                    "Loadout applied",
+                );
+                Ok(result)
+            }
+            Err(err) => {
+                let stage = if matches!(err, AppError::Cancelled) {
+                    "cancelled"
+                } else {
+                    "error"
+                };
+                self.emit_loadout_progress(
+                    &plan.game_id,
+                    step,
+                    total,
+                    active_mod_id.as_deref(),
+                    stage,
+                    err.to_string(),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_loadout_steps(
+        &self,
+        cat: &Catalog,
+        plan: &LoadoutPlan,
+        cfg: &Config,
+        initial_gs: &GameState,
+        game_dir: &Path,
+        disable_order: Vec<String>,
+        target_mods: &[Mod],
+        total: usize,
+        step: &mut usize,
+        active_mod_id: &mut Option<String>,
+        changed: &mut bool,
+        result: &mut LoadoutApplyResult,
+        token: &CancellationToken,
+    ) -> Result<()> {
+        // Phase (a): disable scheduled mods in reverse topological order (never uninstall).
+        if !disable_order.is_empty() {
+            if token.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            *step += 1;
+            *active_mod_id = None;
+            self.emit_loadout_progress(
+                &plan.game_id,
+                *step,
+                total,
+                None,
+                "disabling",
+                format!("Disabling {} mod(s)", disable_order.len()),
+            );
+            let disabled = self
+                .disable_order_locked(
+                    &plan.game_id,
+                    &plan.game_id,
+                    "loadout-disable",
+                    cfg,
+                    initial_gs,
+                    disable_order,
+                    None,
+                    token,
+                )
+                .await?;
+            if !disabled.is_empty() {
+                *changed = true;
+                result.disabled = disabled;
+            }
+        }
+
+        // Phase (b): walk target mods in topological dependency order.
+        for cm in target_mods {
+            *active_mod_id = Some(cm.id.clone());
+            if token.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+
+            let state = self.state_store.load().await?;
+            let cur_gs = state.games.get(&plan.game_id).cloned().unwrap_or_default();
+
+            match cur_gs.mods.get(&cm.id).cloned() {
+                None => {
+                    *step += 1;
+                    self.emit_loadout_progress(
+                        &plan.game_id,
+                        *step,
+                        total,
+                        Some(&cm.id),
+                        "installing",
+                        format!("Installing {}", cm.id),
+                    );
+                    let inst = self
+                        .install_mod_locked(cat, &plan.game_id, &cm.id, token)
+                        .await?;
+                    if !inst.installed.is_empty() {
+                        *changed = true;
+                    }
+                    for id in inst.installed {
+                        if !result.installed.contains(&id) {
+                            result.installed.push(id);
+                        }
+                    }
+                    result.notices.extend(inst.notices);
+                }
+                Some(ex) if ex.version != cm.version => {
+                    *step += 1;
+                    self.emit_loadout_progress(
+                        &plan.game_id,
+                        *step,
+                        total,
+                        Some(&cm.id),
+                        "updating",
+                        format!("Updating {} to {}", cm.id, cm.version),
+                    );
+                    self.update_mod_locked(cat, &plan.game_id, &cm.id, token)
+                        .await?;
+                    *changed = true;
+                    result.updated.push(cm.id.clone());
+
+                    // update_mod_locked updates a disabled mod's payload in place; enable it now.
+                    if !ex.enabled {
+                        let reloaded = self.state_store.load().await?;
+                        let upd_gs = reloaded
+                            .games
+                            .get(&plan.game_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        self.enable_order_locked(
+                            Some(cat),
+                            &plan.game_id,
+                            &cm.id,
+                            "loadout-enable",
+                            &upd_gs,
+                            game_dir,
+                            std::slice::from_ref(&cm.id),
+                            token,
+                        )
+                        .await?;
+                    }
+                }
+                Some(ex) if !ex.enabled => {
+                    *step += 1;
+                    self.emit_loadout_progress(
+                        &plan.game_id,
+                        *step,
+                        total,
+                        Some(&cm.id),
+                        "enabling",
+                        format!("Enabling {}", cm.id),
+                    );
+                    self.enable_order_locked(
+                        Some(cat),
+                        &plan.game_id,
+                        &cm.id,
+                        "loadout-enable",
+                        &cur_gs,
+                        game_dir,
+                        std::slice::from_ref(&cm.id),
+                        token,
+                    )
+                    .await?;
+                    *changed = true;
+                    result.enabled.push(cm.id.clone());
+                }
+                Some(_) => {}
+            }
+        }
+
+        Ok(())
     }
 
     pub async fn uninstall_mod(
@@ -6134,5 +6523,859 @@ mod tests {
         let gs = &st.games[GAME_ID];
         assert!(gs.mods.is_empty());
         assert!(gs.vanilla_snapshot.is_empty());
+    }
+
+    fn make_loadout_catalog(mods: Vec<Mod>) -> Catalog {
+        Catalog {
+            schema_version: 2,
+            catalog_id: "loadout-test".into(),
+            catalog_name: "Loadout Test".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods,
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_full_flow_preserves_extras_and_orders_ops() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let extra_base_zip = make_zip(&[("plugins/extra_base.dll", b"eb")]);
+        let extra_dep_zip = make_zip(&[("plugins/extra_dep.dll", b"ed")]);
+        let miss_base_zip = make_zip(&[("plugins/miss_base.dll", b"mb")]);
+        let miss_plugin_zip = make_zip(&[("plugins/miss_plugin.dll", b"mp")]);
+        let upd_on_v1 = make_zip(&[("plugins/upd_on.dll", b"uon-v1")]);
+        let upd_on_v2 = make_zip(&[("plugins/upd_on.dll", b"uon-v2")]);
+        let upd_off_v1 = make_zip(&[("plugins/upd_off.dll", b"uoff-v1")]);
+        let upd_off_v2 = make_zip(&[("plugins/upd_off.dll", b"uoff-v2")]);
+        let cur_off_zip = make_zip(&[("plugins/cur_off.dll", b"coff")]);
+        let cur_on_zip = make_zip(&[("plugins/cur_on.dll", b"con")]);
+
+        let srv = start_server(vec![
+            ("/extra_base.zip".into(), extra_base_zip.clone()),
+            ("/extra_dep.zip".into(), extra_dep_zip.clone()),
+            ("/miss_base.zip".into(), miss_base_zip.clone()),
+            ("/miss_plugin.zip".into(), miss_plugin_zip.clone()),
+            ("/upd_on_v1.zip".into(), upd_on_v1.clone()),
+            ("/upd_on_v2.zip".into(), upd_on_v2.clone()),
+            ("/upd_off_v1.zip".into(), upd_off_v1.clone()),
+            ("/upd_off_v2.zip".into(), upd_off_v2.clone()),
+            ("/cur_off.zip".into(), cur_off_zip.clone()),
+            ("/cur_on.zip".into(), cur_on_zip.clone()),
+        ])
+        .await;
+
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+        let cat_v1 = make_loadout_catalog(vec![
+            make_archive_mod(
+                "extra_base",
+                "1.0.0",
+                Some("framework"),
+                vec![],
+                url("/extra_base.zip"),
+                &extra_base_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "extra_dep",
+                "1.0.0",
+                Some("plugin"),
+                vec!["extra_base"],
+                url("/extra_dep.zip"),
+                &extra_dep_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "upd_on",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/upd_on_v1.zip"),
+                &upd_on_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "upd_off",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/upd_off_v1.zip"),
+                &upd_off_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "cur_off",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/cur_off.zip"),
+                &cur_off_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "cur_on",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/cur_on.zip"),
+                &cur_on_zip,
+                vec![],
+            ),
+        ]);
+
+        for id in ["extra_dep", "upd_on", "upd_off", "cur_off", "cur_on"] {
+            h.engine
+                .install_mod(&cat_v1, GAME_ID, id, CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("install {id}: {e}"));
+        }
+        for id in ["upd_off", "cur_off"] {
+            h.engine
+                .disable_mod(GAME_ID, id, false, CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("disable {id}: {e}"));
+        }
+
+        let cat_v2 = make_loadout_catalog(vec![
+            make_archive_mod(
+                "miss_base",
+                "1.0.0",
+                Some("framework"),
+                vec![],
+                url("/miss_base.zip"),
+                &miss_base_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "miss_plugin",
+                "1.0.0",
+                Some("plugin"),
+                vec!["miss_base"],
+                url("/miss_plugin.zip"),
+                &miss_plugin_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "upd_on",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                url("/upd_on_v2.zip"),
+                &upd_on_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "upd_off",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                url("/upd_off_v2.zip"),
+                &upd_off_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "cur_off",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/cur_off.zip"),
+                &cur_off_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "cur_on",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/cur_on.zip"),
+                &cur_on_zip,
+                vec![],
+            ),
+        ]);
+
+        let code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec![
+                "miss_plugin".into(),
+                "upd_on".into(),
+                "upd_off".into(),
+                "cur_off".into(),
+                "cur_on".into(),
+            ],
+        };
+        let state = h.state_store.load().await.expect("load state");
+        let plan = plan_loadout(&code, &cat_v2, &state, false);
+        assert!(plan.can_apply());
+
+        let mut rx = h.engine.subscribe_events();
+        let res = h
+            .engine
+            .apply_loadout(&cat_v2, &plan, CancellationToken::new())
+            .await
+            .expect("apply_loadout");
+
+        assert_eq!(res.disabled, vec!["extra_dep", "extra_base"]);
+        assert_eq!(res.installed, vec!["miss_base", "miss_plugin"]);
+        assert_eq!(res.updated, vec!["upd_off", "upd_on"]);
+        assert_eq!(res.enabled, vec!["cur_off"]);
+
+        let mut saw_done = false;
+        let mut saw_state = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                CoreEvent::LoadoutProgress { stage, .. } if stage == "done" => saw_done = true,
+                CoreEvent::StateChanged { game_id } if game_id == GAME_ID => saw_state = true,
+                _ => {}
+            }
+        }
+        assert!(saw_done, "expected done LoadoutProgress event");
+        assert!(saw_state, "expected StateChanged event");
+
+        let after = h.state_store.load().await.expect("state after");
+        let gs = &after.games[GAME_ID];
+        // Zero mods uninstalled: disabled extras remain in state with enabled == false.
+        for extra in ["extra_base", "extra_dep"] {
+            let m = gs.mods.get(extra).expect("extra must not be uninstalled");
+            assert!(!m.enabled, "{extra} should be disabled");
+        }
+        for target in ["miss_base", "miss_plugin", "cur_off", "cur_on"] {
+            assert!(gs.mods[target].enabled, "{target} should be enabled");
+        }
+        for updated in ["upd_on", "upd_off"] {
+            assert_eq!(gs.mods[updated].version, "2.0.0");
+            assert!(gs.mods[updated].enabled, "{updated} should be enabled");
+        }
+        assert_eq!(
+            fs::read(h.game_path.join("plugins/upd_on.dll")).expect("upd_on"),
+            b"uon-v2"
+        );
+        assert_eq!(
+            fs::read(h.game_path.join("plugins/upd_off.dll")).expect("upd_off"),
+            b"uoff-v2"
+        );
+        assert!(!h.game_path.join("plugins/extra_dep.dll").exists());
+        assert!(!h.game_path.join("plugins/extra_base.dll").exists());
+        assert_tmp_clean(&h.game_path);
+
+        let re_plan = plan_loadout(&code, &cat_v2, &after, false);
+        assert_eq!(re_plan.change_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_keep_extra_mods_disables_only_conflicts_and_dependents() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let keep_zip = make_zip(&[("plugins/keep.dll", b"keep")]);
+        let bad_zip = make_zip(&[("plugins/bad.dll", b"bad")]);
+        let child_zip = make_zip(&[("plugins/child.dll", b"child")]);
+        let target_zip = make_zip(&[("plugins/target.dll", b"target")]);
+
+        let srv = start_server(vec![
+            ("/keep.zip".into(), keep_zip.clone()),
+            ("/bad.zip".into(), bad_zip.clone()),
+            ("/child.zip".into(), child_zip.clone()),
+            ("/target.zip".into(), target_zip.clone()),
+        ])
+        .await;
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+
+        let mut target_mod = make_archive_mod(
+            "target",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/target.zip"),
+            &target_zip,
+            vec![],
+        );
+        target_mod.conflicts = vec!["bad_extra".into()];
+        let mut bad_mod = make_archive_mod(
+            "bad_extra",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/bad.zip"),
+            &bad_zip,
+            vec![],
+        );
+        bad_mod.conflicts = vec!["target".into()];
+
+        let cat = make_loadout_catalog(vec![
+            make_archive_mod(
+                "keep_me",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/keep.zip"),
+                &keep_zip,
+                vec![],
+            ),
+            bad_mod,
+            make_archive_mod(
+                "bad_child",
+                "1.0.0",
+                Some("plugin"),
+                vec!["bad_extra"],
+                url("/child.zip"),
+                &child_zip,
+                vec![],
+            ),
+            target_mod,
+        ]);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "keep_me", CancellationToken::new())
+            .await
+            .expect("install keep_me");
+        h.engine
+            .install_mod(&cat, GAME_ID, "bad_child", CancellationToken::new())
+            .await
+            .expect("install bad_child");
+
+        let code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["target".into()],
+        };
+        let state = h.state_store.load().await.expect("load state");
+        let plan = plan_loadout(&code, &cat, &state, true);
+        let res = h
+            .engine
+            .apply_loadout(&cat, &plan, CancellationToken::new())
+            .await
+            .expect("apply_loadout keep_extra");
+
+        assert_eq!(res.disabled, vec!["bad_child", "bad_extra"]);
+        assert_eq!(res.installed, vec!["target"]);
+
+        let gs = &h.state_store.load().await.expect("state").games[GAME_ID];
+        assert!(gs.mods["keep_me"].enabled);
+        assert!(!gs.mods["bad_extra"].enabled);
+        assert!(!gs.mods["bad_child"].enabled);
+        assert!(gs.mods["target"].enabled);
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_missing_game_folder_fails_before_mutating_state() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        // Case A: unset folder.
+        let h_unset = setup_harness().await;
+        let mut cfg = h_unset.cfg_store.load().await.expect("load cfg");
+        cfg.game_folders.clear();
+        h_unset.cfg_store.save(&cfg).await.expect("save cfg");
+
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let srv = start_server(vec![("/a.zip".into(), a_zip.clone())]).await;
+        let cat = make_loadout_catalog(vec![make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/a.zip", srv.addr),
+            &a_zip,
+            vec![],
+        )]);
+        let code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["a".into()],
+        };
+        let plan = plan_loadout(
+            &code,
+            &cat,
+            &h_unset.state_store.load().await.unwrap(),
+            false,
+        );
+        let err = h_unset
+            .engine
+            .apply_loadout(&cat, &plan, CancellationToken::new())
+            .await
+            .expect_err("unset folder must fail");
+        assert!(
+            matches!(err, AppError::GameExeMissing { .. }),
+            "got {err:?}"
+        );
+        assert!(h_unset.state_store.load().await.unwrap().games.is_empty());
+
+        // Case B: previously deployed folder deleted from disk.
+        let h_del = setup_harness().await;
+        let extra_zip = make_zip(&[("plugins/extra.dll", b"extra")]);
+        let srv2 = start_server(vec![
+            ("/a.zip".into(), a_zip.clone()),
+            ("/extra.zip".into(), extra_zip.clone()),
+        ])
+        .await;
+        let cat2 = make_loadout_catalog(vec![
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", srv2.addr),
+                &a_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "extra",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/extra.zip", srv2.addr),
+                &extra_zip,
+                vec![],
+            ),
+        ]);
+        h_del
+            .engine
+            .install_mod(&cat2, GAME_ID, "extra", CancellationToken::new())
+            .await
+            .expect("install extra");
+        h_del
+            .state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID).vanilla_snapshot = vec!["extra".into()];
+                Ok(())
+            })
+            .await
+            .expect("seed snap");
+        let plan2 = plan_loadout(
+            &code,
+            &cat2,
+            &h_del.state_store.load().await.unwrap(),
+            false,
+        );
+        fs::remove_dir_all(&h_del.game_path).expect("delete game folder");
+
+        let err = h_del
+            .engine
+            .apply_loadout(&cat2, &plan2, CancellationToken::new())
+            .await
+            .expect_err("deleted folder must fail");
+        assert!(
+            matches!(err, AppError::GameExeMissing { .. }),
+            "got {err:?}"
+        );
+        let gs = &h_del.state_store.load().await.unwrap().games[GAME_ID];
+        assert!(gs.mods["extra"].enabled, "extra must stay untouched");
+        assert_eq!(gs.vanilla_snapshot, vec!["extra"]);
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_clears_vanilla_snapshot_only_when_state_changes() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[("plugins/a.dll", b"a-v1")]);
+        let a_v2 = make_zip(&[("plugins/a.dll", b"a-v2")]);
+        let b_zip = make_zip(&[("plugins/b.dll", b"b")]);
+        let srv = start_server(vec![
+            ("/a_v1.zip".into(), a_v1.clone()),
+            ("/a_v2.zip".into(), a_v2.clone()),
+            ("/b.zip".into(), b_zip.clone()),
+        ])
+        .await;
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+        let cat_v1 = make_loadout_catalog(vec![
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/a_v1.zip"),
+                &a_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/b.zip"),
+                &b_zip,
+                vec![],
+            ),
+        ]);
+        let cat_v2 = make_loadout_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                url("/a_v2.zip"),
+                &a_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/b.zip"),
+                &b_zip,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a");
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect("install b");
+
+        let seed_snap = |snap: Vec<&str>| {
+            let ss = h.state_store.clone();
+            let snap: Vec<String> = snap.into_iter().map(str::to_string).collect();
+            async move {
+                ss.update(move |s| {
+                    s.ensure_game(GAME_ID).vanilla_snapshot = snap;
+                    Ok(())
+                })
+                .await
+                .expect("seed snap");
+            }
+        };
+
+        // 1. No-op apply (change_count == 0) preserves vanilla_snapshot.
+        seed_snap(vec!["a", "b"]).await;
+        let noop_code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["a".into(), "b".into()],
+        };
+        let noop_plan = plan_loadout(
+            &noop_code,
+            &cat_v1,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        assert_eq!(noop_plan.change_count(), 0);
+        h.engine
+            .apply_loadout(&cat_v1, &noop_plan, CancellationToken::new())
+            .await
+            .expect("noop apply");
+        assert_eq!(
+            h.state_store.load().await.unwrap().games[GAME_ID].vanilla_snapshot,
+            vec!["a", "b"]
+        );
+
+        // 2. Disable-only apply clears vanilla_snapshot.
+        let dis_code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["a".into()],
+        };
+        let dis_plan = plan_loadout(
+            &dis_code,
+            &cat_v1,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        assert_eq!(dis_plan.disable.len(), 1);
+        assert_eq!(dis_plan.change_count(), 1);
+        let res = h
+            .engine
+            .apply_loadout(&cat_v1, &dis_plan, CancellationToken::new())
+            .await
+            .expect("disable-only apply");
+        assert_eq!(res.disabled, vec!["b"]);
+        assert!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .is_empty()
+        );
+
+        // 3. Update-only apply clears vanilla_snapshot.
+        seed_snap(vec!["a"]).await;
+        let upd_plan = plan_loadout(
+            &dis_code,
+            &cat_v2,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        assert_eq!(upd_plan.update_and_enable.len(), 1);
+        assert_eq!(upd_plan.change_count(), 1);
+        let res = h
+            .engine
+            .apply_loadout(&cat_v2, &upd_plan, CancellationToken::new())
+            .await
+            .expect("update-only apply");
+        assert_eq!(res.updated, vec!["a"]);
+        assert!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .is_empty()
+        );
+
+        // 4. Full apply clears vanilla_snapshot.
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect("disable all");
+        assert!(
+            !h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .is_empty()
+        );
+        let full_plan = plan_loadout(
+            &noop_code,
+            &cat_v2,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        h.engine
+            .apply_loadout(&cat_v2, &full_plan, CancellationToken::new())
+            .await
+            .expect("full apply");
+        assert!(
+            h.state_store.load().await.unwrap().games[GAME_ID]
+                .vanilla_snapshot
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_cancel_mid_apply_is_clean_and_reapply_is_idempotent() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let extra_zip = make_zip(&[("plugins/extra.dll", b"extra")]);
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let b_zip = make_zip(&[("plugins/b.dll", b"b")]);
+
+        let fast_srv = start_server(vec![
+            ("/extra.zip".into(), extra_zip.clone()),
+            ("/a.zip".into(), a_zip.clone()),
+            ("/b.zip".into(), b_zip.clone()),
+        ])
+        .await;
+        let slow_srv =
+            start_slow_server("/b.zip".into(), 256 * 1024, Duration::from_millis(25)).await;
+
+        let cat_slow = make_loadout_catalog(vec![
+            make_archive_mod(
+                "extra",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/extra.zip", fast_srv.addr),
+                &extra_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", fast_srv.addr),
+                &a_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/b.zip", slow_srv.addr),
+                &b_zip,
+                vec![],
+            ),
+        ]);
+        let cat_fast = make_loadout_catalog(vec![
+            make_archive_mod(
+                "extra",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/extra.zip", fast_srv.addr),
+                &extra_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a.zip", fast_srv.addr),
+                &a_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/b.zip", fast_srv.addr),
+                &b_zip,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .install_mod(&cat_fast, GAME_ID, "extra", CancellationToken::new())
+            .await
+            .expect("install extra");
+        h.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID).vanilla_snapshot = vec!["extra".into()];
+                Ok(())
+            })
+            .await
+            .expect("seed snapshot");
+
+        let code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["a".into(), "b".into()],
+        };
+        let plan = plan_loadout(
+            &code,
+            &cat_slow,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        let mut rx = h.engine.subscribe_events();
+        let watcher = tokio::spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                if matches!(
+                    ev,
+                    CoreEvent::LoadoutProgress {
+                        mod_id: Some(ref id),
+                        ref stage,
+                        ..
+                    } if id == "b" && stage == "installing"
+                ) {
+                    cancel_trigger.cancel();
+                    break;
+                }
+            }
+        });
+
+        let err = h
+            .engine
+            .apply_loadout(&cat_slow, &plan, cancel)
+            .await
+            .expect_err("mid-apply cancel must fail");
+        watcher.await.expect("watcher");
+        assert!(matches!(err, AppError::Cancelled), "got {err:?}");
+        assert_tmp_clean(&h.game_path);
+
+        let mid = h.state_store.load().await.expect("mid state");
+        let mid_gs = &mid.games[GAME_ID];
+        assert!(!mid_gs.mods["extra"].enabled);
+        assert!(mid_gs.mods["a"].enabled);
+        assert!(!mid_gs.mods.contains_key("b"));
+        assert!(
+            mid_gs.vanilla_snapshot.is_empty(),
+            "partial apply must clear vanilla_snapshot"
+        );
+
+        let re_plan = plan_loadout(&code, &cat_fast, &mid, false);
+        assert_eq!(re_plan.install_and_enable, vec!["b"]);
+        assert!(re_plan.disable.is_empty());
+        let res = h
+            .engine
+            .apply_loadout(&cat_fast, &re_plan, CancellationToken::new())
+            .await
+            .expect("re-apply after cancel");
+        assert_eq!(res.installed, vec!["b"]);
+        assert!(res.disabled.is_empty());
+
+        let done_state = h.state_store.load().await.expect("done state");
+        let done_plan = plan_loadout(&code, &cat_fast, &done_state, false);
+        assert_eq!(done_plan.change_count(), 0);
+        assert!(!done_state.games[GAME_ID].mods["extra"].enabled);
+        assert!(done_state.games[GAME_ID].mods["a"].enabled);
+        assert!(done_state.games[GAME_ID].mods["b"].enabled);
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_rejects_blocker_plans_before_touching_disk() {
+        use crate::loadout::{
+            LoadoutCode, LoadoutConflictPair, LoadoutUnsupportedItem, plan_loadout,
+        };
+
+        let h = setup_harness().await;
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let srv = start_server(vec![("/a.zip".into(), a_zip.clone())]).await;
+        let cat = make_loadout_catalog(vec![make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/a.zip", srv.addr),
+            &a_zip,
+            vec![],
+        )]);
+
+        h.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID).vanilla_snapshot = vec!["sentinel".into()];
+                Ok(())
+            })
+            .await
+            .expect("seed sentinel");
+
+        let base_plan = plan_loadout(
+            &LoadoutCode {
+                game_id: GAME_ID.into(),
+                mod_ids: vec!["a".into()],
+            },
+            &cat,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+
+        let mut conflict_plan = base_plan.clone();
+        conflict_plan.internal_conflicts = vec![LoadoutConflictPair {
+            mod_a: "a".into(),
+            mod_b: "b".into(),
+        }];
+        let err = h
+            .engine
+            .apply_loadout(&cat, &conflict_plan, CancellationToken::new())
+            .await
+            .expect_err("internal_conflicts must fail");
+        assert!(matches!(err, AppError::ModConflict { .. }), "got {err:?}");
+
+        let mut unsupported_plan = base_plan.clone();
+        unsupported_plan.unsupported_targets = vec![LoadoutUnsupportedItem {
+            mod_id: "a".into(),
+            reason: "unsupported strategy".into(),
+        }];
+        let err = h
+            .engine
+            .apply_loadout(&cat, &unsupported_plan, CancellationToken::new())
+            .await
+            .expect_err("unsupported_targets must fail");
+        assert!(matches!(err, AppError::Validation { .. }), "got {err:?}");
+
+        let mut no_game_plan = base_plan.clone();
+        no_game_plan.game_in_catalog = false;
+        let err = h
+            .engine
+            .apply_loadout(&cat, &no_game_plan, CancellationToken::new())
+            .await
+            .expect_err("!game_in_catalog must fail");
+        assert!(matches!(err, AppError::NotFound { .. }), "got {err:?}");
+
+        let mut empty_targets_plan = base_plan;
+        empty_targets_plan.target_mod_ids.clear();
+        let err = h
+            .engine
+            .apply_loadout(&cat, &empty_targets_plan, CancellationToken::new())
+            .await
+            .expect_err("empty target_mod_ids must fail");
+        assert!(matches!(err, AppError::Validation { .. }), "got {err:?}");
+
+        assert!(!h.game_path.join("plugins/a.dll").exists());
+        assert_eq!(
+            h.state_store.load().await.unwrap().games[GAME_ID].vanilla_snapshot,
+            vec!["sentinel"]
+        );
     }
 }
