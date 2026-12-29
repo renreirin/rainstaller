@@ -28,7 +28,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge,
     controls::{self, StateTone},
-    game_header, home, inspector, mod_list, mod_toolbar, settings, sidebar,
+    game_header, home, inspector, loadout_dialog, mod_list, mod_toolbar, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutAction, GlobalShortcutInput, ModFilter, ModListDown, ModListInspect,
@@ -60,11 +60,14 @@ pub struct RainstallerWindow {
     pub ops: Entity<OpsModel>,
     pub search_input: Entity<InputState>,
     pub catalog_url_input: Entity<InputState>,
+    pub loadout_code_input: Entity<InputState>,
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
     pub inspector_files_open: bool,
     pub active_dialog_id: Option<DialogId>,
     pub update_dialog_id: Option<DialogId>,
+    pub import_loadout_dialog_id: Option<DialogId>,
+    loadout_apply_cancel: Option<CancellationToken>,
     app_update_cancel: Option<CancellationToken>,
     auto_update_stop: CancellationToken,
     _auto_update_guard: DropGuard,
@@ -176,6 +179,8 @@ impl RainstallerWindow {
             input.set_value(initial_url, window, cx);
             input
         });
+        let loadout_code_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Paste RAIN1-… share code"));
         let list_scroll = UniformListScrollHandle::new();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -192,6 +197,9 @@ impl RainstallerWindow {
                 if let Some(token) = this.app_update_cancel.take() {
                     token.cancel();
                 }
+                if let Some(token) = this.loadout_apply_cancel.take() {
+                    token.cancel();
+                }
                 this.record_window_bounds(window);
                 this.flush_window_bounds(cx, true);
             });
@@ -206,11 +214,13 @@ impl RainstallerWindow {
         }));
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_in(&app, window, |this, app, window, cx| {
-            let (needs_pending_sync, needs_update_sync) = {
+            let (needs_pending_sync, needs_update_sync, needs_loadout_sync) = {
                 let model = app.read(cx);
                 (
                     model.pending_dialog.is_some() != this.active_dialog_id.is_some(),
                     model.update_dialog.is_some() != this.update_dialog_id.is_some(),
+                    model.import_loadout_dialog.is_some()
+                        != this.import_loadout_dialog_id.is_some(),
                 )
             };
             if needs_pending_sync {
@@ -223,6 +233,12 @@ impl RainstallerWindow {
                 let entity = cx.entity();
                 window.defer(cx, move |window, cx| {
                     update_dialog::sync_update_dialog(entity, window, cx);
+                });
+            }
+            if needs_loadout_sync {
+                let entity = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    loadout_dialog::sync_import_loadout_dialog(entity, window, cx);
                 });
             }
         }));
@@ -255,6 +271,16 @@ impl RainstallerWindow {
                 }
             },
         ));
+        subscriptions.push(cx.subscribe_in(
+            &loadout_code_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    this.on_loadout_input_changed(value, cx);
+                }
+            },
+        ));
 
         let event_rx = bridge::bridge_core_events(&engine);
         let event_task = cx.spawn(async move |this, cx| {
@@ -282,7 +308,42 @@ impl RainstallerWindow {
                                 cx.notify();
                             });
                         }
-                        CoreEvent::LoadoutProgress { .. } => {}
+                        CoreEvent::LoadoutProgress {
+                            game_id,
+                            step,
+                            total,
+                            mod_id,
+                            stage,
+                            message,
+                        } => {
+                            let cancelled = this
+                                .loadout_apply_cancel
+                                .as_ref()
+                                .is_some_and(CancellationToken::is_cancelled);
+                            this.app.update(cx, |app, cx| {
+                                let Some(dlg) = app.import_loadout_dialog.as_mut() else {
+                                    return;
+                                };
+                                if !dlg.applying || cancelled {
+                                    return;
+                                }
+                                if dlg
+                                    .decoded
+                                    .as_ref()
+                                    .is_some_and(|decoded| decoded.game_id != game_id)
+                                {
+                                    return;
+                                }
+                                dlg.progress = Some(state::LoadoutProgressState {
+                                    step,
+                                    total,
+                                    mod_id,
+                                    stage,
+                                    message,
+                                });
+                                cx.notify();
+                            });
+                        }
                         CoreEvent::StateChanged { game_id } => {
                             this.reload_game_state(game_id, cx);
                         }
@@ -481,11 +542,14 @@ impl RainstallerWindow {
             ops,
             search_input,
             catalog_url_input,
+            loadout_code_input,
             list_scroll,
             focus_handle,
             inspector_files_open: false,
             active_dialog_id: None,
             update_dialog_id: None,
+            import_loadout_dialog_id: None,
+            loadout_apply_cancel: None,
             app_update_cancel: None,
             auto_update_stop,
             _auto_update_guard: auto_update_guard,
@@ -639,6 +703,7 @@ impl RainstallerWindow {
     fn is_dialog_open(&self, window: &mut Window, cx: &mut App) -> bool {
         self.active_dialog_id.is_some()
             || self.update_dialog_id.is_some()
+            || self.import_loadout_dialog_id.is_some()
             || self.app.read(cx).is_dialog_open()
             || window.has_active_dialog(cx)
     }
@@ -646,6 +711,7 @@ impl RainstallerWindow {
     fn is_text_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.search_input.focus_handle(cx).is_focused(window)
             || self.catalog_url_input.focus_handle(cx).is_focused(window)
+            || self.loadout_code_input.focus_handle(cx).is_focused(window)
     }
 
     fn dispatch_global_shortcut(
@@ -2303,10 +2369,292 @@ impl RainstallerWindow {
         }
     }
 
-    pub fn open_import_loadout_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn loadout_apply_cancel_active(&self) -> bool {
+        self.loadout_apply_cancel.is_some()
+    }
+
+    pub fn open_import_loadout_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loadout_apply_cancel.is_some() {
+            return;
+        }
+        self.loadout_code_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
         self.app.update(cx, |app, cx| {
             app.import_loadout_dialog = Some(state::ImportLoadoutState::default());
             cx.notify();
+        });
+        if self.import_loadout_dialog_id.is_some() {
+            let input = self.loadout_code_input.clone();
+            window.defer(cx, move |window, cx| {
+                input.focus_handle(cx).focus(window, cx);
+            });
+        }
+    }
+
+    pub fn dismiss_import_loadout_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.loadout_apply_cancel.is_some()
+            || self
+                .app
+                .read(cx)
+                .import_loadout_dialog
+                .as_ref()
+                .is_some_and(|d| d.applying)
+        {
+            return;
+        }
+        self.app.update(cx, |app, cx| {
+            if app.import_loadout_dialog.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn on_loadout_input_changed(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.loadout_apply_cancel.is_some() {
+            return;
+        }
+        self.app.update(cx, |app, cx| {
+            let Some(dlg) = app.import_loadout_dialog.as_mut() else {
+                return;
+            };
+            if dlg.applying {
+                return;
+            }
+            dlg.input_text = value.clone();
+            dlg.apply_error = None;
+            if value.trim().is_empty() {
+                dlg.decoded = None;
+                dlg.decode_error = None;
+            } else {
+                match rainstaller_core::decode_loadout(&value) {
+                    Ok(code) => {
+                        dlg.decoded = Some(code);
+                        dlg.decode_error = None;
+                    }
+                    Err(err) => {
+                        dlg.decoded = None;
+                        dlg.decode_error = Some(loadout_dialog::friendly_decode_error(&err));
+                    }
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn paste_loadout_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loadout_apply_cancel.is_some()
+            || self
+                .app
+                .read(cx)
+                .import_loadout_dialog
+                .as_ref()
+                .is_some_and(|d| d.applying)
+        {
+            return;
+        }
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        if let Some(text) = text
+            && !text.trim().is_empty()
+        {
+            self.loadout_code_input.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+            });
+            self.on_loadout_input_changed(text, cx);
+        } else {
+            self.app.update(cx, |app, cx| {
+                if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                    dlg.decode_error = Some(
+                        "Clipboard does not contain a loadout code. Copy a RAIN1-… code and try again."
+                            .to_string(),
+                    );
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub fn set_loadout_keep_extra(&mut self, keep_extra: bool, cx: &mut Context<Self>) {
+        if self.loadout_apply_cancel.is_some() {
+            return;
+        }
+        self.app.update(cx, |app, cx| {
+            let Some(dlg) = app.import_loadout_dialog.as_mut() else {
+                return;
+            };
+            if dlg.applying {
+                return;
+            }
+            dlg.keep_extra_mods = keep_extra;
+            dlg.apply_error = None;
+            cx.notify();
+        });
+    }
+
+    pub fn apply_import_loadout(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.loadout_apply_cancel.is_some() {
+            return;
+        }
+        let Some((plan, game_name)) = ({
+            let app = self.app.read(cx);
+            let ops = self.ops.read(cx);
+            let dlg = app.import_loadout_dialog.as_ref();
+            let decoded = dlg.and_then(|d| d.decoded.as_ref());
+            let keep_extra = dlg.is_some_and(|d| d.keep_extra_mods);
+            match (decoded, app.catalog.as_ref()) {
+                (Some(code), Some(catalog)) => {
+                    let plan_state = loadout_dialog::build_state_for_plan(app, &code.game_id);
+                    let plan =
+                        rainstaller_core::plan_loadout(code, catalog, &plan_state, keep_extra);
+                    let folder_ok = app.folder_info(&plan.game_id).is_verified();
+                    let busy =
+                        ops.has_active_game_op(&plan.game_id) || ops.is_launching(&plan.game_id);
+                    if plan.can_apply() && folder_ok && !busy {
+                        let name = catalog
+                            .games
+                            .iter()
+                            .find(|g| g.id == plan.game_id)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_else(|| plan.game_id.clone());
+                        Some((plan, name))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+
+        let target_game_id = plan.game_id.clone();
+        let total = plan.change_count();
+        let token = CancellationToken::new();
+        self.loadout_apply_cancel = Some(token.clone());
+        self.app.update(cx, |app, cx| {
+            if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                dlg.applying = true;
+                dlg.apply_error = None;
+                dlg.progress = Some(state::LoadoutProgressState {
+                    step: 0,
+                    total,
+                    mod_id: None,
+                    stage: "preparing".to_string(),
+                    message: "Preparing loadout…".to_string(),
+                });
+                cx.notify();
+            }
+        });
+
+        let engine = self.engine(cx);
+        let plan_for_bg = plan;
+        let window_handle = self.window_handle;
+        let rx =
+            bridge::spawn_tokio(async move { engine.apply_loadout(&plan_for_bg, token).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.recv().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.loadout_apply_cancel = None;
+                    this.reload_game_state(target_game_id, cx);
+                    this.app.update(cx, |app, cx| {
+                        if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                            dlg.applying = false;
+                            dlg.progress = None;
+                            dlg.apply_error = Some(
+                                "Loadout apply stopped unexpectedly. Review your mod list and try again."
+                                    .to_string(),
+                            );
+                            cx.notify();
+                        }
+                    });
+                });
+                return;
+            };
+
+            let mut need_select = false;
+            let switch_game_id = target_game_id.clone();
+            let _ = this.update(cx, |this, cx| {
+                this.loadout_apply_cancel = None;
+                match result {
+                    Ok(ref res) => {
+                        need_select = this.app.update(cx, |app, cx| {
+                            app.import_loadout_dialog = None;
+                            let switch = app.active_view != WorkspaceView::Game
+                                || app.selected_game_id.as_deref() != Some(target_game_id.as_str());
+                            cx.notify();
+                            switch
+                        });
+                        if !need_select {
+                            this.reload_game_state(target_game_id.clone(), cx);
+                        }
+                        push_toast(
+                            this.window_handle,
+                            Notification::success(loadout_dialog::format_apply_loadout_toast(
+                                &game_name, res,
+                            )),
+                            cx,
+                        );
+                    }
+                    Err(AppError::Cancelled) => {
+                        this.reload_game_state(target_game_id, cx);
+                        this.app.update(cx, |app, cx| {
+                            if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                                dlg.applying = false;
+                                dlg.progress = None;
+                                dlg.apply_error = Some(
+                                    "Loadout apply cancelled. Any completed steps were kept — apply again to finish."
+                                        .to_string(),
+                                );
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        this.reload_game_state(target_game_id, cx);
+                        this.app.update(cx, |app, cx| {
+                            if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                                dlg.applying = false;
+                                dlg.progress = None;
+                                dlg.apply_error = Some(err.to_string());
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            });
+
+            if need_select {
+                let this_for_switch = this.clone();
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this_for_switch.update(cx, |this, cx| {
+                        this.select_game(switch_game_id, window, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_import_loadout(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.loadout_apply_cancel.as_ref() else {
+            return;
+        };
+        token.cancel();
+        self.app.update(cx, |app, cx| {
+            if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                if let Some(progress) = dlg.progress.as_mut() {
+                    progress.message = "Cancelling…".to_string();
+                } else {
+                    dlg.progress = Some(state::LoadoutProgressState {
+                        step: 0,
+                        total: 0,
+                        mod_id: None,
+                        stage: "cancelling".to_string(),
+                        message: "Cancelling…".to_string(),
+                    });
+                }
+                cx.notify();
+            }
         });
     }
 
