@@ -4,9 +4,11 @@ use std::{
 };
 
 use gpui_kit::{App, KeyBinding};
+#[cfg(test)]
+use rainstaller_core::UpdateInfo;
 use rainstaller_core::{
-    Catalog, CatalogMeta, CatalogSource, Config, CoreEngine, DetectResult, DownloadProgress, Game,
-    GameState, InstalledMod, ModStatus, UpdateInfo, VerifyResult,
+    AppUpdateStatus, AppliedUpdate, Catalog, CatalogMeta, CatalogSource, Config, CoreEngine,
+    DetectResult, DownloadProgress, Game, GameState, InstalledMod, ModStatus, VerifyResult,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -361,13 +363,47 @@ pub enum PendingDialog {
     },
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct AppUpdateState {
-    pub checking: bool,
-    pub applying: bool,
-    pub info: Option<UpdateInfo>,
-    pub progress: Option<DownloadProgress>,
-    pub error: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateDialogMode {
+    Update,
+    // Constructed by the post-update `--updated` startup flow in Task 6.
+    #[allow(dead_code)]
+    WhatsNew(AppliedUpdate),
+}
+
+/// Strips surrounding whitespace and leading `v`/`V` prefixes so `"v0.1.5"` and `"0.1.5"` match.
+pub fn normalize_version_tag(raw: &str) -> &str {
+    raw.trim().trim_start_matches(['v', 'V']).trim()
+}
+
+/// Returns `true` iff `dismissed` matches `version` after normalizing leading `v`/`V`.
+pub fn is_update_dismissed(dismissed: Option<&str>, version: &str) -> bool {
+    let Some(dismissed) = dismissed else {
+        return false;
+    };
+    let d = normalize_version_tag(dismissed);
+    let v = normalize_version_tag(version);
+    !d.is_empty() && !v.is_empty() && d.eq_ignore_ascii_case(v)
+}
+
+/// Determines whether the sidebar update pill should be shown for the current update status.
+// Consumed by the sidebar update pill in Task 6.
+#[allow(dead_code)]
+pub fn should_show_update_pill(status: &AppUpdateStatus, dismissed: Option<&str>) -> bool {
+    match status {
+        AppUpdateStatus::Available(info) => {
+            info.has_update && !is_update_dismissed(dismissed, &info.latest_version)
+        }
+        AppUpdateStatus::Downloading { info, .. } => {
+            !is_update_dismissed(dismissed, &info.latest_version)
+        }
+        AppUpdateStatus::Ready(pending) => !is_update_dismissed(dismissed, &pending.version),
+        AppUpdateStatus::Idle
+        | AppUpdateStatus::Checking
+        | AppUpdateStatus::UpToDate { .. }
+        | AppUpdateStatus::Installing
+        | AppUpdateStatus::Failed { .. } => false,
+    }
 }
 
 pub struct AppModel {
@@ -396,8 +432,12 @@ pub struct AppModel {
     pub sidebar_collapsed: bool,
     pub verify_results: BTreeMap<String, VerifyResult>,
     pub pending_dialog: Option<PendingDialog>,
+    pub update_dialog: Option<UpdateDialogMode>,
     pub updating_all: bool,
-    pub app_update: AppUpdateState,
+    pub app_update_status: AppUpdateStatus,
+    // Read by the once-per-version toast gate in Task 6.
+    #[allow(dead_code)]
+    pub announced_update_version: Option<String>,
 }
 
 impl AppModel {
@@ -428,9 +468,15 @@ impl AppModel {
             sidebar_collapsed: false,
             verify_results: BTreeMap::new(),
             pending_dialog: None,
+            update_dialog: None,
             updating_all: false,
-            app_update: AppUpdateState::default(),
+            app_update_status: AppUpdateStatus::default(),
+            announced_update_version: None,
         }
+    }
+
+    pub fn is_dialog_open(&self) -> bool {
+        self.pending_dialog.is_some() || self.update_dialog.is_some()
     }
 
     pub fn games(&self) -> &[Game] {
@@ -2161,5 +2207,205 @@ mod tests {
             ),
             Some(ModRowKeyAction::Inspect("a-lib".into()))
         );
+    }
+
+    #[test]
+    fn dismissed_version_hides_only_matching_version_and_resurfaces_on_newer_release() {
+        assert_eq!(normalize_version_tag("v0.1.5"), "0.1.5");
+        assert_eq!(normalize_version_tag("  V0.1.5  "), "0.1.5");
+        assert_eq!(normalize_version_tag("0.1.5"), "0.1.5");
+        assert_eq!(normalize_version_tag("vv0.1.5"), "0.1.5");
+        assert_eq!(normalize_version_tag("   "), "");
+
+        assert!(!is_update_dismissed(None, "v0.1.5"));
+        assert!(!is_update_dismissed(Some(""), "v0.1.5"));
+        assert!(is_update_dismissed(Some("0.1.5"), "v0.1.5"));
+        assert!(is_update_dismissed(Some("v0.1.5"), "0.1.5"));
+        assert!(!is_update_dismissed(Some("v0.1.5"), "v0.1.6"));
+
+        let info_015 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.5".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let info_016 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "0.1.6".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let info_no_update = UpdateInfo {
+            current_version: "0.1.5".into(),
+            latest_version: "0.1.5".into(),
+            has_update: false,
+            ..Default::default()
+        };
+        let pending_015 = rainstaller_core::PendingUpdate {
+            version: "0.1.5".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 1024,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: String::new(),
+            published_at: None,
+            release_url: String::new(),
+        };
+        let pending_016 = rainstaller_core::PendingUpdate {
+            version: "v0.1.6".into(),
+            ..pending_015.clone()
+        };
+
+        assert!(should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Available(info_015.clone()),
+            None
+        ));
+        assert!(!should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Available(info_no_update),
+            None
+        ));
+        assert!(!should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Available(info_015.clone()),
+            Some("0.1.5")
+        ));
+        assert!(should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Available(info_016.clone()),
+            Some("0.1.5")
+        ));
+
+        assert!(should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Downloading {
+                info: info_015.clone(),
+                downloaded: 10,
+                total: Some(100),
+            },
+            None
+        ));
+        assert!(!should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Downloading {
+                info: info_015,
+                downloaded: 10,
+                total: Some(100),
+            },
+            Some("v0.1.5")
+        ));
+        assert!(should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Downloading {
+                info: info_016,
+                downloaded: 10,
+                total: Some(100),
+            },
+            Some("v0.1.5")
+        ));
+
+        assert!(should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Ready(pending_015.clone()),
+            None
+        ));
+        assert!(!should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Ready(pending_015),
+            Some("v0.1.5")
+        ));
+        assert!(should_show_update_pill(
+            &rainstaller_core::AppUpdateStatus::Ready(pending_016),
+            Some("v0.1.5")
+        ));
+
+        for hidden in [
+            rainstaller_core::AppUpdateStatus::Idle,
+            rainstaller_core::AppUpdateStatus::Checking,
+            rainstaller_core::AppUpdateStatus::UpToDate { checked_at: None },
+            rainstaller_core::AppUpdateStatus::Installing,
+            rainstaller_core::AppUpdateStatus::Failed {
+                message: "boom".into(),
+                retryable_info: None,
+            },
+        ] {
+            assert!(!should_show_update_pill(&hidden, None));
+        }
+    }
+
+    #[test]
+    fn update_dialog_counts_as_open_dialog_blocking_mod_row_shortcuts() {
+        let dir = std::env::temp_dir().join(format!(
+            "rainstaller-update-dlg-test-{}",
+            std::process::id()
+        ));
+        let engine = CoreEngine::with_base_dir(dir.clone()).expect("engine");
+        let mut model = AppModel::new(engine);
+        let visible = vec!["m1".to_string(), "m2".to_string()];
+
+        assert!(!model.is_dialog_open());
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Space,
+                WorkspaceView::Game,
+                false,
+                model.is_dialog_open(),
+                true,
+                &visible,
+                Some("m1"),
+            ),
+            Some(ModRowKeyAction::ToggleOrInstall("m1".into()))
+        );
+
+        model.update_dialog = Some(UpdateDialogMode::Update);
+        assert!(model.is_dialog_open());
+        for key in [
+            ModRowKeyInput::Up,
+            ModRowKeyInput::Down,
+            ModRowKeyInput::Space,
+            ModRowKeyInput::Enter,
+        ] {
+            assert_eq!(
+                resolve_mod_row_key(
+                    key,
+                    WorkspaceView::Game,
+                    false,
+                    model.is_dialog_open(),
+                    true,
+                    &visible,
+                    Some("m1"),
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Game,
+                false,
+                model.is_dialog_open(),
+                &[],
+                Some("g1"),
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Game,
+                false,
+                model.is_dialog_open(),
+                &[],
+                Some("g1"),
+                true,
+            ),
+            None
+        );
+
+        model.update_dialog = Some(UpdateDialogMode::WhatsNew(
+            rainstaller_core::AppliedUpdate {
+                version: "0.1.5".into(),
+                notes: "Hello".into(),
+                published_at: None,
+            },
+        ));
+        assert!(model.is_dialog_open());
+
+        model.update_dialog = None;
+        assert!(!model.is_dialog_open());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

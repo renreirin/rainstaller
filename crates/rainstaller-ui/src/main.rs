@@ -14,6 +14,7 @@ mod settings;
 mod sidebar;
 mod state;
 mod theme;
+mod update_dialog;
 mod window;
 
 use std::borrow::Cow;

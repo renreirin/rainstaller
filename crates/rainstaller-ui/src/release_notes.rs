@@ -1,6 +1,3 @@
-// Wired into Settings and the post-update What's New dialog in Task 5.
-#![allow(dead_code)]
-
 use std::borrow::Cow;
 
 use gpui_kit::{

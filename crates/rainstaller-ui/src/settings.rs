@@ -13,13 +13,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rainstaller_core::{APP_VERSION, CatalogSource, DEFAULT_CATALOG_URL};
+use rainstaller_core::{APP_VERSION, AppUpdateStatus, CatalogSource, DEFAULT_CATALOG_URL};
 
 use crate::{
     controls::{self, StateTone, Tone},
-    mod_list, segmented,
-    state::{AppModel, format_bytes, format_eta, format_speed, format_version},
+    mod_list, release_notes, segmented,
+    state::{AppModel, OpsModel, UpdateDialogMode, format_bytes, normalize_version_tag},
     theme::{self, BackdropMode, ShellPalette, ThemePreference},
+    update_dialog::{self, UpdatePrimaryAction},
     window::RainstallerWindow,
 };
 
@@ -112,19 +113,76 @@ fn setting_card(
         .into_any_element()
 }
 
+fn toggle_row(
+    icon: IconName,
+    title: &'static str,
+    desc: &'static str,
+    toggle: AnyElement,
+    divider: bool,
+    p: &ShellPalette,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .min_h(px(62.0))
+        .px(px(16.0))
+        .py(px(12.0))
+        .gap(px(16.0))
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .when(divider, |this| this.border_t_1().border_color(p.stroke))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w(px(180.0))
+                .gap(px(16.0))
+                .items_center()
+                .child(
+                    div()
+                        .w(px(20.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(20.0)).text_color(p.ink)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .text_color(p.ink)
+                                .child(title),
+                        )
+                        .child(div().text_size(px(12.0)).text_color(p.muted).child(desc)),
+                ),
+        )
+        .child(toggle)
+        .into_any_element()
+}
+
 pub fn render_settings(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
+    ops_entity: &Entity<OpsModel>,
     catalog_url_input: &Entity<InputState>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let input_url = catalog_url_input.read(cx).value().to_string();
+    let active_ops = ops_entity.read(cx).active_summary().0;
     let (
         current_pref,
         requested,
         effective,
         animations_enabled,
+        auto_check_updates,
+        auto_download_updates,
+        show_whats_new,
         game_rows,
         game_count,
         mod_count,
@@ -134,7 +192,7 @@ pub fn render_settings(
         catalog_error,
         offline_error,
         saved_url,
-        app_update,
+        app_update_status,
     ) = {
         let app = app_entity.read(cx);
         let games = app.games();
@@ -162,6 +220,9 @@ pub fn render_settings(
             app.requested_backdrop,
             app.effective_backdrop,
             app.animations_enabled,
+            app.config.auto_check_updates,
+            app.config.auto_download_updates,
+            app.config.show_whats_new,
             game_rows,
             game_count,
             mod_count,
@@ -171,12 +232,36 @@ pub fn render_settings(
             app.catalog_error.clone(),
             app.offline_error.clone(),
             app.config.catalog_url.clone(),
-            app.app_update.clone(),
+            app.app_update_status.clone(),
         )
     };
 
     let med = theme::transition_med();
-    let has_update_info = app_update.info.as_ref().is_some_and(|i| i.has_update);
+    let has_update_details = match &app_update_status {
+        AppUpdateStatus::Available(info) => info.has_update,
+        AppUpdateStatus::Downloading { .. }
+        | AppUpdateStatus::Ready(_)
+        | AppUpdateStatus::Failed {
+            retryable_info: Some(_),
+            ..
+        } => true,
+        AppUpdateStatus::Idle
+        | AppUpdateStatus::Checking
+        | AppUpdateStatus::UpToDate { .. }
+        | AppUpdateStatus::Installing
+        | AppUpdateStatus::Failed {
+            retryable_info: None,
+            ..
+        } => false,
+    };
+    let is_downloading = matches!(app_update_status, AppUpdateStatus::Downloading { .. });
+    let is_checking = matches!(app_update_status, AppUpdateStatus::Checking);
+    let is_installing = matches!(app_update_status, AppUpdateStatus::Installing);
+    let update_error_msg = match &app_update_status {
+        AppUpdateStatus::Failed { message, .. } => Some(message.clone()),
+        _ => None,
+    };
+
     let cat_err_t = transition(
         ("settings-cat-err", "fade"),
         if catalog_error.is_some() {
@@ -203,7 +288,7 @@ pub fn render_settings(
     .clamp(0.0, 1.0);
     let upd_avail_t = transition(
         ("settings-upd-avail", "fade"),
-        if has_update_info { 1.0_f32 } else { 0.0_f32 },
+        if has_update_details { 1.0_f32 } else { 0.0_f32 },
         med.clone(),
         window,
         cx,
@@ -211,11 +296,7 @@ pub fn render_settings(
     .clamp(0.0, 1.0);
     let upd_prog_t = transition(
         ("settings-upd-prog", "fade"),
-        if app_update.applying {
-            1.0_f32
-        } else {
-            0.0_f32
-        },
+        if is_downloading { 1.0_f32 } else { 0.0_f32 },
         med.clone(),
         window,
         cx,
@@ -223,7 +304,7 @@ pub fn render_settings(
     .clamp(0.0, 1.0);
     let upd_err_t = transition(
         ("settings-upd-err", "fade"),
-        if app_update.error.is_some() {
+        if update_error_msg.is_some() {
             1.0_f32
         } else {
             0.0_f32
@@ -748,77 +829,209 @@ pub fn render_settings(
             )
         });
 
-    let check_update_view = view.clone();
-    let apply_update_view = view.clone();
-    let cancel_update_view = view.clone();
-    let update_info = app_update.info.as_ref().filter(|i| i.has_update);
-    let up_to_date =
-        !app_update.checking && app_update.info.as_ref().is_some_and(|i| !i.has_update);
-    let update_progress = app_update.progress.as_ref();
-    let update_pct = update_progress
-        .map(|prog| {
-            if prog.percent.is_finite() {
-                prog.percent.clamp(0.0, 100.0)
-            } else {
-                0.0
-            }
-        })
-        .unwrap_or(0.0);
-    let update_status = match update_progress {
-        Some(_) if update_pct >= 100.0 => "Verifying checksum & preparing restart…".to_string(),
-        Some(prog) if prog.total_bytes > 0 => format!(
-            "Downloading update… {}% · {} / {} · {} · {}",
-            update_pct.round() as u32,
-            format_bytes(prog.bytes_downloaded),
-            format_bytes(prog.total_bytes),
-            format_speed(prog.speed_bytes_per_sec),
-            format_eta(prog.eta_seconds),
-        ),
-        Some(prog) => format!(
-            "Downloading update… {} · {}",
-            format_bytes(prog.bytes_downloaded),
-            format_speed(prog.speed_bytes_per_sec),
-        ),
-        None => "Preparing download…".to_string(),
-    };
-    let update_notes_preview = update_info.and_then(|info| {
-        let trimmed = info.notes.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let mut chars = trimmed.chars();
-        let preview: String = chars.by_ref().take(600).collect();
-        if chars.next().is_some() {
-            Some(format!("{preview}…"))
-        } else {
-            Some(preview)
-        }
-    });
+    let auto_check_view = view.clone();
+    let auto_download_view = view.clone();
+    let whats_new_view = view.clone();
+    let updates_card = v_flex()
+        .rounded(theme::RADIUS_CARD)
+        .bg(p.layer)
+        .border_1()
+        .border_color(p.stroke)
+        .overflow_hidden()
+        .child(toggle_row(
+            IconName::RefreshCw,
+            "Check for updates on startup",
+            "Automatically check GitHub Releases for newer Rainstaller versions",
+            controls::toggle(
+                "settings-auto-check-updates",
+                "Toggle check for updates on startup",
+                auto_check_updates,
+                false,
+                move |enabled, _, cx| {
+                    auto_check_view.update(cx, |this, cx| {
+                        this.set_auto_check_updates(enabled, cx);
+                    });
+                },
+                window,
+                cx,
+            ),
+            false,
+            &p,
+        ))
+        .child(toggle_row(
+            IconName::Download,
+            "Download updates in the background",
+            "Download and SHA-256 verify updates so they are ready on restart",
+            controls::toggle(
+                "settings-auto-download-updates",
+                "Toggle download updates in the background",
+                auto_download_updates,
+                false,
+                move |enabled, _, cx| {
+                    auto_download_view.update(cx, |this, cx| {
+                        this.set_auto_download_updates(enabled, cx);
+                    });
+                },
+                window,
+                cx,
+            ),
+            true,
+            &p,
+        ))
+        .child(toggle_row(
+            IconName::Sparkles,
+            "Show What's New after updating",
+            "Display release notes the first time Rainstaller opens after an update",
+            controls::toggle(
+                "settings-show-whats-new",
+                "Toggle show What's New after updating",
+                show_whats_new,
+                false,
+                move |enabled, _, cx| {
+                    whats_new_view.update(cx, |this, cx| {
+                        this.set_show_whats_new(enabled, cx);
+                    });
+                },
+                window,
+                cx,
+            ),
+            true,
+            &p,
+        ));
 
-    let about_state_pill = if app_update.checking {
-        Some(controls::state_pill(
+    let check_update_view = view.clone();
+    let open_notes_view = view.clone();
+    let primary_action_view = view.clone();
+    let primary_action = if has_update_details || is_installing {
+        update_dialog::resolve_update_primary_action(&app_update_status, active_ops)
+    } else {
+        UpdatePrimaryAction::None
+    };
+
+    let about_state_pill = match &app_update_status {
+        AppUpdateStatus::Idle => None,
+        AppUpdateStatus::Checking => Some(controls::state_pill(
             "about-upd-spin",
             "Checking…",
             StateTone::Busy,
             &p,
-        ))
-    } else if up_to_date {
-        Some(controls::state_pill(
+        )),
+        AppUpdateStatus::UpToDate { .. } => Some(controls::state_pill(
             "about-upd-ok",
             "Up to date",
             StateTone::Ok,
             &p,
-        ))
-    } else if update_info.is_some() {
-        Some(controls::state_pill(
+        )),
+        AppUpdateStatus::Available(info) if info.has_update => Some(controls::state_pill(
             "about-upd-avail",
             "Update available",
             StateTone::Warn,
             &p,
-        ))
-    } else {
-        None
+        )),
+        AppUpdateStatus::Available(_) => Some(controls::state_pill(
+            "about-upd-ok",
+            "Up to date",
+            StateTone::Ok,
+            &p,
+        )),
+        AppUpdateStatus::Downloading { .. } => Some(controls::state_pill(
+            "about-upd-dl",
+            "Downloading…",
+            StateTone::Busy,
+            &p,
+        )),
+        AppUpdateStatus::Ready(_) => Some(controls::state_pill(
+            "about-upd-ready",
+            "Update ready",
+            StateTone::Ok,
+            &p,
+        )),
+        AppUpdateStatus::Installing => Some(controls::state_pill(
+            "about-upd-inst",
+            "Installing…",
+            StateTone::Busy,
+            &p,
+        )),
+        AppUpdateStatus::Failed { .. } => Some(controls::state_pill(
+            "about-upd-err",
+            "Update failed",
+            StateTone::Danger,
+            &p,
+        )),
     };
+
+    let about_subtitle = match &app_update_status {
+        AppUpdateStatus::Ready(pending) => format!(
+            "Update ready: v{} · SHA-256 verified ({})",
+            normalize_version_tag(&pending.version),
+            format_bytes(pending.size_bytes),
+        ),
+        AppUpdateStatus::Available(info) if info.has_update => {
+            format!(
+                "Latest release: v{}",
+                normalize_version_tag(&info.latest_version)
+            )
+        }
+        AppUpdateStatus::Downloading { info, .. } => {
+            format!(
+                "Downloading v{}…",
+                normalize_version_tag(&info.latest_version)
+            )
+        }
+        AppUpdateStatus::Installing => "Preparing verified update and restarting…".to_string(),
+        AppUpdateStatus::Failed {
+            retryable_info: Some(info),
+            ..
+        } => format!(
+            "Latest release: v{}",
+            normalize_version_tag(&info.latest_version)
+        ),
+        _ => "Checks GitHub Releases with SHA-256 verification.".to_string(),
+    };
+
+    let update_notes_raw = match &app_update_status {
+        AppUpdateStatus::Available(info) if info.has_update => Some(info.notes.as_str()),
+        AppUpdateStatus::Downloading { info, .. } => Some(info.notes.as_str()),
+        AppUpdateStatus::Ready(pending) => Some(pending.notes.as_str()),
+        AppUpdateStatus::Failed {
+            retryable_info: Some(info),
+            ..
+        } => Some(info.notes.as_str()),
+        _ => None,
+    };
+    let parsed_update_notes = update_notes_raw
+        .map(release_notes::parse_release_notes)
+        .filter(|parsed| !parsed.is_empty());
+
+    let download_progress_display = match &app_update_status {
+        AppUpdateStatus::Downloading {
+            downloaded, total, ..
+        } => {
+            let known_total = total.filter(|t| *t > 0);
+            let pct = known_total
+                .map(|t| ((*downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as f32)
+                .unwrap_or(0.0);
+            let status_text = match known_total {
+                Some(t) => format!(
+                    "Downloading update… {}% · {} / {}",
+                    pct.round() as u32,
+                    format_bytes(*downloaded),
+                    format_bytes(t),
+                ),
+                None => format!("Downloading update… {}", format_bytes(*downloaded)),
+            };
+            Some((pct, known_total.is_none(), status_text))
+        }
+        _ => None,
+    };
+
+    let busy_restart_blocked = matches!(
+        primary_action,
+        UpdatePrimaryAction::RestartToUpdate { disabled: true }
+    );
+    let rendered_notes_preview = parsed_update_notes.as_ref().map(|parsed| {
+        release_notes::render_release_notes(parsed, "settings-upd-notes", &p, window, cx)
+    });
 
     let about_section = v_flex()
         .gap(px(CARD_GAP))
@@ -883,24 +1096,23 @@ pub fn render_settings(
                         .gap(px(12.0))
                         .flex_wrap()
                         .child(
-                            div().text_size(px(12.0)).text_color(p.muted).child(
-                                if let Some(info) = update_info {
-                                    format!("Latest release: {}", format_version(&info.latest_version))
-                                } else {
-                                    "Checks GitHub Releases with SHA-256 verification.".to_string()
-                                },
-                            ),
+                            div()
+                                .text_size(px(12.0))
+                                .font_features(theme::tabular())
+                                .text_color(p.muted)
+                                .child(about_subtitle),
                         )
                         .child(
                             h_flex()
                                 .gap(px(8.0))
                                 .items_center()
-                                .when(app_update.applying, |this| {
-                                    let cancel_view = cancel_update_view.clone();
+                                .flex_wrap()
+                                .when(has_update_details, |this| {
+                                    let notes_view = open_notes_view.clone();
                                     this.child(
                                         controls::button(
-                                            "cancel-app-update",
-                                            "Cancel",
+                                            "view-update-release-notes",
+                                            "View release notes",
                                             None,
                                             Tone::Ghost,
                                             false,
@@ -908,46 +1120,100 @@ pub fn render_settings(
                                             &p,
                                         )
                                         .on_click(move |_, _, cx| {
-                                            cancel_view.update(cx, |this, cx| {
-                                                this.cancel_app_update(cx);
+                                            notes_view.update(cx, |this, cx| {
+                                                this.open_update_dialog(
+                                                    UpdateDialogMode::Update,
+                                                    cx,
+                                                );
                                             });
                                         }),
                                     )
                                 })
-                                .when(update_info.is_some(), |this| {
-                                    this.child(
-                                        controls::button(
-                                            "apply-app-update",
-                                            if app_update.applying {
-                                                "Updating…"
+                                .when_some(primary_action.label(), |this, label| {
+                                    let view_for_action = primary_action_view.clone();
+                                    let btn = match primary_action {
+                                        UpdatePrimaryAction::RestartToUpdate { disabled } => {
+                                            let btn = controls::button(
+                                                "restart-app-update",
+                                                label,
+                                                Some(IconName::RotateCcw),
+                                                Tone::Accent,
+                                                false,
+                                                disabled,
+                                                &p,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                view_for_action.update(cx, |this, cx| {
+                                                    this.install_pending_update(cx);
+                                                });
+                                            });
+                                            if disabled {
+                                                btn.tooltip(|window, cx| {
+                                                    controls::tooltip(
+                                                        "Finish active mod operations before restarting.",
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
                                             } else {
-                                                "Download & install"
-                                            },
-                                            Some(IconName::Download),
-                                            Tone::Accent,
-                                            app_update.applying,
+                                                btn
+                                            }
+                                        }
+                                        UpdatePrimaryAction::DownloadAndInstall => {
+                                            controls::button(
+                                                "download-app-update",
+                                                label,
+                                                Some(IconName::Download),
+                                                Tone::Accent,
+                                                false,
+                                                false,
+                                                &p,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                view_for_action.update(cx, |this, cx| {
+                                                    this.download_app_update(cx);
+                                                });
+                                            })
+                                        }
+                                        UpdatePrimaryAction::CancelDownload => controls::button(
+                                            "cancel-app-update",
+                                            label,
+                                            None,
+                                            Tone::Ghost,
+                                            false,
                                             false,
                                             &p,
                                         )
                                         .on_click(move |_, _, cx| {
-                                            apply_update_view.update(cx, |this, cx| {
-                                                this.apply_app_update(cx);
+                                            view_for_action.update(cx, |this, cx| {
+                                                this.cancel_app_update(cx);
                                             });
                                         }),
-                                    )
+                                        UpdatePrimaryAction::Installing => controls::button(
+                                            "installing-app-update",
+                                            label,
+                                            None,
+                                            Tone::Accent,
+                                            true,
+                                            false,
+                                            &p,
+                                        ),
+                                        UpdatePrimaryAction::None => unreachable!(),
+                                    };
+                                    this.child(btn)
                                 })
                                 .child(
                                     controls::button(
                                         "check-for-updates",
-                                        if app_update.checking {
+                                        if is_checking {
                                             "Checking…"
                                         } else {
                                             "Check for updates"
                                         },
                                         Some(IconName::RefreshCw),
                                         Tone::Plain,
-                                        app_update.checking,
-                                        app_update.applying,
+                                        is_checking,
+                                        is_downloading || is_installing,
                                         &p,
                                     )
                                     .on_click(move |_, _, cx| {
@@ -958,56 +1224,79 @@ pub fn render_settings(
                                 ),
                         ),
                 )
-                .when_some(update_info, |this, _| {
-                    this.when(
-                        update_notes_preview.is_some() || app_update.applying,
-                        |this| {
-                            this.child(
-                                v_flex()
-                                    .px(px(16.0))
-                                    .py(px(12.0))
-                                    .gap(px(10.0))
-                                    .border_t_1()
-                                    .border_color(p.stroke)
-                                    .opacity(upd_avail_t)
-                                    .when_some(update_notes_preview.clone(), |this, notes| {
-                                        this.child(
-                                            div()
-                                                .id("app-update-notes")
-                                                .max_h(px(120.0))
-                                                .overflow_y_scrollbar()
-                                                .text_size(px(12.0))
-                                                .text_color(p.muted)
-                                                .child(notes),
-                                        )
-                                    })
-                                    .when(app_update.applying, |this| {
-                                        this.child(
-                                            v_flex()
-                                                .gap(px(6.0))
-                                                .opacity(upd_prog_t)
-                                                .child(
-                                                    Progress::new("app-update-progress")
-                                                        .with_size(Size::XSmall)
-                                                        .color(p.accent)
-                                                        .value(update_pct as f32)
-                                                        .loading(update_progress.is_none()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .font_family(mono_family.clone())
-                                                        .font_features(theme::tabular())
-                                                        .text_size(px(11.0))
-                                                        .text_color(p.accent)
-                                                        .child(update_status.clone()),
-                                                ),
-                                        )
-                                    }),
-                            )
-                        },
-                    )
-                })
-                .when_some(app_update.error.as_deref(), |this, err| {
+                .when(
+                    rendered_notes_preview.is_some()
+                        || download_progress_display.is_some()
+                        || busy_restart_blocked,
+                    |this| {
+                        this.child(
+                            v_flex()
+                                .px(px(16.0))
+                                .py(px(12.0))
+                                .gap(px(10.0))
+                                .border_t_1()
+                                .border_color(p.stroke)
+                                .opacity(upd_avail_t)
+                                .when_some(download_progress_display, |this, (pct, loading, status)| {
+                                    this.child(
+                                        v_flex()
+                                            .gap(px(6.0))
+                                            .opacity(upd_prog_t)
+                                            .child(
+                                                Progress::new("app-update-progress")
+                                                    .with_size(Size::XSmall)
+                                                    .color(p.accent)
+                                                    .value(pct)
+                                                    .loading(loading),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(mono_family.clone())
+                                                    .font_features(theme::tabular())
+                                                    .text_size(px(11.0))
+                                                    .text_color(p.accent)
+                                                    .child(status),
+                                            ),
+                                    )
+                                })
+                                .when(busy_restart_blocked, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .px(px(10.0))
+                                            .py(px(7.0))
+                                            .rounded(theme::RADIUS_CARD)
+                                            .bg(p.banner_warning_bg)
+                                            .border_1()
+                                            .border_color(p.banner_warning_border)
+                                            .child(
+                                                Icon::new(IconName::Info)
+                                                    .size(px(14.0))
+                                                    .flex_shrink_0()
+                                                    .text_color(p.banner_warning_fg),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.banner_warning_fg)
+                                                    .child("Finish active mod operations before restarting."),
+                                            ),
+                                    )
+                                })
+                                .when_some(rendered_notes_preview, |this, notes_el| {
+                                    this.child(
+                                        div()
+                                            .id("app-update-notes")
+                                            .max_h(px(160.0))
+                                            .overflow_y_scrollbar()
+                                            .child(notes_el),
+                                    )
+                                }),
+                        )
+                    },
+                )
+                .when_some(update_error_msg, |this, err| {
                     let tip = format!("Update error: {err}");
                     this.child(
                         h_flex()
@@ -1118,12 +1407,9 @@ pub fn render_settings(
                                 .text_color(p.ink)
                                 .child("Settings"),
                         )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(p.muted)
-                                .child("Configure appearance, game folders, and catalog source."),
-                        ),
+                        .child(div().text_size(px(13.0)).text_color(p.muted).child(
+                            "Configure appearance, game folders, catalog source, and updates.",
+                        )),
                 )
                 .child(section_heading("Appearance", true, &p))
                 .child(appearance_section)
@@ -1131,6 +1417,8 @@ pub fn render_settings(
                 .child(folders_section)
                 .child(section_heading("Catalog Source", false, &p))
                 .child(catalog_card)
+                .child(section_heading("Updates", false, &p))
+                .child(updates_card)
                 .child(section_heading("About", false, &p))
                 .child(about_section),
         )
