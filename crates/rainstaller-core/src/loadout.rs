@@ -18,6 +18,7 @@ use crate::{
 
 pub const LOADOUT_PREFIX: &str = "RAIN1-";
 pub const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024;
+pub const MAX_ENCODED_CHARS: usize = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,7 +172,17 @@ pub fn encode_loadout(game_id: &str, mod_ids: &[String]) -> Result<String> {
 
 /// Decodes and validates a `RAIN1-...` loadout share code.
 pub fn decode_loadout(raw: &str) -> Result<LoadoutCode> {
-    let cleaned: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let mut cleaned = String::with_capacity(raw.len().min(MAX_ENCODED_CHARS));
+    for c in raw.chars() {
+        if !c.is_ascii_whitespace() {
+            cleaned.push(c);
+            if cleaned.len() > MAX_ENCODED_CHARS {
+                return Err(AppError::InvalidInput(format!(
+                    "Loadout code exceeds maximum length of {MAX_ENCODED_CHARS} characters"
+                )));
+            }
+        }
+    }
     let b64 = cleaned.strip_prefix(LOADOUT_PREFIX).ok_or_else(|| {
         AppError::InvalidInput(format!("Loadout code must start with {LOADOUT_PREFIX:?}"))
     })?;
@@ -193,8 +204,9 @@ pub fn decode_loadout(raw: &str) -> Result<LoadoutCode> {
         ));
     }
 
+    let mut decoder = DeflateDecoder::new(compressed);
     let mut decompressed = Vec::new();
-    DeflateDecoder::new(compressed)
+    (&mut decoder)
         .take(MAX_DECOMPRESSED_BYTES as u64 + 1)
         .read_to_end(&mut decompressed)
         .map_err(|err| AppError::InvalidInput(format!("Invalid loadout deflate data: {err}")))?;
@@ -202,6 +214,11 @@ pub fn decode_loadout(raw: &str) -> Result<LoadoutCode> {
         return Err(AppError::InvalidInput(format!(
             "Loadout payload exceeds {MAX_DECOMPRESSED_BYTES} bytes"
         )));
+    }
+    if decoder.total_in() != compressed.len() as u64 {
+        return Err(AppError::InvalidInput(
+            "Loadout payload contains trailing bytes after compressed stream".into(),
+        ));
     }
 
     let payload = String::from_utf8(decompressed)
@@ -844,6 +861,22 @@ mod tests {
         assert!(
             bomb_err.to_string().contains("bytes"),
             "expected size limit error, got: {bomb_err}"
+        );
+        // Oversized encoded input (>128 KiB chars) rejected before Base64 decode.
+        let oversized = format!("{LOADOUT_PREFIX}{}", "A".repeat(MAX_ENCODED_CHARS));
+        let oversized_err = decode_loadout(&oversized).expect_err("oversized input must fail");
+        assert!(
+            oversized_err.to_string().contains("maximum length"),
+            "expected maximum length error, got: {oversized_err}"
+        );
+        // Trailing bytes after valid DEFLATE stream (with recomputed CRC32).
+        let mut with_trailing = compress_payload("ror2\na");
+        with_trailing.extend_from_slice(b"\x00");
+        let trailing_code = frame_raw(&with_trailing, crc32fast::hash(&with_trailing));
+        let trailing_err = decode_loadout(&trailing_code).expect_err("trailing bytes must fail");
+        assert!(
+            trailing_err.to_string().contains("trailing bytes"),
+            "expected trailing bytes error, got: {trailing_err}"
         );
 
         // Invalid game_id / mod_id values in both encode and decode.

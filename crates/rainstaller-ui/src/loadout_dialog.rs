@@ -52,8 +52,14 @@ pub fn friendly_decode_error(err: &AppError) -> String {
             } else if lower.contains("checksum mismatch") {
                 "Share code checksum failed — it looks corrupted or cut off. Ask for a fresh copy and try again."
                     .to_string()
+            } else if lower.contains("exceeds maximum length") {
+                "Share code is too large to import (exceeds the 128 KiB character limit). Ask the sender to export a smaller loadout."
+                    .to_string()
             } else if lower.contains("exceeds") {
                 "Share code is too large to import (exceeds the 64 KiB limit). Ask the sender to export a smaller loadout."
+                    .to_string()
+            } else if lower.contains("trailing bytes") {
+                "Share code contains unexpected extra data. Copy only the complete RAIN1-… code and try again."
                     .to_string()
             } else if lower.contains("contains no mods") {
                 "Share code contains no mods. Enable at least one catalog mod before exporting a loadout."
@@ -217,8 +223,16 @@ pub fn sync_import_loadout_dialog(
         window_entity.update(cx, |this, _| {
             this.import_loadout_dialog_id = Some(id);
         });
+        let win_entity = window_entity.clone();
         window.defer(cx, move |window, cx| {
-            input.focus_handle(cx).focus(window, cx);
+            let still_open = {
+                let win = win_entity.read(cx);
+                win.import_loadout_dialog_id == Some(id)
+                    && win.app.read(cx).import_loadout_dialog.is_some()
+            };
+            if still_open {
+                input.focus_handle(cx).focus(window, cx);
+            }
         });
     } else if !has_dialog && let Some(id) = active_id {
         window_entity.update(cx, |this, _| {
@@ -1294,6 +1308,17 @@ mod tests {
             }
         );
 
+        let mut no_targets = base_plan();
+        no_targets.target_mod_ids.clear();
+        no_targets.install_and_enable.push("gtfo-a".into());
+        assert_eq!(
+            resolve_apply_cta(true, Some(&no_targets), true, false),
+            ApplyCtaState {
+                label: "Apply Loadout".into(),
+                disabled: true,
+            }
+        );
+
         let mut one_change = base_plan();
         one_change.install_and_enable.push("gtfo-a".into());
         assert_eq!(
@@ -1456,6 +1481,18 @@ mod tests {
         ));
         assert!(oversized.to_ascii_lowercase().contains("large"));
         assert!(oversized.to_ascii_lowercase().contains("smaller"));
+
+        let oversized_chars = friendly_decode_error(&AppError::InvalidInput(
+            "Loadout code exceeds maximum length of 131072 characters".into(),
+        ));
+        assert!(oversized_chars.to_ascii_lowercase().contains("128 kib"));
+        assert!(oversized_chars.to_ascii_lowercase().contains("smaller"));
+
+        let trailing = friendly_decode_error(&AppError::InvalidInput(
+            "Loadout payload contains trailing bytes after compressed stream".into(),
+        ));
+        assert!(trailing.to_ascii_lowercase().contains("extra data"));
+        assert!(trailing.contains("RAIN1-"));
 
         let empty = friendly_decode_error(&AppError::InvalidInput(
             "Loadout code contains no mods".into(),

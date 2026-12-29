@@ -630,7 +630,8 @@ impl DeployEngine {
 
         let _op_rw = self.try_acquire_op()?;
         let _game_guard = self.game_lock(game_id).await;
-        self.install_mod_locked(cat, game_id, mod_id, &token).await
+        self.install_mod_locked(cat, game_id, mod_id, &token, None)
+            .await
     }
 
     /// Assumes caller holds `_op_rw` (`try_acquire_op`) and `_game_guard` (`game_lock`).
@@ -640,6 +641,7 @@ impl DeployEngine {
         game_id: &str,
         mod_id: &str,
         token: &CancellationToken,
+        ignore_stale_installed: Option<&HashSet<&str>>,
     ) -> Result<InstallResult> {
         validate_mod_id_segment(mod_id)?;
         let (op_token, _op_guard) = self.register_active_op(mod_id, token);
@@ -678,7 +680,14 @@ impl DeployEngine {
             .filter(|cm| !gs.mods.get(&cm.id).is_some_and(|m| m.enabled))
             .map(|cm| cm.id.clone())
             .collect();
-        if let Err(err) = check_mod_conflicts(Some(cat), &gs, game_id, mod_id, &enabling_ids) {
+        if let Err(err) = check_mod_conflicts(
+            Some(cat),
+            &gs,
+            game_id,
+            mod_id,
+            &enabling_ids,
+            ignore_stale_installed,
+        ) {
             self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
             return Err(err);
         }
@@ -1312,7 +1321,7 @@ impl DeployEngine {
         }
 
         self.enable_order_locked(
-            cat, game_id, mod_id, "enable", &gs, &game_dir, &order, &op_token,
+            cat, game_id, mod_id, "enable", &gs, &game_dir, &order, &op_token, None,
         )
         .await
     }
@@ -1390,6 +1399,7 @@ impl DeployEngine {
                 &game_dir,
                 &order,
                 &token,
+                None,
             )
             .await;
 
@@ -1430,6 +1440,7 @@ impl DeployEngine {
         game_dir: &Path,
         order: &[String],
         op_token: &CancellationToken,
+        ignore_stale_installed: Option<&HashSet<&str>>,
     ) -> Result<Vec<String>> {
         if let Some(c) = cat {
             for id in order {
@@ -1444,7 +1455,9 @@ impl DeployEngine {
                 }
             }
         }
-        if let Err(err) = check_mod_conflicts(cat, gs, game_id, op_label, order) {
+        if let Err(err) =
+            check_mod_conflicts(cat, gs, game_id, op_label, order, ignore_stale_installed)
+        {
             self.emit_op(game_id, op_label, "error", 0.0, err.to_string());
             return Err(err);
         }
@@ -1643,7 +1656,8 @@ impl DeployEngine {
         validate_mod_id_segment(mod_id)?;
         let _op_rw = self.try_acquire_op()?;
         let _game_guard = self.game_lock(game_id).await;
-        self.update_mod_locked(cat, game_id, mod_id, &token).await
+        self.update_mod_locked(cat, game_id, mod_id, &token, None)
+            .await
     }
 
     async fn update_mod_locked(
@@ -1652,6 +1666,7 @@ impl DeployEngine {
         game_id: &str,
         mod_id: &str,
         token: &CancellationToken,
+        ignore_stale_installed: Option<&HashSet<&str>>,
     ) -> Result<()> {
         validate_mod_id_segment(mod_id)?;
         let (op_token, _op_guard) = self.register_active_op(mod_id, token);
@@ -1696,6 +1711,7 @@ impl DeployEngine {
                 game_id,
                 mod_id,
                 std::slice::from_ref(&cm.id),
+                ignore_stale_installed,
             )?;
         }
 
@@ -2106,7 +2122,10 @@ impl DeployEngine {
             if token.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
-            match self.update_mod_locked(cat, game_id, &id, &token).await {
+            match self
+                .update_mod_locked(cat, game_id, &id, &token, None)
+                .await
+            {
                 Ok(()) => res.updated.push(id),
                 Err(AppError::Cancelled) => return Err(AppError::Cancelled),
                 Err(err) => {
@@ -2348,6 +2367,7 @@ impl DeployEngine {
         }
 
         // Phase (b): walk target mods in topological dependency order.
+        let target_id_set: HashSet<&str> = plan.target_mod_ids.iter().map(String::as_str).collect();
         for cm in target_mods {
             *active_mod_id = Some(cm.id.clone());
             if token.is_cancelled() {
@@ -2369,7 +2389,7 @@ impl DeployEngine {
                         format!("Installing {}", cm.id),
                     );
                     let inst = self
-                        .install_mod_locked(cat, &plan.game_id, &cm.id, token)
+                        .install_mod_locked(cat, &plan.game_id, &cm.id, token, Some(&target_id_set))
                         .await?;
                     if !inst.installed.is_empty() {
                         *changed = true;
@@ -2391,7 +2411,7 @@ impl DeployEngine {
                         "updating",
                         format!("Updating {} to {}", cm.id, cm.version),
                     );
-                    self.update_mod_locked(cat, &plan.game_id, &cm.id, token)
+                    self.update_mod_locked(cat, &plan.game_id, &cm.id, token, Some(&target_id_set))
                         .await?;
                     *changed = true;
                     result.updated.push(cm.id.clone());
@@ -2413,6 +2433,7 @@ impl DeployEngine {
                             game_dir,
                             std::slice::from_ref(&cm.id),
                             token,
+                            Some(&target_id_set),
                         )
                         .await?;
                     }
@@ -2436,6 +2457,7 @@ impl DeployEngine {
                         game_dir,
                         std::slice::from_ref(&cm.id),
                         token,
+                        Some(&target_id_set),
                     )
                     .await?;
                     *changed = true;
@@ -3677,6 +3699,7 @@ fn check_mod_conflicts(
     game_id: &str,
     target_mod_id: &str,
     enabling_ids: &[String],
+    ignore_stale_installed: Option<&HashSet<&str>>,
 ) -> Result<()> {
     let mut adj: HashMap<&str, HashSet<&str>> = HashMap::new();
     if let Some(c) = cat {
@@ -3688,6 +3711,9 @@ fn check_mod_conflicts(
         }
     }
     for m in gs.mods.values() {
+        if ignore_stale_installed.is_some_and(|set| set.contains(m.id.as_str())) {
+            continue;
+        }
         for cid in &m.conflicts {
             adj.entry(m.id.as_str()).or_default().insert(cid.as_str());
             adj.entry(cid.as_str()).or_default().insert(m.id.as_str());
@@ -7488,5 +7514,157 @@ mod tests {
         assert!(gs.mods["extra"].enabled);
         assert!(!h.game_path.join("plugins/a.dll").exists());
         assert_eq!(gs.vanilla_snapshot, vec!["extra"]);
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_upgrades_stale_conflict_edge_alongside_target_mod() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let a_v1_zip = make_zip(&[("plugins/a.dll", b"a-v1")]);
+        let a_v2_zip = make_zip(&[("plugins/a.dll", b"a-v2")]);
+        let b_zip = make_zip(&[("plugins/b.dll", b"b-v1")]);
+        let srv = start_server(vec![
+            ("/a_v1.zip".into(), a_v1_zip.clone()),
+            ("/a_v2.zip".into(), a_v2_zip.clone()),
+            ("/b.zip".into(), b_zip.clone()),
+        ])
+        .await;
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+        let mut a_v1 = make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/a_v1.zip"),
+            &a_v1_zip,
+            vec![],
+        );
+        a_v1.conflicts = vec!["b".into()];
+        let cat_v1 = make_loadout_catalog(vec![
+            a_v1,
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/b.zip"),
+                &b_zip,
+                vec![],
+            ),
+        ]);
+        let cat_v2 = make_loadout_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                url("/a_v2.zip"),
+                &a_v2_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/b.zip"),
+                &b_zip,
+                vec![],
+            ),
+        ]);
+        let code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["a".into(), "b".into()],
+        };
+
+        // Case 1: A@v1 (enabled, conflicts: ["b"]) upgrades to A@v2 (conflicts: []) while B is newly installed.
+        let h1 = setup_harness().await;
+        h1.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a@v1");
+
+        // Single-mod install outside apply_loadout must still reject stale installed conflict edges.
+        let conflict_err = h1
+            .engine
+            .install_mod(&cat_v2, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect_err("single-mod install must keep respecting stale installed conflict edge");
+        assert!(
+            matches!(conflict_err, AppError::ModConflict { .. }),
+            "expected ModConflict, got {conflict_err:?}"
+        );
+
+        let plan1 = plan_loadout(&code, &cat_v2, &h1.state_store.load().await.unwrap(), false);
+        assert!(plan1.can_apply());
+        assert!(plan1.internal_conflicts.is_empty());
+        assert!(plan1.disable.is_empty());
+
+        let res1 = h1
+            .engine
+            .apply_loadout(&cat_v2, &plan1, CancellationToken::new())
+            .await
+            .expect("apply_loadout must ignore stale conflict edge on upgraded target mod");
+        assert_eq!(res1.updated, vec!["a"]);
+        assert_eq!(res1.installed, vec!["b"]);
+        let gs1 = &h1.state_store.load().await.unwrap().games[GAME_ID];
+        assert_eq!(gs1.mods["a"].version, "2.0.0");
+        assert!(gs1.mods["a"].enabled);
+        assert!(gs1.mods["a"].conflicts.is_empty());
+        assert!(gs1.mods["b"].enabled);
+        assert!(h1.game_path.join("plugins/a.dll").exists());
+        assert!(h1.game_path.join("plugins/b.dll").exists());
+
+        // Case 2: Both A@v1 (with stale conflicts: ["b"]) and B@v1 are already installed & enabled.
+        let h2 = setup_harness().await;
+        h2.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a@v1");
+        h2.engine
+            .install_mod(&cat_v2, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect_err("sanity: stale conflict still blocks b");
+        h2.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID)
+                    .mods
+                    .get_mut("a")
+                    .unwrap()
+                    .conflicts
+                    .clear();
+                Ok(())
+            })
+            .await
+            .expect("temporarily clear conflict to install b");
+        h2.engine
+            .install_mod(&cat_v2, GAME_ID, "b", CancellationToken::new())
+            .await
+            .expect("install b@v1");
+        h2.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID).mods.get_mut("a").unwrap().conflicts = vec!["b".into()];
+                Ok(())
+            })
+            .await
+            .expect("restore stale conflict on installed a@v1");
+
+        let plan2 = plan_loadout(&code, &cat_v2, &h2.state_store.load().await.unwrap(), false);
+        assert!(plan2.can_apply());
+        assert!(plan2.internal_conflicts.is_empty());
+        assert!(plan2.disable.is_empty());
+
+        let res2 = h2
+            .engine
+            .apply_loadout(&cat_v2, &plan2, CancellationToken::new())
+            .await
+            .expect("apply_loadout must succeed when both target mods are installed and enabled");
+        assert_eq!(res2.updated, vec!["a"]);
+        assert!(res2.installed.is_empty());
+        let gs2 = &h2.state_store.load().await.unwrap().games[GAME_ID];
+        assert_eq!(gs2.mods["a"].version, "2.0.0");
+        assert!(gs2.mods["a"].enabled);
+        assert!(gs2.mods["a"].conflicts.is_empty());
+        assert!(gs2.mods["b"].enabled);
     }
 }

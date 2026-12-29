@@ -2384,10 +2384,18 @@ impl RainstallerWindow {
             app.import_loadout_dialog = Some(state::ImportLoadoutState::default());
             cx.notify();
         });
-        if self.import_loadout_dialog_id.is_some() {
+        if let Some(id) = self.import_loadout_dialog_id {
             let input = self.loadout_code_input.clone();
+            let this_entity = cx.entity();
             window.defer(cx, move |window, cx| {
-                input.focus_handle(cx).focus(window, cx);
+                let still_open = {
+                    let win = this_entity.read(cx);
+                    win.import_loadout_dialog_id == Some(id)
+                        && win.app.read(cx).import_loadout_dialog.is_some()
+                };
+                if still_open {
+                    input.focus_handle(cx).focus(window, cx);
+                }
             });
         }
     }
@@ -2419,6 +2427,11 @@ impl RainstallerWindow {
                 return;
             };
             if dlg.applying {
+                return;
+            }
+            if dlg.input_text == value
+                && (dlg.decoded.is_some() || dlg.decode_error.is_some() || value.trim().is_empty())
+            {
                 return;
             }
             dlg.input_text = value.clone();
@@ -2462,15 +2475,30 @@ impl RainstallerWindow {
             });
             self.on_loadout_input_changed(text, cx);
         } else {
-            self.app.update(cx, |app, cx| {
-                if let Some(dlg) = app.import_loadout_dialog.as_mut() {
-                    dlg.decode_error = Some(
-                        "Clipboard does not contain a loadout code. Copy a RAIN1-… code and try again."
-                            .to_string(),
-                    );
-                    cx.notify();
-                }
-            });
+            let has_decoded = self
+                .app
+                .read(cx)
+                .import_loadout_dialog
+                .as_ref()
+                .is_some_and(|d| d.decoded.is_some());
+            if has_decoded {
+                window.push_notification(
+                    Notification::warning("Clipboard does not contain a loadout code."),
+                    cx,
+                );
+            } else {
+                self.app.update(cx, |app, cx| {
+                    if let Some(dlg) = app.import_loadout_dialog.as_mut() {
+                        dlg.decoded = None;
+                        dlg.apply_error = None;
+                        dlg.decode_error = Some(
+                            "Clipboard does not contain a loadout code. Copy a RAIN1-… code and try again."
+                                .to_string(),
+                        );
+                        cx.notify();
+                    }
+                });
+            }
         }
     }
 
@@ -2528,7 +2556,10 @@ impl RainstallerWindow {
         };
 
         let target_game_id = plan.game_id.clone();
-        let total = plan.change_count();
+        let total = usize::from(!plan.disable.is_empty())
+            + plan.install_and_enable.len()
+            + plan.update_and_enable.len()
+            + plan.enable.len();
         let token = CancellationToken::new();
         self.loadout_apply_cancel = Some(token.clone());
         self.app.update(cx, |app, cx| {
@@ -3620,6 +3651,28 @@ impl Render for RainstallerWindow {
                     window.close_dialog_by_id(id, cx);
                     this.app.update(cx, |app, cx| {
                         app.update_dialog = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                if this.import_loadout_dialog_id.is_some()
+                    || this.app.read(cx).import_loadout_dialog.is_some()
+                {
+                    if this.loadout_apply_cancel_active()
+                        || this
+                            .app
+                            .read(cx)
+                            .import_loadout_dialog
+                            .as_ref()
+                            .is_some_and(|d| d.applying)
+                    {
+                        return;
+                    }
+                    if let Some(id) = this.import_loadout_dialog_id.take() {
+                        window.close_dialog_by_id(id, cx);
+                    }
+                    this.app.update(cx, |app, cx| {
+                        app.import_loadout_dialog = None;
                         cx.notify();
                     });
                     return;
