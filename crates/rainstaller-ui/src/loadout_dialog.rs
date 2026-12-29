@@ -249,6 +249,8 @@ pub fn open_import_loadout_dialog(
             .clone(),
     ));
     let snapshot_for_render = Rc::clone(&snapshot);
+    let preview_snapshot: Rc<RefCell<Option<PreviewData>>> = Rc::new(RefCell::new(None));
+    let preview_snapshot_for_render = Rc::clone(&preview_snapshot);
     let close_entity = window_entity.clone();
     let render_entity = window_entity;
 
@@ -325,6 +327,7 @@ pub fn open_import_loadout_dialog(
             dlg_state,
             loadout_code_input,
             render_entity.clone(),
+            &preview_snapshot_for_render,
             mono_family,
             &p,
             window,
@@ -336,12 +339,31 @@ pub fn open_import_loadout_dialog(
     id
 }
 
+fn resolve_preview_snapshot<T: Clone>(
+    applying: bool,
+    has_decoded: bool,
+    cached: &mut Option<T>,
+    compute: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if !has_decoded {
+        *cached = None;
+        return None;
+    }
+    if applying && let Some(frozen) = cached.clone() {
+        return Some(frozen);
+    }
+    let fresh = compute();
+    *cached = fresh.clone();
+    fresh
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_import_loadout_dialog(
     dialog: Dialog,
     dlg_state: ImportLoadoutState,
     loadout_code_input: Entity<gpui_kit::component::input::InputState>,
     window_entity: Entity<RainstallerWindow>,
+    preview_snapshot: &Rc<RefCell<Option<PreviewData>>>,
     mono_family: SharedString,
     p: &ShellPalette,
     window: &mut Window,
@@ -350,112 +372,119 @@ fn render_import_loadout_dialog(
     let p = *p;
     let applying = dlg_state.applying;
 
-    let preview = dlg_state.decoded.as_ref().map(|decoded| {
-        let win = window_entity.read(cx);
-        let app = win.app.read(cx);
-        let ops = win.ops.read(cx);
-        let plan_state = build_state_for_plan(app, &decoded.game_id);
-        let plan = app
-            .catalog
-            .as_ref()
-            .map(|cat| plan_loadout(decoded, cat, &plan_state, dlg_state.keep_extra_mods));
-        let game_name = app
-            .catalog
-            .as_ref()
-            .and_then(|cat| cat.games.iter().find(|g| g.id == decoded.game_id))
-            .map(|g| g.name.clone())
-            .unwrap_or_else(|| decoded.game_id.clone());
-        let switches_from = (app.active_view == WorkspaceView::Game)
-            .then(|| app.active_game())
-            .flatten()
-            .filter(|g| g.id != decoded.game_id)
-            .map(|g| g.name.clone());
-        let folder_verified = app.folder_info(&decoded.game_id).is_verified();
-        let game_busy =
-            ops.has_active_game_op(&decoded.game_id) || ops.is_launching(&decoded.game_id);
-        let resolve_name = |mod_id: &str| app.mod_display_name(&decoded.game_id, mod_id);
+    let preview = resolve_preview_snapshot(
+        applying,
+        dlg_state.decoded.is_some(),
+        &mut preview_snapshot.borrow_mut(),
+        || {
+            dlg_state.decoded.as_ref().map(|decoded| {
+                let win = window_entity.read(cx);
+                let app = win.app.read(cx);
+                let ops = win.ops.read(cx);
+                let plan_state = build_state_for_plan(app, &decoded.game_id);
+                let plan = app
+                    .catalog
+                    .as_ref()
+                    .map(|cat| plan_loadout(decoded, cat, &plan_state, dlg_state.keep_extra_mods));
+                let game_name = app
+                    .catalog
+                    .as_ref()
+                    .and_then(|cat| cat.games.iter().find(|g| g.id == decoded.game_id))
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| decoded.game_id.clone());
+                let switches_from = (app.active_view == WorkspaceView::Game)
+                    .then(|| app.active_game())
+                    .flatten()
+                    .filter(|g| g.id != decoded.game_id)
+                    .map(|g| g.name.clone());
+                let folder_verified = app.folder_info(&decoded.game_id).is_verified();
+                let game_busy =
+                    ops.has_active_game_op(&decoded.game_id) || ops.is_launching(&decoded.game_id);
+                let resolve_name = |mod_id: &str| app.mod_display_name(&decoded.game_id, mod_id);
 
-        let install_rows: Vec<String> = plan
-            .as_ref()
-            .map(|pl| {
-                pl.install_and_enable
-                    .iter()
-                    .map(|id| resolve_name(id))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let update_rows: Vec<(String, String)> = plan
-            .as_ref()
-            .map(|pl| {
-                pl.update_and_enable
-                    .iter()
-                    .map(|item| {
-                        let arrow = format!(
-                            "v{} → v{}",
-                            normalize_version_tag(&item.from_version),
-                            normalize_version_tag(&item.to_version)
-                        );
-                        (resolve_name(&item.mod_id), arrow)
+                let install_rows: Vec<String> = plan
+                    .as_ref()
+                    .map(|pl| {
+                        pl.install_and_enable
+                            .iter()
+                            .map(|id| resolve_name(id))
+                            .collect()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let enable_rows: Vec<String> = plan
-            .as_ref()
-            .map(|pl| pl.enable.iter().map(|id| resolve_name(id)).collect())
-            .unwrap_or_default();
-        let disable_rows: Vec<(String, Option<String>)> = plan
-            .as_ref()
-            .map(|pl| {
-                pl.disable
-                    .iter()
-                    .map(|item| {
-                        let reason = format_disable_reason(&item.reason, resolve_name);
-                        (resolve_name(&item.mod_id), reason)
+                    .unwrap_or_default();
+                let update_rows: Vec<(String, String)> = plan
+                    .as_ref()
+                    .map(|pl| {
+                        pl.update_and_enable
+                            .iter()
+                            .map(|item| {
+                                let arrow = format!(
+                                    "v{} → v{}",
+                                    normalize_version_tag(&item.from_version),
+                                    normalize_version_tag(&item.to_version)
+                                );
+                                (resolve_name(&item.mod_id), arrow)
+                            })
+                            .collect()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let conflict_lines: Vec<String> = plan
-            .as_ref()
-            .map(|pl| {
-                pl.internal_conflicts
-                    .iter()
-                    .map(|pair| {
-                        format!(
-                            "{} conflicts with {}",
-                            resolve_name(&pair.mod_a),
-                            resolve_name(&pair.mod_b)
-                        )
+                    .unwrap_or_default();
+                let enable_rows: Vec<String> = plan
+                    .as_ref()
+                    .map(|pl| pl.enable.iter().map(|id| resolve_name(id)).collect())
+                    .unwrap_or_default();
+                let disable_rows: Vec<(String, Option<String>)> = plan
+                    .as_ref()
+                    .map(|pl| {
+                        pl.disable
+                            .iter()
+                            .map(|item| {
+                                let reason = format_disable_reason(&item.reason, resolve_name);
+                                (resolve_name(&item.mod_id), reason)
+                            })
+                            .collect()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let unsupported_lines: Vec<String> = plan
-            .as_ref()
-            .map(|pl| {
-                pl.unsupported_targets
-                    .iter()
-                    .map(|item| format!("{}: {}", resolve_name(&item.mod_id), item.reason))
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .unwrap_or_default();
+                let conflict_lines: Vec<String> = plan
+                    .as_ref()
+                    .map(|pl| {
+                        pl.internal_conflicts
+                            .iter()
+                            .map(|pair| {
+                                format!(
+                                    "{} conflicts with {}",
+                                    resolve_name(&pair.mod_a),
+                                    resolve_name(&pair.mod_b)
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let unsupported_lines: Vec<String> = plan
+                    .as_ref()
+                    .map(|pl| {
+                        pl.unsupported_targets
+                            .iter()
+                            .map(|item| format!("{}: {}", resolve_name(&item.mod_id), item.reason))
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
-        PreviewData {
-            game_id: decoded.game_id.clone(),
-            game_name,
-            switches_from,
-            plan,
-            folder_verified,
-            game_busy,
-            install_rows,
-            update_rows,
-            enable_rows,
-            disable_rows,
-            conflict_lines,
-            unsupported_lines,
-        }
-    });
+                PreviewData {
+                    game_id: decoded.game_id.clone(),
+                    game_name,
+                    switches_from,
+                    plan,
+                    folder_verified,
+                    game_busy,
+                    install_rows,
+                    update_rows,
+                    enable_rows,
+                    disable_rows,
+                    conflict_lines,
+                    unsupported_lines,
+                }
+            })
+        },
+    );
 
     let cta = match preview.as_ref() {
         Some(prev) => resolve_apply_cta(
@@ -913,6 +942,7 @@ fn render_import_loadout_dialog(
     )
 }
 
+#[derive(Clone)]
 struct PreviewData {
     game_id: String,
     game_name: String,
@@ -1432,5 +1462,57 @@ mod tests {
         ));
         assert!(empty.to_ascii_lowercase().contains("no mods"));
         assert!(empty.to_ascii_lowercase().contains("enable"));
+    }
+
+    #[test]
+    fn resolve_preview_snapshot_freezes_while_applying_and_resumes_when_idle() {
+        let mut cached: Option<Vec<&str>> = None;
+        let mut computes = 0usize;
+
+        // Idle computes and caches the initial diff snapshot.
+        let initial = resolve_preview_snapshot(false, true, &mut cached, || {
+            computes += 1;
+            Some(vec!["install-a", "install-b"])
+        });
+        assert_eq!(initial, Some(vec!["install-a", "install-b"]));
+        assert_eq!(computes, 1);
+
+        // While applying, StateChanged re-renders reuse the frozen snapshot without recomputing.
+        let during_apply = resolve_preview_snapshot(true, true, &mut cached, || {
+            computes += 1;
+            Some(vec!["already-matched"])
+        });
+        assert_eq!(during_apply, Some(vec!["install-a", "install-b"]));
+        assert_eq!(computes, 1);
+
+        // Once applying ends (cancel/error retry), live recomputation resumes immediately.
+        let after_cancel = resolve_preview_snapshot(false, true, &mut cached, || {
+            computes += 1;
+            Some(vec!["install-b"])
+        });
+        assert_eq!(after_cancel, Some(vec!["install-b"]));
+        assert_eq!(computes, 2);
+
+        // Clearing decoded input drops the cached preview.
+        let cleared = resolve_preview_snapshot(false, false, &mut cached, || {
+            computes += 1;
+            Some(vec!["unexpected"])
+        });
+        assert_eq!(cleared, None);
+        assert_eq!(cached, None);
+        assert_eq!(computes, 2);
+
+        // Entering apply with an empty cache computes once and then freezes.
+        let first_apply = resolve_preview_snapshot(true, true, &mut cached, || {
+            computes += 1;
+            Some(vec!["install-c"])
+        });
+        let second_apply = resolve_preview_snapshot(true, true, &mut cached, || {
+            computes += 1;
+            Some(vec!["already-matched"])
+        });
+        assert_eq!(first_apply, Some(vec!["install-c"]));
+        assert_eq!(second_apply, Some(vec!["install-c"]));
+        assert_eq!(computes, 3);
     }
 }
