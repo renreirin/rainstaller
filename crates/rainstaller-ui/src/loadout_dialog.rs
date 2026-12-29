@@ -9,17 +9,18 @@ use gpui_kit::{
     assets::IconName,
     base::Disableable as _,
     component::{
-        ActiveTheme as _, Icon, WindowExt as _,
+        ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
         checkbox::Checkbox,
         dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
         h_flex,
         input::Input,
+        progress::Progress,
         scroll::ScrollableElement as _,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px,
 };
 use rainstaller_core::{
     AppError, LoadoutApplyResult, LoadoutDisableReason, LoadoutPlan, State, plan_loadout,
@@ -27,7 +28,9 @@ use rainstaller_core::{
 
 use crate::{
     controls::{self, Tone},
-    state::{AppModel, ImportLoadoutState, WorkspaceView, normalize_version_tag},
+    state::{
+        AppModel, ImportLoadoutState, LoadoutApplyFeedback, WorkspaceView, normalize_version_tag,
+    },
     theme::{self, ShellPalette},
     window::RainstallerWindow,
 };
@@ -634,45 +637,28 @@ fn render_import_loadout_dialog(
 
         let no_known_targets = !plan.game_in_catalog || plan.target_mod_ids.is_empty();
         if no_known_targets {
-            let mut banner = v_flex()
-                .gap(px(4.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(theme::RADIUS_CARD)
-                .bg(p.banner_danger_bg)
-                .border_1()
-                .border_color(p.banner_danger_border)
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap(px(8.0))
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(px(14.0))
-                                .mt(px(1.0))
-                                .flex_shrink_0()
-                                .text_color(p.banner_danger_fg),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.0))
-                                .text_color(p.banner_danger_fg)
-                                .child("This loadout references mods not found in your catalog. Refresh the catalog and try again."),
-                        ),
-                );
-            if !plan.unknown_in_catalog.is_empty() {
-                banner = banner.child(
-                    div()
-                        .pl(px(22.0))
-                        .font_family(mono_family.clone())
-                        .text_size(px(11.0))
-                        .text_color(p.banner_danger_fg)
-                        .child(plan.unknown_in_catalog.join(", ")),
-                );
+            let heading = no_known_targets_heading(&plan);
+            if plan.unknown_in_catalog.is_empty() {
+                preview_col = preview_col.child(render_banner(
+                    IconName::TriangleAlert,
+                    heading,
+                    p.banner_danger_bg,
+                    p.banner_danger_border,
+                    p.banner_danger_fg,
+                ));
+            } else {
+                let joined = vec![plan.unknown_in_catalog.join(", ")];
+                preview_col = preview_col.child(render_list_banner(
+                    IconName::TriangleAlert,
+                    heading,
+                    &joined,
+                    true,
+                    &mono_family,
+                    p.banner_danger_bg,
+                    p.banner_danger_border,
+                    p.banner_danger_fg,
+                ));
             }
-            preview_col = preview_col.child(banner);
         } else {
             if !prev.folder_verified {
                 let pick_entity = window_entity.clone();
@@ -870,8 +856,8 @@ fn render_import_loadout_dialog(
             Some(prog) => (prog.step, prog.total, prog.message.clone()),
             None => (0, 0, "Preparing loadout…".to_string()),
         };
-        let ratio = if total > 0 {
-            (step as f32 / total as f32).clamp(0.0, 1.0)
+        let pct = if total > 0 {
+            ((step as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
         } else {
             0.0
         };
@@ -912,39 +898,31 @@ fn render_import_loadout_dialog(
                         ),
                 )
                 .child(
-                    div()
-                        .w_full()
-                        .h(px(4.0))
-                        .rounded(px(2.0))
-                        .bg(p.layer_strong)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded(px(2.0))
-                                .bg(p.accent)
-                                .w(relative(ratio)),
-                        ),
+                    Progress::new("loadout-apply-progress")
+                        .with_size(Size::XSmall)
+                        .color(p.accent)
+                        .value(pct)
+                        .loading(total == 0),
                 ),
         );
-    } else if let Some(err_msg) = dlg_state.apply_error {
-        let is_cancel = err_msg.starts_with("Loadout apply cancelled.");
-        let (icon, bg, border, fg) = if is_cancel {
-            (
+    } else if let Some(feedback) = dlg_state.apply_feedback {
+        let (icon, msg, bg, border, fg) = match feedback {
+            LoadoutApplyFeedback::Cancelled(msg) => (
                 IconName::Info,
+                msg,
                 p.banner_warning_bg,
                 p.banner_warning_border,
                 p.banner_warning_fg,
-            )
-        } else {
-            (
+            ),
+            LoadoutApplyFeedback::Error(msg) => (
                 IconName::TriangleAlert,
+                msg,
                 p.banner_danger_bg,
                 p.banner_danger_border,
                 p.banner_danger_fg,
-            )
+            ),
         };
-        body = body.child(render_banner(icon, err_msg, bg, border, fg));
+        body = body.child(render_banner(icon, msg, bg, border, fg));
     }
 
     attach_footer(
@@ -970,6 +948,18 @@ struct PreviewData {
     disable_rows: Vec<(String, Option<String>)>,
     conflict_lines: Vec<String>,
     unsupported_lines: Vec<String>,
+}
+
+fn no_known_targets_heading(plan: &LoadoutPlan) -> String {
+    if !plan.game_in_catalog {
+        format!(
+            "Game \"{}\" is not in your catalog. Refresh the catalog and try again.",
+            plan.game_id
+        )
+    } else {
+        "This loadout references mods not found in your catalog. Refresh the catalog and try again."
+            .to_string()
+    }
 }
 
 fn render_title(p: &ShellPalette) -> impl IntoElement + use<> {
@@ -1551,5 +1541,20 @@ mod tests {
         assert_eq!(first_apply, Some(vec!["install-c"]));
         assert_eq!(second_apply, Some(vec!["install-c"]));
         assert_eq!(computes, 3);
+    }
+
+    #[test]
+    fn no_known_targets_heading_distinguishes_unknown_game_vs_unknown_mods() {
+        let mut unknown_game = base_plan();
+        unknown_game.game_id = "unlisted-game".into();
+        unknown_game.game_in_catalog = false;
+        let game_msg = no_known_targets_heading(&unknown_game);
+        assert!(game_msg.contains("unlisted-game"));
+        assert!(game_msg.contains("not in your catalog"));
+
+        let mut unknown_mods = base_plan();
+        unknown_mods.target_mod_ids.clear();
+        let mods_msg = no_known_targets_heading(&unknown_mods);
+        assert!(mods_msg.contains("references mods not found"));
     }
 }

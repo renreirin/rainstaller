@@ -2207,13 +2207,35 @@ impl DeployEngine {
 
         // Verify all target mods still exist and remain supported in the current catalog
         // before disabling any mods or mutating state.
-        let mut target_mods: Vec<Mod> = Vec::with_capacity(plan.target_mod_ids.len());
+        let cat_mods_by_id: HashMap<&str, &Mod> =
+            cat.mods.iter().map(|m| (m.id.as_str(), m)).collect();
+        let mut target_id_set: HashSet<&str> = HashSet::with_capacity(plan.target_mod_ids.len());
+        let mut target_mods: Vec<&Mod> = Vec::with_capacity(plan.target_mod_ids.len());
         for id in &plan.target_mod_ids {
-            let cm = find_catalog_mod(cat, &plan.game_id, id)?;
+            if !target_id_set.insert(id.as_str()) {
+                continue;
+            }
+            let cm =
+                cat_mods_by_id
+                    .get(id.as_str())
+                    .copied()
+                    .ok_or_else(|| AppError::NotFound {
+                        resource: "mod".into(),
+                        message: format!("mod {id:?} not found in catalog"),
+                    })?;
+            if cm.game_id != plan.game_id {
+                return Err(AppError::Validation {
+                    message: format!(
+                        "mod {:?} belongs to game {:?}, not {:?}",
+                        cm.id, cm.game_id, plan.game_id
+                    ),
+                    details: None,
+                });
+            }
             if cm.unsupported_strategy {
                 return Err(AppError::Validation {
                     message: format!(
-                        "mod {:?} uses unsupported install strategy {:?}",
+                        "mod {:?} uses unsupported install strategy {}",
                         cm.id, cm.install.install_type
                     ),
                     details: None,
@@ -2229,17 +2251,74 @@ impl DeployEngine {
             target_mods.push(cm);
         }
 
-        if plan.change_count() == 0 {
-            return Ok(LoadoutApplyResult::default());
+        // Re-validate live catalog internal conflicts among targets before Phase (a) mutates state.
+        let mut conflicts = crate::loadout::build_catalog_conflicts(cat, &plan.game_id);
+        for cm in &target_mods {
+            if let Some(peers) = conflicts.get(cm.id.as_str()) {
+                let colliding: Vec<String> = peers
+                    .iter()
+                    .copied()
+                    .filter(|peer| target_id_set.contains(peer))
+                    .map(str::to_string)
+                    .collect();
+                if !colliding.is_empty() {
+                    return Err(AppError::ModConflict {
+                        mod_id: cm.id.clone(),
+                        conflict_ids: colliding,
+                    });
+                }
+            }
         }
 
-        // Filter disables to mods currently installed and enabled (idempotency).
+        // Deduplicate disables preserving order, filtered to mods currently installed and enabled.
+        let mut seen_disables: HashSet<&str> = HashSet::with_capacity(plan.disable.len());
         let disable_order: Vec<String> = plan
             .disable
             .iter()
-            .filter(|item| gs.mods.get(&item.mod_id).is_some_and(|m| m.enabled))
+            .filter(|item| {
+                seen_disables.insert(item.mod_id.as_str())
+                    && gs.mods.get(&item.mod_id).is_some_and(|m| m.enabled)
+            })
             .map(|item| item.mod_id.clone())
             .collect();
+        let disable_set: HashSet<&str> = disable_order.iter().map(String::as_str).collect();
+
+        // Re-check currently enabled non-target extras not scheduled for disable against targets
+        // so stale plans cannot fail mid-apply after Phase (a) already mutated state.
+        crate::loadout::extend_installed_conflicts(&mut conflicts, &gs, &target_id_set);
+        let mut enabled_kept_extras: Vec<&str> = gs
+            .mods
+            .iter()
+            .filter(|(id, m)| {
+                m.enabled
+                    && !target_id_set.contains(id.as_str())
+                    && !disable_set.contains(id.as_str())
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        enabled_kept_extras.sort_unstable();
+        for extra_id in enabled_kept_extras {
+            if let Some(peers) = conflicts.get(extra_id)
+                && let Some(&target_id) = peers.iter().find(|peer| target_id_set.contains(**peer))
+            {
+                return Err(AppError::ModConflict {
+                    mod_id: target_id.to_string(),
+                    conflict_ids: vec![extra_id.to_string()],
+                });
+            }
+        }
+
+        if plan.change_count() == 0 {
+            self.emit_loadout_progress(
+                &plan.game_id,
+                0,
+                0,
+                None,
+                "done",
+                "Loadout already matches",
+            );
+            return Ok(LoadoutApplyResult::default());
+        }
 
         let pending_targets = target_mods
             .iter()
@@ -2250,6 +2329,14 @@ impl DeployEngine {
             .count();
 
         if disable_order.is_empty() && pending_targets == 0 {
+            self.emit_loadout_progress(
+                &plan.game_id,
+                0,
+                0,
+                None,
+                "done",
+                "Loadout already matches",
+            );
             return Ok(LoadoutApplyResult::default());
         }
 
@@ -2268,6 +2355,7 @@ impl DeployEngine {
                 &game_dir,
                 disable_order,
                 &target_mods,
+                &target_id_set,
                 total,
                 &mut step,
                 &mut active_mod_id,
@@ -2325,7 +2413,8 @@ impl DeployEngine {
         initial_gs: &GameState,
         game_dir: &Path,
         disable_order: Vec<String>,
-        target_mods: &[Mod],
+        target_mods: &[&Mod],
+        target_id_set: &HashSet<&str>,
         total: usize,
         step: &mut usize,
         active_mod_id: &mut Option<String>,
@@ -2366,16 +2455,22 @@ impl DeployEngine {
             }
         }
 
-        // Phase (b): walk target mods in topological dependency order.
-        let target_id_set: HashSet<&str> = plan.target_mod_ids.iter().map(String::as_str).collect();
-        for cm in target_mods {
+        // Phase (b): walk target mods in topological dependency order, reloading state only after mutations.
+        let mut cur_gs = if result.disabled.is_empty() {
+            initial_gs.clone()
+        } else {
+            self.state_store
+                .load()
+                .await?
+                .games
+                .remove(&plan.game_id)
+                .unwrap_or_default()
+        };
+        for &cm in target_mods {
             *active_mod_id = Some(cm.id.clone());
             if token.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
-
-            let state = self.state_store.load().await?;
-            let cur_gs = state.games.get(&plan.game_id).cloned().unwrap_or_default();
 
             match cur_gs.mods.get(&cm.id).cloned() {
                 None => {
@@ -2386,10 +2481,10 @@ impl DeployEngine {
                         total,
                         Some(&cm.id),
                         "installing",
-                        format!("Installing {}", cm.id),
+                        format!("Installing {}", cm.name),
                     );
                     let inst = self
-                        .install_mod_locked(cat, &plan.game_id, &cm.id, token, Some(&target_id_set))
+                        .install_mod_locked(cat, &plan.game_id, &cm.id, token, Some(target_id_set))
                         .await?;
                     if !inst.installed.is_empty() {
                         *changed = true;
@@ -2400,6 +2495,13 @@ impl DeployEngine {
                         }
                     }
                     result.notices.extend(inst.notices);
+                    cur_gs = self
+                        .state_store
+                        .load()
+                        .await?
+                        .games
+                        .remove(&plan.game_id)
+                        .unwrap_or_default();
                 }
                 Some(ex) if ex.version != cm.version => {
                     *step += 1;
@@ -2409,33 +2511,41 @@ impl DeployEngine {
                         total,
                         Some(&cm.id),
                         "updating",
-                        format!("Updating {} to {}", cm.id, cm.version),
+                        format!("Updating {} to {}", cm.name, cm.version),
                     );
-                    self.update_mod_locked(cat, &plan.game_id, &cm.id, token, Some(&target_id_set))
+                    self.update_mod_locked(cat, &plan.game_id, &cm.id, token, Some(target_id_set))
                         .await?;
                     *changed = true;
                     result.updated.push(cm.id.clone());
+                    cur_gs = self
+                        .state_store
+                        .load()
+                        .await?
+                        .games
+                        .remove(&plan.game_id)
+                        .unwrap_or_default();
 
                     // update_mod_locked updates a disabled mod's payload in place; enable it now.
                     if !ex.enabled {
-                        let reloaded = self.state_store.load().await?;
-                        let upd_gs = reloaded
-                            .games
-                            .get(&plan.game_id)
-                            .cloned()
-                            .unwrap_or_default();
                         self.enable_order_locked(
                             Some(cat),
                             &plan.game_id,
                             &cm.id,
                             "loadout-enable",
-                            &upd_gs,
+                            &cur_gs,
                             game_dir,
                             std::slice::from_ref(&cm.id),
                             token,
-                            Some(&target_id_set),
+                            Some(target_id_set),
                         )
                         .await?;
+                        cur_gs = self
+                            .state_store
+                            .load()
+                            .await?
+                            .games
+                            .remove(&plan.game_id)
+                            .unwrap_or_default();
                     }
                 }
                 Some(ex) if !ex.enabled => {
@@ -2446,7 +2556,7 @@ impl DeployEngine {
                         total,
                         Some(&cm.id),
                         "enabling",
-                        format!("Enabling {}", cm.id),
+                        format!("Enabling {}", cm.name),
                     );
                     self.enable_order_locked(
                         Some(cat),
@@ -2457,11 +2567,18 @@ impl DeployEngine {
                         game_dir,
                         std::slice::from_ref(&cm.id),
                         token,
-                        Some(&target_id_set),
+                        Some(target_id_set),
                     )
                     .await?;
                     *changed = true;
                     result.enabled.push(cm.id.clone());
+                    cur_gs = self
+                        .state_store
+                        .load()
+                        .await?
+                        .games
+                        .remove(&plan.game_id)
+                        .unwrap_or_default();
                 }
                 Some(_) => {}
             }
@@ -7666,5 +7783,296 @@ mod tests {
         assert!(gs2.mods["a"].enabled);
         assert!(gs2.mods["a"].conflicts.is_empty());
         assert!(gs2.mods["b"].enabled);
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_deduplicates_plan_ids_and_emits_mod_names() {
+        use crate::loadout::{LoadoutCode, LoadoutDisableItem, LoadoutDisableReason, plan_loadout};
+
+        let h = setup_harness().await;
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let extra_zip = make_zip(&[("plugins/extra.dll", b"extra")]);
+        let srv = start_server(vec![
+            ("/a.zip".into(), a_zip.clone()),
+            ("/extra.zip".into(), extra_zip.clone()),
+        ])
+        .await;
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+
+        let mut mod_a = make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/a.zip"),
+            &a_zip,
+            vec![],
+        );
+        mod_a.name = "Fancy Alpha".into();
+        let mod_extra = make_archive_mod(
+            "extra",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/extra.zip"),
+            &extra_zip,
+            vec![],
+        );
+        let cat = make_loadout_catalog(vec![mod_a, mod_extra]);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "extra", CancellationToken::new())
+            .await
+            .expect("install extra");
+
+        let mut plan = plan_loadout(
+            &LoadoutCode {
+                game_id: GAME_ID.into(),
+                mod_ids: vec!["a".into()],
+            },
+            &cat,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        // Inject duplicate target & disable IDs into the plan.
+        plan.target_mod_ids.push("a".into());
+        plan.disable.push(LoadoutDisableItem {
+            mod_id: "extra".into(),
+            reason: LoadoutDisableReason::ExtraMod,
+        });
+
+        let mut rx = h.engine.subscribe_events();
+        let res = h
+            .engine
+            .apply_loadout(&cat, &plan, CancellationToken::new())
+            .await
+            .expect("apply_loadout with duplicate IDs");
+
+        assert_eq!(res.disabled, vec!["extra"]);
+        assert_eq!(res.installed, vec!["a"]);
+
+        let mut saw_named_install = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let CoreEvent::LoadoutProgress {
+                stage,
+                total,
+                message,
+                ..
+            } = ev
+                && stage == "installing"
+            {
+                assert_eq!(total, 2, "deduped plan must have 2 total steps");
+                assert_eq!(message, "Installing Fancy Alpha");
+                saw_named_install = true;
+            }
+        }
+        assert!(
+            saw_named_install,
+            "expected installing progress with cm.name"
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_rejects_live_conflicts_under_lock_before_disabling() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let b_zip = make_zip(&[("plugins/b.dll", b"b")]);
+        let extra_zip = make_zip(&[("plugins/extra.dll", b"extra")]);
+        let srv = start_server(vec![
+            ("/a.zip".into(), a_zip.clone()),
+            ("/b.zip".into(), b_zip.clone()),
+            ("/extra.zip".into(), extra_zip.clone()),
+        ])
+        .await;
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+
+        let base_a = make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/a.zip"),
+            &a_zip,
+            vec![],
+        );
+        let base_b = make_archive_mod(
+            "b",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/b.zip"),
+            &b_zip,
+            vec![],
+        );
+        let base_extra = make_archive_mod(
+            "extra",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            url("/extra.zip"),
+            &extra_zip,
+            vec![],
+        );
+        let cat_clean =
+            make_loadout_catalog(vec![base_a.clone(), base_b.clone(), base_extra.clone()]);
+
+        h.engine
+            .install_mod(&cat_clean, GAME_ID, "extra", CancellationToken::new())
+            .await
+            .expect("install extra");
+
+        // Case 1: stale plan had no internal_conflicts, live catalog now marks a <-> b conflicting.
+        let plan_ab = plan_loadout(
+            &LoadoutCode {
+                game_id: GAME_ID.into(),
+                mod_ids: vec!["a".into(), "b".into()],
+            },
+            &cat_clean,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        assert!(plan_ab.internal_conflicts.is_empty());
+        assert_eq!(plan_ab.disable.len(), 1);
+
+        let mut conflict_a = base_a.clone();
+        conflict_a.conflicts = vec!["b".into()];
+        let mut conflict_b = base_b.clone();
+        conflict_b.conflicts = vec!["a".into()];
+        let cat_internal = make_loadout_catalog(vec![conflict_a, conflict_b, base_extra.clone()]);
+
+        let err = h
+            .engine
+            .apply_loadout(&cat_internal, &plan_ab, CancellationToken::new())
+            .await
+            .expect_err("live internal conflict must fail under lock");
+        assert!(matches!(err, AppError::ModConflict { .. }), "got {err:?}");
+        // Phase (a) must not have disabled `extra`.
+        assert!(
+            h.state_store.load().await.unwrap().games[GAME_ID].mods["extra"].enabled,
+            "extra must remain enabled when lock-time internal conflict fails"
+        );
+
+        // Case 2: stale plan (keep_extra_mods: true) missed an extra enabled after planning that conflicts with `a`.
+        let mut a_conflicts_extra = base_a;
+        a_conflicts_extra.conflicts = vec!["extra".into()];
+        let mut extra_conflicts_a = base_extra;
+        extra_conflicts_a.conflicts = vec!["a".into()];
+        let cat_extra_conflict =
+            make_loadout_catalog(vec![a_conflicts_extra, base_b, extra_conflicts_a]);
+
+        h.engine
+            .disable_mod(GAME_ID, "extra", false, CancellationToken::new())
+            .await
+            .expect("disable extra before planning");
+        let stale_plan = plan_loadout(
+            &LoadoutCode {
+                game_id: GAME_ID.into(),
+                mod_ids: vec!["a".into()],
+            },
+            &cat_extra_conflict,
+            &h.state_store.load().await.unwrap(),
+            true,
+        );
+        assert!(stale_plan.disable.is_empty());
+
+        // Re-enable `extra` after planning, before apply_loadout runs.
+        h.engine
+            .enable_mod(
+                Some(&cat_extra_conflict),
+                GAME_ID,
+                "extra",
+                false,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("re-enable extra");
+        let err = h
+            .engine
+            .apply_loadout(&cat_extra_conflict, &stale_plan, CancellationToken::new())
+            .await
+            .expect_err("newly-enabled conflicting extra must fail under lock");
+        assert!(matches!(err, AppError::ModConflict { .. }), "got {err:?}");
+        assert!(
+            !h.state_store.load().await.unwrap().games[GAME_ID]
+                .mods
+                .contains_key("a")
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_emits_done_progress_on_both_noop_early_returns() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let srv = start_server(vec![("/a.zip".into(), a_zip.clone())]).await;
+        let cat = make_loadout_catalog(vec![make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/a.zip", srv.addr),
+            &a_zip,
+            vec![],
+        )]);
+
+        let code = LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["a".into()],
+        };
+        // Plan built before install (non-empty change_count == 1).
+        let stale_install_plan =
+            plan_loadout(&code, &cat, &h.state_store.load().await.unwrap(), false);
+        assert_eq!(stale_install_plan.change_count(), 1);
+
+        // Install `a` so both no-op branches can be exercised.
+        h.engine
+            .install_mod(&cat, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("install a");
+
+        // Early return 1: plan.change_count() == 0.
+        let noop_plan = plan_loadout(&code, &cat, &h.state_store.load().await.unwrap(), false);
+        assert_eq!(noop_plan.change_count(), 0);
+        let mut rx1 = h.engine.subscribe_events();
+        let res1 = h
+            .engine
+            .apply_loadout(&cat, &noop_plan, CancellationToken::new())
+            .await
+            .expect("noop apply");
+        assert_eq!(res1, LoadoutApplyResult::default());
+        let mut saw_done_1 = false;
+        while let Ok(ev) = rx1.try_recv() {
+            if matches!(ev, CoreEvent::LoadoutProgress { ref stage, step: 0, total: 0, .. } if stage == "done")
+            {
+                saw_done_1 = true;
+            }
+        }
+        assert!(
+            saw_done_1,
+            "expected done LoadoutProgress on change_count == 0"
+        );
+
+        // Early return 2: stale non-empty plan where state already matches under lock.
+        let mut rx2 = h.engine.subscribe_events();
+        let res2 = h
+            .engine
+            .apply_loadout(&cat, &stale_install_plan, CancellationToken::new())
+            .await
+            .expect("stale noop apply");
+        assert_eq!(res2, LoadoutApplyResult::default());
+        let mut saw_done_2 = false;
+        while let Ok(ev) = rx2.try_recv() {
+            if matches!(ev, CoreEvent::LoadoutProgress { ref stage, step: 0, total: 0, .. } if stage == "done")
+            {
+                saw_done_2 = true;
+            }
+        }
+        assert!(
+            saw_done_2,
+            "expected done LoadoutProgress on live-empty pending_targets"
+        );
     }
 }

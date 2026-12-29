@@ -236,7 +236,6 @@ fn rgbf(r: u8, g: u8, b: u8, a: f32) -> Hsla {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellPalette {
     pub is_dark: bool,
-    pub backdrop: BackdropMode,
     pub ink: Hsla,
     pub muted: Hsla,
     pub faint: Hsla,
@@ -250,7 +249,6 @@ pub struct ShellPalette {
     /// Opaque flyout / dialog surface so shadows never darken through it.
     pub flyout: Hsla,
     pub scrim: Hsla,
-    pub tip: Hsla,
     pub stroke: Hsla,
     pub stroke_strong: Hsla,
     /// Bottom bevel overlaid on `stroke` so combined alpha matches `stroke_strong`.
@@ -310,7 +308,6 @@ impl ShellPalette {
 
             Self {
                 is_dark: true,
-                backdrop,
                 ink: rgb(0xf1f2f6).into(),
                 muted,
                 faint: rgb(0x6f7384).into(),
@@ -324,7 +321,6 @@ impl ShellPalette {
                 layer_strong,
                 flyout: rgb(0x282930).into(),
                 scrim: rgbf(0, 0, 0, 0.45),
-                tip: rgbf(44, 45, 52, 0.96),
                 stroke,
                 stroke_strong,
                 control_edge: remainder(stroke, stroke_strong),
@@ -369,7 +365,6 @@ impl ShellPalette {
 
             Self {
                 is_dark: false,
-                backdrop,
                 ink: rgb(0x1b1c22).into(),
                 muted,
                 faint: rgb(0x8e92a0).into(),
@@ -383,7 +378,6 @@ impl ShellPalette {
                 layer_strong,
                 flyout: rgb(0xfafafc).into(),
                 scrim: rgbf(0, 0, 0, 0.28),
-                tip: rgbf(252, 252, 253, 0.96),
                 stroke,
                 stroke_strong,
                 control_edge: remainder(stroke, stroke_strong),
@@ -1022,7 +1016,6 @@ mod tests {
             ] {
                 let p = ShellPalette::resolve(is_dark, backdrop, accent);
                 assert_eq!(p.is_dark, is_dark);
-                assert_eq!(p.backdrop, backdrop);
                 if matches!(backdrop, BackdropMode::Solid) {
                     assert_eq!(p.chrome_bg.a, 1.0);
                 } else {

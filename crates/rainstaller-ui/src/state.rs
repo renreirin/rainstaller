@@ -382,6 +382,12 @@ pub struct LoadoutProgressState {
     pub message: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadoutApplyFeedback {
+    Cancelled(String),
+    Error(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportLoadoutState {
     pub input_text: String,
@@ -390,7 +396,7 @@ pub struct ImportLoadoutState {
     pub keep_extra_mods: bool,
     pub applying: bool,
     pub progress: Option<LoadoutProgressState>,
-    pub apply_error: Option<String>,
+    pub apply_feedback: Option<LoadoutApplyFeedback>,
 }
 
 pub fn copy_loadout_toast_message(game_name: &str, res: &ExportLoadoutResult) -> String {

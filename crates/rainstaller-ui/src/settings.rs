@@ -364,7 +364,11 @@ pub fn render_settings(
             vec![
                 segmented::segmented_switcher(
                     "settings-theme",
-                    ["System", "Light", "Dark"],
+                    [
+                        ThemePreference::System.label(),
+                        ThemePreference::Light.label(),
+                        ThemePreference::Dark.label(),
+                    ],
                     theme_index,
                     move |ix, window, cx| {
                         let pref = match ix {

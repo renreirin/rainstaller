@@ -99,6 +99,13 @@ impl LoadoutPlan {
             + self.disable.len()
     }
 
+    pub fn total_steps(&self) -> usize {
+        usize::from(!self.disable.is_empty())
+            + self.install_and_enable.len()
+            + self.update_and_enable.len()
+            + self.enable.len()
+    }
+
     pub fn can_apply(&self) -> bool {
         self.game_in_catalog
             && !self.target_mod_ids.is_empty()
@@ -151,6 +158,12 @@ pub fn encode_loadout(game_id: &str, mod_ids: &[String]) -> Result<String> {
         }
     }
 
+    if payload.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "Loadout payload exceeds {MAX_DECOMPRESSED_BYTES} bytes"
+        )));
+    }
+
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
     encoder
         .write_all(payload.as_bytes())
@@ -164,23 +177,30 @@ pub fn encode_loadout(game_id: &str, mod_ids: &[String]) -> Result<String> {
     frame.extend_from_slice(&crc.to_be_bytes());
     frame.extend_from_slice(&compressed);
 
-    Ok(format!(
-        "{LOADOUT_PREFIX}{}",
-        URL_SAFE_NO_PAD.encode(&frame)
-    ))
+    // Output is pure ASCII (`RAIN1-` + URL-safe base64), so byte length == char count.
+    let encoded = format!("{LOADOUT_PREFIX}{}", URL_SAFE_NO_PAD.encode(&frame));
+    if encoded.len() > MAX_ENCODED_CHARS {
+        return Err(AppError::InvalidInput(format!(
+            "Loadout code exceeds maximum length of {MAX_ENCODED_CHARS} characters"
+        )));
+    }
+
+    Ok(encoded)
 }
 
 /// Decodes and validates a `RAIN1-...` loadout share code.
 pub fn decode_loadout(raw: &str) -> Result<LoadoutCode> {
     let mut cleaned = String::with_capacity(raw.len().min(MAX_ENCODED_CHARS));
+    let mut char_count = 0usize;
     for c in raw.chars() {
         if !c.is_ascii_whitespace() {
-            cleaned.push(c);
-            if cleaned.len() > MAX_ENCODED_CHARS {
+            if char_count == MAX_ENCODED_CHARS {
                 return Err(AppError::InvalidInput(format!(
                     "Loadout code exceeds maximum length of {MAX_ENCODED_CHARS} characters"
                 )));
             }
+            cleaned.push(c);
+            char_count += 1;
         }
     }
     let b64 = cleaned.strip_prefix(LOADOUT_PREFIX).ok_or_else(|| {
@@ -389,11 +409,9 @@ fn insert_symmetric_edge<'a>(
     }
 }
 
-fn build_symmetric_conflicts<'a>(
+pub(crate) fn build_catalog_conflicts<'a>(
     cat: &'a Catalog,
     game_id: &str,
-    gs: Option<&'a GameState>,
-    target_set: &HashSet<&str>,
 ) -> HashMap<&'a str, BTreeSet<&'a str>> {
     let mut adj: HashMap<&'a str, BTreeSet<&'a str>> = HashMap::new();
     for m in cat.mods.iter().filter(|m| m.game_id == game_id) {
@@ -401,18 +419,23 @@ fn build_symmetric_conflicts<'a>(
             insert_symmetric_edge(&mut adj, m.id.as_str(), peer.as_str());
         }
     }
-    if let Some(gs) = gs {
-        for m in gs.mods.values() {
-            // Catalog governs target mod versions; skip stale installed edges for targets.
-            if target_set.contains(m.id.as_str()) {
-                continue;
-            }
-            for peer in &m.conflicts {
-                insert_symmetric_edge(&mut adj, m.id.as_str(), peer.as_str());
-            }
+    adj
+}
+
+pub(crate) fn extend_installed_conflicts<'a>(
+    adj: &mut HashMap<&'a str, BTreeSet<&'a str>>,
+    gs: &'a GameState,
+    target_set: &HashSet<&str>,
+) {
+    for m in gs.mods.values() {
+        // Catalog governs target mod versions; skip stale installed edges for targets.
+        if target_set.contains(m.id.as_str()) {
+            continue;
+        }
+        for peer in &m.conflicts {
+            insert_symmetric_edge(adj, m.id.as_str(), peer.as_str());
         }
     }
-    adj
 }
 
 fn plan_disables(
@@ -575,11 +598,11 @@ pub fn plan_loadout(
 
     let target_mod_ids = expand_catalog_targets_topo(&cat_mods, &known_seeds);
     let target_set: HashSet<&str> = target_mod_ids.iter().map(String::as_str).collect();
-    let cat_conflicts = build_symmetric_conflicts(cat, &code.game_id, None, &target_set);
+    let mut conflicts = build_catalog_conflicts(cat, &code.game_id);
 
     let mut conflict_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     for a in &target_mod_ids {
-        if let Some(peers) = cat_conflicts.get(a.as_str()) {
+        if let Some(peers) = conflicts.get(a.as_str()) {
             for &b in peers {
                 if target_set.contains(b) && a.as_str() < b {
                     conflict_pairs.insert((a.clone(), b.to_string()));
@@ -600,16 +623,21 @@ pub fn plan_loadout(
 
     for id in &target_mod_ids {
         let cm = cat_mods[id.as_str()];
+        let mut reasons = Vec::new();
         if cm.unsupported_strategy {
-            unsupported_targets.push(LoadoutUnsupportedItem {
-                mod_id: id.clone(),
-                reason: format!("unsupported install strategy {:?}", cm.install.install_type),
-            });
-        } else if cm.requires_app_update {
+            reasons.push(format!(
+                "unsupported install strategy {}",
+                cm.install.install_type
+            ));
+        }
+        if cm.requires_app_update {
             let min = cm.min_app_version.as_deref().unwrap_or("a newer version");
+            reasons.push(format!("requires Rainstaller >= {min}"));
+        }
+        if !reasons.is_empty() {
             unsupported_targets.push(LoadoutUnsupportedItem {
                 mod_id: id.clone(),
-                reason: format!("requires Rainstaller >= {min}"),
+                reason: reasons.join("; "),
             });
         }
 
@@ -630,9 +658,8 @@ pub fn plan_loadout(
 
     let disable = match gs {
         Some(gs) => {
-            let disable_conflicts =
-                build_symmetric_conflicts(cat, &code.game_id, Some(gs), &target_set);
-            plan_disables(gs, &target_set, &disable_conflicts, keep_extra_mods)
+            extend_installed_conflicts(&mut conflicts, gs, &target_set);
+            plan_disables(gs, &target_set, &conflicts, keep_extra_mods)
         }
         None => Vec::new(),
     };
@@ -1367,5 +1394,187 @@ mod tests {
             }]
         );
         assert!(plan_with_extra_conflict.can_apply());
+    }
+
+    #[test]
+    fn encode_and_decode_accept_exact_max_decompressed_bytes() {
+        // Payload format: "g\n" (2 bytes) + N lines of "mXXXX\n" / last "mXXXX" (no trailing '\n').
+        // Each 7-byte mod suffix + 1-byte '\n' = 8 bytes. 2 + 8191 * 8 + 6 = 65536 bytes exact.
+        let mut mod_ids = Vec::with_capacity(8192);
+        for i in 0..8191usize {
+            mod_ids.push(format!("g-m{i:06}"));
+        }
+        mod_ids.push("g-z0000".to_string()); // "\nz0000" => 6 bytes; total = 1 + 8191*8 + 6 = 65535 -> add 1 char
+        mod_ids.pop();
+        mod_ids.push("g-z00000".to_string()); // "\nz00000" => 7 bytes; total = 1 + 8191*8 + 7 = 65536 == MAX_DECOMPRESSED_BYTES
+
+        let encoded = encode_loadout("g", &mod_ids).expect("exact 64 KiB payload must encode");
+        let decoded = decode_loadout(&encoded).expect("exact 64 KiB payload must decode");
+        assert_eq!(decoded.game_id, "g");
+        assert_eq!(decoded.mod_ids.len(), 8192);
+
+        // One extra byte exceeds MAX_DECOMPRESSED_BYTES in encode_loadout.
+        mod_ids.pop();
+        mod_ids.push("g-z000000".to_string()); // 65537 bytes
+        let err = encode_loadout("g", &mod_ids).expect_err("64 KiB + 1 byte must fail encode");
+        assert!(matches!(err, AppError::InvalidInput(msg) if msg.contains("exceeds")));
+    }
+
+    #[test]
+    fn decode_accepts_exact_max_encoded_chars() {
+        // Build a valid RFC 1951 deflate stream padded with empty non-final stored blocks
+        // so base64(4-byte CRC + stream) + "RAIN1-" (6 chars) == MAX_ENCODED_CHARS (131072).
+        // 131072 - 6 = 131066 base64 chars -> 32766 * 3 + 1 = 98299 frame bytes -> 98295 deflate bytes.
+        let payload = b"g\nmod"; // 5 bytes
+        let final_block_len = 5 + payload.len(); // 10 bytes
+        let empty_blocks = (98_295 - final_block_len) / 5; // 19657 empty 5-byte stored blocks
+        let mut stream = Vec::with_capacity(98_295);
+        for _ in 0..empty_blocks {
+            stream.extend_from_slice(&[0x00, 0x00, 0x00, 0xff, 0xff]);
+        }
+        let len = payload.len() as u16;
+        let nlen = !len;
+        stream.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+        stream.extend_from_slice(&len.to_le_bytes());
+        stream.extend_from_slice(&nlen.to_le_bytes());
+        stream.extend_from_slice(payload);
+        assert_eq!(stream.len(), 98_295);
+
+        let exact = frame_raw(&stream, crc32fast::hash(&stream));
+        assert_eq!(exact.len(), MAX_ENCODED_CHARS);
+
+        let decoded = decode_loadout(&exact).expect("exact 128 KiB encoded code must decode");
+        assert_eq!(decoded.game_id, "g");
+        assert_eq!(decoded.mod_ids, vec!["g-mod"]);
+
+        let mut too_long = exact;
+        too_long.push('A');
+        assert_eq!(too_long.len(), MAX_ENCODED_CHARS + 1);
+        let err = decode_loadout(&too_long).expect_err("128 KiB + 1 char must fail");
+        assert!(matches!(err, AppError::InvalidInput(msg) if msg.contains("maximum length")));
+    }
+
+    #[test]
+    fn plan_loadout_keep_extra_diamond_and_multi_conflict_chain() {
+        let cat = make_catalog(
+            vec![make_game("ror2")],
+            vec![
+                make_mod("ror2", "ror2-t1", "1.0.0", &[], &["ror2-ca"]),
+                make_mod("ror2", "ror2-t2", "1.0.0", &[], &["ror2-cb"]),
+                make_mod("ror2", "ror2-ca", "1.0.0", &[], &["ror2-t1"]),
+                make_mod("ror2", "ror2-cb", "1.0.0", &[], &["ror2-t2"]),
+                make_mod("ror2", "ror2-left", "1.0.0", &["ror2-ca"], &[]),
+                make_mod("ror2", "ror2-right", "1.0.0", &["ror2-cb"], &[]),
+                make_mod("ror2", "ror2-mid", "1.0.0", &["ror2-ca", "ror2-cb"], &[]),
+                make_mod(
+                    "ror2",
+                    "ror2-top",
+                    "1.0.0",
+                    &["ror2-left", "ror2-right", "ror2-mid"],
+                    &[],
+                ),
+                make_mod("ror2", "ror2-safe", "1.0.0", &[], &[]),
+            ],
+        );
+        let mut state = State::default();
+        let gs = state.ensure_game("ror2");
+        for (id, reqs, confs) in [
+            ("ror2-ca", &[][..], &["ror2-t1"][..]),
+            ("ror2-cb", &[][..], &["ror2-t2"][..]),
+            ("ror2-left", &["ror2-ca"][..], &[][..]),
+            ("ror2-right", &["ror2-cb"][..], &[][..]),
+            ("ror2-mid", &["ror2-ca", "ror2-cb"][..], &[][..]),
+            (
+                "ror2-top",
+                &["ror2-left", "ror2-right", "ror2-mid"][..],
+                &[][..],
+            ),
+            ("ror2-safe", &[][..], &[][..]),
+        ] {
+            gs.mods.insert(
+                id.into(),
+                make_installed("ror2", id, "1.0.0", true, reqs, confs),
+            );
+        }
+
+        let plan = plan_loadout(
+            &LoadoutCode {
+                game_id: "ror2".into(),
+                mod_ids: vec!["ror2-t1".into(), "ror2-t2".into()],
+            },
+            &cat,
+            &state,
+            true,
+        );
+        assert!(plan.can_apply());
+        assert_eq!(plan.total_steps(), 3); // 1 disable phase + 2 installs
+
+        let pos = |id: &str| {
+            plan.disable
+                .iter()
+                .position(|d| d.mod_id == id)
+                .unwrap_or_else(|| panic!("{id} missing from disable list"))
+        };
+        assert!(plan.disable.iter().all(|d| d.mod_id != "ror2-safe"));
+        assert_eq!(plan.disable.len(), 6);
+        assert!(pos("ror2-top") < pos("ror2-left"));
+        assert!(pos("ror2-top") < pos("ror2-right"));
+        assert!(pos("ror2-top") < pos("ror2-mid"));
+        assert!(pos("ror2-left") < pos("ror2-ca"));
+        assert!(pos("ror2-right") < pos("ror2-cb"));
+        assert!(pos("ror2-mid") < pos("ror2-ca"));
+        assert!(pos("ror2-mid") < pos("ror2-cb"));
+
+        let reason_of = |id: &str| &plan.disable[pos(id)].reason;
+        assert_eq!(
+            reason_of("ror2-top"),
+            &LoadoutDisableReason::DependsOnConflicting {
+                conflicting_mod_ids: vec!["ror2-ca".into(), "ror2-cb".into()],
+            }
+        );
+        assert_eq!(
+            reason_of("ror2-mid"),
+            &LoadoutDisableReason::DependsOnConflicting {
+                conflicting_mod_ids: vec!["ror2-ca".into(), "ror2-cb".into()],
+            }
+        );
+        assert_eq!(
+            reason_of("ror2-ca"),
+            &LoadoutDisableReason::ConflictsWith {
+                target_ids: vec!["ror2-t1".into()],
+            }
+        );
+        assert_eq!(
+            reason_of("ror2-cb"),
+            &LoadoutDisableReason::ConflictsWith {
+                target_ids: vec!["ror2-t2".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn plan_loadout_reports_both_unsupported_flags_without_quotes() {
+        let mut both = make_mod("ror2", "ror2-both", "1.0.0", &[], &[]);
+        both.install.install_type = "custom-v2".into();
+        both.unsupported_strategy = true;
+        both.min_app_version = Some("9.0.0".into());
+        both.requires_app_update = true;
+
+        let cat = make_catalog(vec![make_game("ror2")], vec![both]);
+        let plan = plan_loadout(
+            &LoadoutCode {
+                game_id: "ror2".into(),
+                mod_ids: vec!["ror2-both".into()],
+            },
+            &cat,
+            &State::default(),
+            true,
+        );
+        assert!(!plan.can_apply());
+        assert_eq!(plan.unsupported_targets.len(), 1);
+        let reason = &plan.unsupported_targets[0].reason;
+        assert!(reason.contains("unsupported install strategy custom-v2"));
+        assert!(!reason.contains('"'), "unexpected quotes in: {reason}");
+        assert!(reason.contains("requires Rainstaller >= 9.0.0"));
     }
 }
