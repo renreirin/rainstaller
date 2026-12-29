@@ -3,8 +3,8 @@ use std::{path::PathBuf, time::Duration};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    PathPromptOptions, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, UniformListScrollHandle, Window,
+    PathPromptOptions, Render, ScrollStrategy, Styled as _, StyledImage as _, Subscription, Task,
+    UniformListScrollHandle, Window,
     component::{
         Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -19,16 +19,15 @@ use gpui_kit::{
     px,
 };
 use rainstaller_core::{
-    APP_VERSION, AppError, AppUpdateStatus, CatalogSource, Config, ConfigPatch, CoreEngine,
+    APP_VERSION, AppError, AppUpdateStatus, AppliedUpdate, Config, ConfigPatch, CoreEngine,
     CoreEvent, GameState, LaunchOutcome, UpdateInfo, WindowBounds as CoreWindowBounds,
     auto_update_enabled_for_build,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    APP_ICON_ASSET_PATH, action_dialog, bridge,
-    controls::{self, StateTone},
-    game_header, home, inspector, loadout_dialog, mod_list, mod_toolbar, settings, sidebar,
+    APP_ICON_ASSET_PATH, action_dialog, bridge, game_header, home, inspector, loadout_dialog,
+    mod_list, mod_toolbar, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutAction, GlobalShortcutInput, ModFilter, ModListDown, ModListInspect,
@@ -37,6 +36,7 @@ use crate::{
         SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7, SelectGame8,
         SelectGame9, ToggleSidebar, UpdateDialogMode, UpdatedLaunchOutcome, WorkspaceView,
     },
+    status_bar,
     theme::{self, BackdropMode, ThemePreference},
     update_dialog,
 };
@@ -385,15 +385,20 @@ impl RainstallerWindow {
                 } else {
                     None
                 };
-                (announced, applied)
+                let cached_notes = init_engine.get_cached_release_notes(APP_VERSION).await;
+                (announced, applied, cached_notes)
             });
-            let Ok((announced, applied)) = init_rx.recv().await else {
+            let Ok((announced, applied, cached_notes)) = init_rx.recv().await else {
                 return;
             };
             let alive = this
                 .update(cx, |this, cx| {
+                    let remembered_notes = applied.clone().or(cached_notes);
                     let show_whats_new = this.app.update(cx, |app, cx| {
                         app.announced_update_version = announced;
+                        if remembered_notes.is_some() {
+                            app.current_release_notes = remembered_notes;
+                        }
                         cx.notify();
                         app.config.show_whats_new
                     });
@@ -404,7 +409,13 @@ impl RainstallerWindow {
                         show_whats_new,
                     ) {
                         UpdatedLaunchOutcome::OpenWhatsNew(applied) => {
-                            this.open_update_dialog(UpdateDialogMode::WhatsNew(applied), cx);
+                            this.open_update_dialog(
+                                UpdateDialogMode::WhatsNew {
+                                    applied,
+                                    just_updated: true,
+                                },
+                                cx,
+                            );
                         }
                         UpdatedLaunchOutcome::ShowToast(msg) => {
                             push_toast(this.window_handle, Notification::info(msg), cx);
@@ -2334,6 +2345,36 @@ impl RainstallerWindow {
         });
     }
 
+    pub fn open_whats_new_dialog(&mut self, cx: &mut Context<Self>) {
+        let applied = self
+            .app
+            .read(cx)
+            .current_release_notes
+            .clone()
+            .unwrap_or_else(|| AppliedUpdate {
+                version: APP_VERSION.to_string(),
+                notes: String::new(),
+                published_at: None,
+            });
+        self.open_update_dialog(
+            UpdateDialogMode::WhatsNew {
+                applied,
+                just_updated: false,
+            },
+            cx,
+        );
+    }
+
+    pub fn copy_app_version(&mut self, cx: &mut Context<Self>) {
+        let ver = status_bar::format_version_pill(APP_VERSION);
+        cx.write_to_clipboard(ClipboardItem::new_string(ver.clone()));
+        push_toast(
+            self.window_handle,
+            Notification::success(format!("Copied {ver}")),
+            cx,
+        );
+    }
+
     pub fn copy_game_loadout(&mut self, game_id: String, cx: &mut Context<Self>) {
         let result = {
             let app = self.app.read(cx);
@@ -2718,6 +2759,8 @@ impl RainstallerWindow {
     }
 
     fn apply_app_update_status(&mut self, status: AppUpdateStatus, cx: &mut Context<Self>) {
+        let refresh_notes = matches!(status, AppUpdateStatus::UpToDate { .. })
+            && self.app.read(cx).current_release_notes.is_none();
         let announce = self.app.update(cx, |app, cx| {
             if !state::should_apply_incoming_update_status(&app.app_update_status, &status) {
                 return None;
@@ -2736,6 +2779,34 @@ impl RainstallerWindow {
             cx.notify();
             announce_ver.map(|ver| (ver, is_ready))
         });
+
+        if refresh_notes {
+            let engine = self.engine(cx);
+            let rx =
+                bridge::spawn_tokio(
+                    async move { engine.get_cached_release_notes(APP_VERSION).await },
+                );
+            cx.spawn(async move |this, cx| {
+                let Ok(Some(notes)) = rx.recv().await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        app.current_release_notes = Some(notes.clone());
+                        if let Some(UpdateDialogMode::WhatsNew {
+                            applied,
+                            just_updated: false,
+                        }) = app.update_dialog.as_mut()
+                            && applied.notes.trim().is_empty()
+                        {
+                            *applied = notes;
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+        }
 
         if let Some((ver, is_ready)) = announce {
             let engine = self.engine(cx);
@@ -3334,48 +3405,7 @@ impl RainstallerWindow {
     }
 
     fn render_title_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (catalog_source, catalog_loading, offline_error) = {
-            let app = self.app.read(cx);
-            (
-                app.catalog_source,
-                app.catalog_loading,
-                app.offline_error.clone(),
-            )
-        };
         let p = theme::shell_palette(cx);
-        let (status_label, status_tone, status_tip) = match catalog_source {
-            _ if catalog_loading => (
-                "Syncing…",
-                StateTone::Busy,
-                "Refreshing remote catalog…".to_string(),
-            ),
-            CatalogSource::Remote => (
-                "Online",
-                StateTone::Ok,
-                "Connected to remote catalog".to_string(),
-            ),
-            CatalogSource::Cache if offline_error.is_some() => (
-                "Offline copy",
-                StateTone::Warn,
-                format!(
-                    "Offline — showing saved catalog: {}",
-                    offline_error.as_deref().unwrap_or_default()
-                ),
-            ),
-            CatalogSource::Cache => (
-                "Saved copy",
-                StateTone::Neutral,
-                "Showing saved catalog copy".to_string(),
-            ),
-            CatalogSource::None => (
-                "Offline",
-                StateTone::Danger,
-                offline_error
-                    .as_deref()
-                    .map(|err| format!("Offline — no saved catalog available: {err}"))
-                    .unwrap_or_else(|| "Offline — no saved catalog available".to_string()),
-            ),
-        };
 
         TitleBar::new()
             .h(px(40.0))
@@ -3383,42 +3413,24 @@ impl RainstallerWindow {
             .bg(Hsla::transparent_black())
             .border_color(Hsla::transparent_black())
             .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .pr_3()
-                    .child(
-                        h_flex()
-                            .gap_2p5()
-                            .items_center()
-                            .child(
-                                img(APP_ICON_ASSET_PATH)
-                                    .size(px(20.0))
-                                    .flex_shrink_0()
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(theme::LABEL_WEIGHT)
-                                    .text_color(p.ink)
-                                    .child("Rainstaller"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("titlebar-catalog-status")
-                            .tooltip(move |window, cx| {
-                                controls::tooltip(status_tip.clone(), window, cx)
-                            })
-                            .child(controls::state_pill(
-                                "titlebar-status-spin",
-                                status_label,
-                                status_tone,
-                                &p,
-                            )),
-                    ),
+                h_flex().w_full().items_center().pr_3().child(
+                    h_flex()
+                        .gap_2p5()
+                        .items_center()
+                        .child(
+                            img(APP_ICON_ASSET_PATH)
+                                .size(px(20.0))
+                                .flex_shrink_0()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .text_color(p.ink)
+                                .child("Rainstaller"),
+                        ),
+                ),
             )
     }
 
@@ -3479,7 +3491,7 @@ impl RainstallerWindow {
                     .min_w_0()
                     .min_h_0()
                     .mx(px(16.0))
-                    .mb(px(12.0))
+                    .mb(px(4.0))
                     .flex()
                     // Argus 3px outer accent ring when search narrows the list.
                     .when(filtered, |d| {
@@ -3558,13 +3570,25 @@ impl Render for RainstallerWindow {
                 .into_any_element(),
         };
 
+        let status_bar_el = status_bar::render_status_bar(cx.entity(), &self.app, cx);
+
         let content_host = v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
             .overflow_hidden()
-            .child(content_body);
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(content_body),
+            )
+            .child(status_bar_el);
 
         v_flex()
             .size_full()

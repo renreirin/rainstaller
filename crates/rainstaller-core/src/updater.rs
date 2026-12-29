@@ -2115,6 +2115,36 @@ mod tests {
             engine.get_updater_announced_version().await.as_deref(),
             Some("v0.2.0")
         );
+
+        // 5. get_cached_release_notes returns matching version notes and ignores mismatches.
+        assert_eq!(engine.get_cached_release_notes("0.1.5").await, None);
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                cached_release: Some(UpdateInfo {
+                    current_version: "0.1.5".into(),
+                    latest_version: "v0.1.5".into(),
+                    has_update: false,
+                    release_url: "https://github.com/renreirin/Rainstaller/releases/tag/v0.1.5"
+                        .into(),
+                    notes: "### Features\n- Cached notes".into(),
+                    exe_url: String::new(),
+                    sha256_url: String::new(),
+                    published_at: "2026-12-29T00:00:00Z".into(),
+                }),
+                ..Default::default()
+            })
+            .await
+            .expect("save cached release");
+        assert_eq!(
+            engine.get_cached_release_notes("0.1.5").await,
+            Some(AppliedUpdate {
+                version: "v0.1.5".into(),
+                notes: "### Features\n- Cached notes".into(),
+                published_at: Some("2026-12-29T00:00:00Z".into()),
+            })
+        );
+        assert_eq!(engine.get_cached_release_notes("0.1.6").await, None);
     }
 
     #[tokio::test]
