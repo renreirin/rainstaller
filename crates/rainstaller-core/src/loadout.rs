@@ -361,27 +361,37 @@ fn sort_installed_topo(gs: &GameState, candidates: &HashSet<String>) -> Vec<Stri
     order
 }
 
+fn insert_symmetric_edge<'a>(
+    adj: &mut HashMap<&'a str, BTreeSet<&'a str>>,
+    a: &'a str,
+    b: &'a str,
+) {
+    if a != b {
+        adj.entry(a).or_default().insert(b);
+        adj.entry(b).or_default().insert(a);
+    }
+}
+
 fn build_symmetric_conflicts<'a>(
     cat: &'a Catalog,
     game_id: &str,
     gs: Option<&'a GameState>,
+    target_set: &HashSet<&str>,
 ) -> HashMap<&'a str, BTreeSet<&'a str>> {
     let mut adj: HashMap<&'a str, BTreeSet<&'a str>> = HashMap::new();
     for m in cat.mods.iter().filter(|m| m.game_id == game_id) {
         for peer in &m.conflicts {
-            if peer != &m.id {
-                adj.entry(m.id.as_str()).or_default().insert(peer.as_str());
-                adj.entry(peer.as_str()).or_default().insert(m.id.as_str());
-            }
+            insert_symmetric_edge(&mut adj, m.id.as_str(), peer.as_str());
         }
     }
     if let Some(gs) = gs {
         for m in gs.mods.values() {
+            // Catalog governs target mod versions; skip stale installed edges for targets.
+            if target_set.contains(m.id.as_str()) {
+                continue;
+            }
             for peer in &m.conflicts {
-                if peer != &m.id {
-                    adj.entry(m.id.as_str()).or_default().insert(peer.as_str());
-                    adj.entry(peer.as_str()).or_default().insert(m.id.as_str());
-                }
+                insert_symmetric_edge(&mut adj, m.id.as_str(), peer.as_str());
             }
         }
     }
@@ -548,11 +558,11 @@ pub fn plan_loadout(
 
     let target_mod_ids = expand_catalog_targets_topo(&cat_mods, &known_seeds);
     let target_set: HashSet<&str> = target_mod_ids.iter().map(String::as_str).collect();
-    let sym_conflicts = build_symmetric_conflicts(cat, &code.game_id, gs);
+    let cat_conflicts = build_symmetric_conflicts(cat, &code.game_id, None, &target_set);
 
     let mut conflict_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     for a in &target_mod_ids {
-        if let Some(peers) = sym_conflicts.get(a.as_str()) {
+        if let Some(peers) = cat_conflicts.get(a.as_str()) {
             for &b in peers {
                 if target_set.contains(b) && a.as_str() < b {
                     conflict_pairs.insert((a.clone(), b.to_string()));
@@ -602,7 +612,11 @@ pub fn plan_loadout(
     }
 
     let disable = match gs {
-        Some(gs) => plan_disables(gs, &target_set, &sym_conflicts, keep_extra_mods),
+        Some(gs) => {
+            let disable_conflicts =
+                build_symmetric_conflicts(cat, &code.game_id, Some(gs), &target_set);
+            plan_disables(gs, &target_set, &disable_conflicts, keep_extra_mods)
+        }
         None => Vec::new(),
     };
 
@@ -1254,5 +1268,71 @@ mod tests {
             decode_loadout(&exported.code).expect("decode").mod_ids,
             vec!["ror2-a"]
         );
+    }
+
+    #[test]
+    fn plan_loadout_ignores_stale_installed_conflicts_for_updated_targets() {
+        let cat = make_catalog(
+            vec![make_game("ror2")],
+            vec![
+                make_mod("ror2", "ror2-a", "2.0.0", &[], &[]),
+                make_mod("ror2", "ror2-b", "1.0.0", &[], &[]),
+                make_mod("ror2", "ror2-extra", "1.0.0", &[], &[]),
+            ],
+        );
+        let mut state = State::default();
+        let gs = state.ensure_game("ror2");
+        gs.mods.insert(
+            "ror2-a".into(),
+            make_installed(
+                "ror2",
+                "ror2-a",
+                "1.0.0",
+                true,
+                &[],
+                &["ror2-b", "ror2-extra"],
+            ),
+        );
+        gs.mods.insert(
+            "ror2-b".into(),
+            make_installed("ror2", "ror2-b", "1.0.0", true, &[], &[]),
+        );
+        gs.mods.insert(
+            "ror2-extra".into(),
+            make_installed("ror2", "ror2-extra", "1.0.0", true, &[], &[]),
+        );
+
+        let code = LoadoutCode {
+            game_id: "ror2".into(),
+            mod_ids: vec!["ror2-a".into(), "ror2-b".into()],
+        };
+
+        // Upgrading ror2-a clears stale conflicts with both ror2-b (target) and ror2-extra (kept).
+        let plan = plan_loadout(&code, &cat, &state, true);
+        assert!(plan.internal_conflicts.is_empty());
+        assert!(plan.disable.is_empty());
+        assert_eq!(plan.update_and_enable.len(), 1);
+        assert_eq!(plan.update_and_enable[0].mod_id, "ror2-a");
+        assert_eq!(plan.update_and_enable[0].from_version, "1.0.0");
+        assert_eq!(plan.update_and_enable[0].to_version, "2.0.0");
+        assert!(plan.can_apply());
+
+        // Non-target installed mod declaring a conflict with a target is still disabled.
+        state.ensure_game("ror2").mods.insert(
+            "local-conflict".into(),
+            make_installed("ror2", "local-conflict", "1.0.0", true, &[], &["ror2-a"]),
+        );
+        let plan_with_extra_conflict = plan_loadout(&code, &cat, &state, true);
+        assert!(plan_with_extra_conflict.internal_conflicts.is_empty());
+        assert_eq!(
+            plan_with_extra_conflict.disable,
+            vec![LoadoutDisableItem {
+                mod_id: "local-conflict".into(),
+                reason: LoadoutDisableReason::ConflictsWith {
+                    target_ids: vec!["ror2-a".into()],
+                },
+            }]
+        );
+        assert!(plan_with_extra_conflict.can_apply());
     }
 }
