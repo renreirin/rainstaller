@@ -8,7 +8,8 @@ use gpui_kit::{App, KeyBinding};
 use rainstaller_core::UpdateInfo;
 use rainstaller_core::{
     AppUpdateStatus, AppliedUpdate, Catalog, CatalogMeta, CatalogSource, Config, CoreEngine,
-    DetectResult, DownloadProgress, Game, GameState, InstalledMod, ModStatus, VerifyResult,
+    DetectResult, DownloadProgress, ExportLoadoutResult, Game, GameState, InstalledMod,
+    LoadoutCode, ModStatus, VerifyResult,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -369,6 +370,45 @@ pub enum UpdateDialogMode {
     WhatsNew(AppliedUpdate),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadoutProgressState {
+    pub step: usize,
+    pub total: usize,
+    pub mod_id: Option<String>,
+    pub stage: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportLoadoutState {
+    pub input_text: String,
+    pub decode_error: Option<String>,
+    pub decoded: Option<LoadoutCode>,
+    pub keep_extra_mods: bool,
+    pub applying: bool,
+    pub progress: Option<LoadoutProgressState>,
+    pub apply_error: Option<String>,
+}
+
+pub fn copy_loadout_toast_message(game_name: &str, res: &ExportLoadoutResult) -> String {
+    let mod_noun = if res.included_count == 1 {
+        "mod"
+    } else {
+        "mods"
+    };
+    if res.skipped_unlisted == 0 {
+        format!(
+            "Copied {game_name} loadout ({} {mod_noun})",
+            res.included_count
+        )
+    } else {
+        format!(
+            "Copied {game_name} loadout ({} {mod_noun}; {} unlisted skipped)",
+            res.included_count, res.skipped_unlisted
+        )
+    }
+}
+
 /// Strips surrounding whitespace and leading `v`/`V` prefixes so `"v0.1.5"` and `"0.1.5"` match.
 pub fn normalize_version_tag(raw: &str) -> &str {
     raw.trim().trim_start_matches(['v', 'V']).trim()
@@ -523,6 +563,7 @@ pub struct AppModel {
     pub verify_results: BTreeMap<String, VerifyResult>,
     pub pending_dialog: Option<PendingDialog>,
     pub update_dialog: Option<UpdateDialogMode>,
+    pub import_loadout_dialog: Option<ImportLoadoutState>,
     pub updating_all: bool,
     pub app_update_status: AppUpdateStatus,
     pub announced_update_version: Option<String>,
@@ -557,6 +598,7 @@ impl AppModel {
             verify_results: BTreeMap::new(),
             pending_dialog: None,
             update_dialog: None,
+            import_loadout_dialog: None,
             updating_all: false,
             app_update_status: AppUpdateStatus::default(),
             announced_update_version: None,
@@ -564,7 +606,28 @@ impl AppModel {
     }
 
     pub fn is_dialog_open(&self) -> bool {
-        self.pending_dialog.is_some() || self.update_dialog.is_some()
+        self.pending_dialog.is_some()
+            || self.update_dialog.is_some()
+            || self.import_loadout_dialog.is_some()
+    }
+
+    pub fn enabled_catalog_mod_count(&self, game_id: &str) -> usize {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return 0;
+        };
+        let Some(gs) = self.game_states.get(game_id) else {
+            return 0;
+        };
+        let catalog_ids: BTreeSet<&str> = catalog
+            .mods
+            .iter()
+            .filter(|m| m.game_id == game_id)
+            .map(|m| m.id.as_str())
+            .collect();
+        gs.mods
+            .values()
+            .filter(|m| m.enabled && catalog_ids.contains(m.id.as_str()))
+            .count()
     }
 
     pub fn games(&self) -> &[Game] {
@@ -2796,5 +2859,194 @@ mod tests {
             &AppUpdateStatus::Checking,
             &non_retry_failed
         ));
+    }
+
+    #[test]
+    fn copy_loadout_toast_message_formats_singular_plural_and_skipped() {
+        let single = ExportLoadoutResult {
+            code: "RAIN1-test".into(),
+            game_id: "gtfo".into(),
+            included_count: 1,
+            skipped_unlisted: 0,
+        };
+        assert_eq!(
+            copy_loadout_toast_message("GTFO", &single),
+            "Copied GTFO loadout (1 mod)"
+        );
+
+        let multi = ExportLoadoutResult {
+            included_count: 4,
+            ..single.clone()
+        };
+        assert_eq!(
+            copy_loadout_toast_message("GTFO", &multi),
+            "Copied GTFO loadout (4 mods)"
+        );
+
+        let skipped = ExportLoadoutResult {
+            included_count: 3,
+            skipped_unlisted: 2,
+            ..single
+        };
+        assert_eq!(
+            copy_loadout_toast_message("GTFO", &skipped),
+            "Copied GTFO loadout (3 mods; 2 unlisted skipped)"
+        );
+    }
+
+    #[test]
+    fn enabled_catalog_mod_count_skips_disabled_and_unlisted_mods() {
+        let dir = std::env::temp_dir().join(format!(
+            "rainstaller-enabled-cat-count-{}",
+            std::process::id()
+        ));
+        let engine = CoreEngine::with_base_dir(dir.clone()).expect("engine");
+        let mut model = AppModel::new(engine);
+
+        assert_eq!(model.enabled_catalog_mod_count("gtfo"), 0);
+
+        let mk_mod = |id: &str, game_id: &str| rainstaller_core::Mod {
+            id: id.into(),
+            game_id: game_id.into(),
+            name: id.into(),
+            summary: String::new(),
+            description: None,
+            author: None,
+            version: "1.0.0".into(),
+            role: Some("plugin".into()),
+            tags: vec![],
+            min_app_version: None,
+            requires: vec![],
+            conflicts: vec![],
+            recommends: vec![],
+            download: rainstaller_core::ModDownload {
+                urls: vec!["https://example.invalid/m.zip".into()],
+                filename: "m.zip".into(),
+                size_bytes: 100,
+                sha256: "a".repeat(64),
+            },
+            install: rainstaller_core::ModInstall {
+                install_type: "archive".into(),
+                target_dir: "BepInEx".into(),
+                target_name: None,
+                archive_root: None,
+                strip_components: 0,
+                exclude: vec![],
+                preserve_paths: vec![],
+            },
+            unsupported_strategy: false,
+            requires_app_update: false,
+        };
+        model.apply_catalog(Catalog {
+            schema_version: 2,
+            catalog_id: "c".into(),
+            catalog_name: "C".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![Game {
+                id: "gtfo".into(),
+                name: "GTFO".into(),
+                detect: rainstaller_core::GameDetect {
+                    steam_app_id: Some(493520),
+                    steam_folder_name: Some("GTFO".into()),
+                    executable: "GTFO.exe".into(),
+                },
+            }],
+            mods: vec![
+                mk_mod("m1", "gtfo"),
+                mk_mod("m2", "gtfo"),
+                mk_mod("other", "ror2"),
+            ],
+        });
+
+        let mk_inst = |id: &str, enabled: bool| InstalledMod {
+            id: id.into(),
+            game_id: "gtfo".into(),
+            name: id.into(),
+            version: "1.0.0".into(),
+            role: "plugin".into(),
+            enabled,
+            status: ModStatus::Ok,
+            requires: vec![],
+            conflicts: vec![],
+            installed_at: String::new(),
+            updated_at: String::new(),
+            files: vec![],
+        };
+        let mut gs = GameState::default();
+        gs.mods.insert("m1".into(), mk_inst("m1", true));
+        gs.mods.insert("m2".into(), mk_inst("m2", false));
+        gs.mods.insert("unlisted".into(), mk_inst("unlisted", true));
+        gs.mods.insert("other".into(), mk_inst("other", true));
+        model.game_states.insert("gtfo".into(), gs);
+
+        assert_eq!(model.enabled_catalog_mod_count("gtfo"), 1);
+        assert_eq!(model.enabled_catalog_mod_count("ror2"), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_loadout_dialog_counts_as_open_dialog_blocking_mod_row_shortcuts() {
+        let dir = std::env::temp_dir().join(format!(
+            "rainstaller-import-loadout-dlg-test-{}",
+            std::process::id()
+        ));
+        let engine = CoreEngine::with_base_dir(dir.clone()).expect("engine");
+        let mut model = AppModel::new(engine);
+        let visible = vec!["m1".to_string(), "m2".to_string()];
+
+        assert!(!model.is_dialog_open());
+        model.import_loadout_dialog = Some(ImportLoadoutState::default());
+        assert!(model.is_dialog_open());
+
+        for key in [
+            ModRowKeyInput::Up,
+            ModRowKeyInput::Down,
+            ModRowKeyInput::Space,
+            ModRowKeyInput::Enter,
+        ] {
+            assert_eq!(
+                resolve_mod_row_key(
+                    key,
+                    WorkspaceView::Game,
+                    false,
+                    model.is_dialog_open(),
+                    true,
+                    &visible,
+                    Some("m1"),
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::SlashSearch,
+                WorkspaceView::Game,
+                false,
+                model.is_dialog_open(),
+                &[],
+                Some("g1"),
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PlayGame,
+                WorkspaceView::Game,
+                false,
+                model.is_dialog_open(),
+                &[],
+                Some("g1"),
+                true,
+            ),
+            None
+        );
+
+        model.import_loadout_dialog = None;
+        assert!(!model.is_dialog_open());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

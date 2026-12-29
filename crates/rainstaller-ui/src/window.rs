@@ -1,10 +1,10 @@
 use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, PathPromptOptions, Render,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
-    Task, UniformListScrollHandle, Window,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    PathPromptOptions, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, UniformListScrollHandle, Window,
     component::{
         Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -2264,6 +2264,48 @@ impl RainstallerWindow {
     pub fn open_update_dialog(&mut self, mode: UpdateDialogMode, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
             app.update_dialog = Some(mode);
+            cx.notify();
+        });
+    }
+
+    pub fn copy_game_loadout(&mut self, game_id: String, cx: &mut Context<Self>) {
+        let result = {
+            let app = self.app.read(cx);
+            let game_name = app
+                .games()
+                .iter()
+                .find(|g| g.id == game_id)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| game_id.clone());
+            match app.catalog.as_ref() {
+                Some(cat) => {
+                    let default_gs = GameState::default();
+                    let gs = app.game_states.get(&game_id).unwrap_or(&default_gs);
+                    rainstaller_core::export_game_loadout(cat, gs, &game_id)
+                        .map(|res| (game_name, res))
+                        .map_err(|err| err.to_string())
+                }
+                None => Err("Catalog is not loaded yet.".to_string()),
+            }
+        };
+        match result {
+            Ok((game_name, res)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(res.code.clone()));
+                push_toast(
+                    self.window_handle,
+                    Notification::success(state::copy_loadout_toast_message(&game_name, &res)),
+                    cx,
+                );
+            }
+            Err(msg) => {
+                push_toast(self.window_handle, Notification::warning(msg), cx);
+            }
+        }
+    }
+
+    pub fn open_import_loadout_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            app.import_loadout_dialog = Some(state::ImportLoadoutState::default());
             cx.notify();
         });
     }
