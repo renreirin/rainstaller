@@ -197,7 +197,7 @@ pub fn render_home(
                 .child("Home"),
         )
         .child(
-            controls::button_small(
+            controls::button(
                 "home-import-loadout",
                 "Import loadout",
                 Some(IconName::Import),
