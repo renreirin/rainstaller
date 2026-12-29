@@ -1,6 +1,6 @@
 # Rainstaller Design and Architecture
 
-> Version: `v0.1.4`  
+> Version: `v0.1.5`  
 > Stack: Rust 2024 + GPUI (`gpui-kit`) + Tokio  
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [PRODUCT.md](PRODUCT.md)
@@ -19,7 +19,7 @@ Goals:
 - Reversible lifecycle: `state.json` tracks every deployed file so disabling or uninstalling restores backed-up original game files cleanly.
 - Explicit failures: typed `AppError` codes, RAII staging cleanup, HTTPS-only requests and redirects, and `CancellationToken` checks in async and blocking loops.
 
-Out of scope for `v0.1.4`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
+Out of scope for `v0.1.5`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, named modpack profiles (co-op sharing uses stateless `RAIN1-...` codes), and non-Windows runtime support.
 
 ## 2. Workspace layout
 
@@ -29,39 +29,45 @@ crates/
 ├── rainstaller-core/
 │   ├── Cargo.toml
 │   └── src/
-│       ├── lib.rs          # CoreEngine facade (incl. launch_game, vanilla switch), StageDir RAII, remove_empty_tmp_dir
+│       ├── lib.rs          # CoreEngine facade (launch_game, vanilla switch, loadout, updater lifecycle), StageDir RAII, remove_empty_tmp_dir
 │       ├── error.rs        # thiserror AppError and Windows lock-error mapping
-│       ├── config.rs       # atomic config.toml persistence (ConfigStore), validate_window_bounds
+│       ├── config.rs       # atomic config.toml persistence (ConfigStore), updater prefs, validate_window_bounds
 │       ├── catalog.rs      # HTTPS catalog fetch, ETag revalidation and offline copy, schema v2 DAG validation
 │       ├── steam.rs        # SteamPath registry read, libraryfolders.vdf, appmanifest parser
 │       ├── download.rs     # streaming HTTPS downloader, .part file, SHA-256, cancel
 │       ├── extract.rs      # archive/file staging, zip-slip and metadata filtering
 │       ├── state.rs        # state.json store, deployed manifests, vanilla_snapshot, backup index
-│       ├── deploy.rs       # DeployEngine (install, enable, disable, disable_all_mods, restore_vanilla_snapshot, update, uninstall, repair)
+│       ├── deploy.rs       # DeployEngine (install, enable, disable, disable_all_mods, restore_vanilla_snapshot, apply_loadout, update, uninstall, repair)
+│       ├── loadout.rs      # RAIN1-... share code codec (base64/flate2/crc32fast), export helper, diff planner
 │       ├── reconcile.rs    # fast drift check and deep SHA-256 verification
-│       ├── updater.rs      # GitHub Releases check and SHA-256 verified Windows swap
+│       ├── updater.rs      # GitHub Releases ETag check, throttle, 3x SHA-256 verified Windows swap (--updated)
+│       ├── updater_state.rs # %LOCALAPPDATA%\Rainstaller\updates\state.json cache store and exe cleanup
 │       └── platform.rs     # Explorer open, Steam registry read, direct exe/steam:// launch (LaunchOutcome), hidden cmd launcher
 └── rainstaller-ui/
     ├── Cargo.toml          # [[bin]] name = "Rainstaller", winresource build dep
     ├── build.rs            # embeds icon.ico and version metadata via winresource
-    ├── assets/appicon-64.png # top-bar and Settings About icon
+    ├── assets/appicon-64.png # top-bar, update dialog, and Settings About icon
     ├── assets/icon.ico     # squircle Snowberry White + mint-teal geometric icon (16–256px)
     └── src/
-        ├── main.rs         # GPUI entry, startup bounds/backdrop restore, bundled icons, transparent root plugin
+        ├── main.rs         # GPUI entry, --updated flag, startup bounds/backdrop restore, bundled icons, transparent root plugin
         ├── bridge.rs       # shared Tokio runtime and async-channel CoreEvent forwarder
-        ├── state.rs        # AppModel, OpsModel, AppUpdateState, shortcut/key-nav resolvers, formatters
+        ├── state.rs        # AppModel, OpsModel, UpdateDialogMode, ImportLoadoutState, shortcut/key-nav resolvers, formatters
         ├── theme.rs        # Argus Fluent 2 ShellPalette, DWM backdrop, accent lookup, is_window_minimized, motion
         ├── controls.rs     # Fluent 2 buttons, switch/toggle, inputs, state_pill, keycap, tooltip, spinner
         ├── segmented.rs    # sliding translucent segmented switcher
-        ├── window.rs       # RainstallerWindow, CoreEvent dispatch, debounced bounds save, launch cooldown, key handlers
-        ├── home.rs         # Home dashboard (WorkspaceView::Home), game cards, Accent Play CTA, attention banner
-        ├── sidebar.rs      # Home nav, scrollable Games rail, enabled counts, active-op pill, Settings, version
-        ├── game_header.rs  # game title, folder chip with ExternalLink cue, Refresh, Disable all/Restore, Play, Update All
+        ├── window.rs       # RainstallerWindow, CoreEvent dispatch, startup auto-update task, debounced bounds save, key handlers
+        ├── home.rs         # Home dashboard (WorkspaceView::Home), Import loadout CTA, game cards, Accent Play CTA, attention banner
+        ├── sidebar.rs      # Home nav, scrollable Games rail, enabled counts, active-op pill, Settings
+        ├── status_bar.rs   # Argus-style transparent content footer: version/update pill (left) + clickable catalog pill (right)
+        ├── game_header.rs  # game title, folder chip with ExternalLink cue, Refresh, Copy/Import loadout, Disable all/Restore, Play, Update All
         ├── mod_toolbar.rs  # segmented filter (All / Installed / Updates) and search
         ├── mod_list.rs     # grouped mod cards, keyboard focus ring, Drifted tooltip, inline progress, toggle switch
         ├── inspector.rs    # mod details, dependencies, deployed files, verify/repair/uninstall
         ├── action_dialog.rs # confirm dialogs (cascade, conflicts, missing deps, folder switch)
-        └── settings.rs     # Appearance, Game Folders, Catalog Source, Keyboard shortcuts, About & updater
+        ├── loadout_dialog.rs # 560px two-step RAIN1-... import dialog, frozen preview diff, keep-extra-mods toggle, progress
+        ├── update_dialog.rs # 560px unified Update and What's New dialog with release notes and install/restart actions
+        ├── release_notes.rs # Argus-style GitHub release notes parser and TextView::markdown renderer
+        └── settings.rs     # Appearance, Game Folders, Catalog Source, Keyboard shortcuts, Updates toggles, About card
 ```
 
 ## 3. Core rules and concurrency
@@ -70,7 +76,7 @@ crates/
 - `rainstaller-core` defines `AppError` with `thiserror::Error` and does not depend on `anyhow`. `anyhow` stays at the `rainstaller-ui` binary edge.
 - Blocking `std::fs`, `zip`, `sha2`, and Win32 calls run inside `tokio::task::spawn_blocking`.
 - `tokio_util::sync::CancellationToken` threads through async awaits (`tokio::select! { biased; ... }`) and blocking loops (checked per chunk and archive entry).
-- `bridge.rs` hosts one multi-threaded Tokio runtime and forwards `CoreEvent` variants (`DownloadProgress`, `AppUpdateProgress`, `ModOp`, `StateChanged`, `CatalogSource`) to GPUI over `async-channel`.
+- `bridge.rs` hosts one multi-threaded Tokio runtime and forwards `CoreEvent` variants (`DownloadProgress`, `AppUpdateStatus`, `LoadoutProgress`, `ModOp`, `StateChanged`, `CatalogSource`) to GPUI over `async-channel`.
 
 ## 4. Storage layout
 
@@ -78,9 +84,13 @@ Only metadata sits in `%APPDATA%\Rainstaller\`:
 
 ```text
 %APPDATA%\Rainstaller\
-├── config.toml          # schema_version = 1, theme, backdrop_mode, animations, sidebar_collapsed, window_bounds, catalog_url, game_folders
+├── config.toml          # schema_version = 1, theme, backdrop_mode, animations, sidebar_collapsed, window_bounds, updater prefs, catalog_url, game_folders
 ├── catalog-cache.json   # last validated catalog + ETag metadata
 └── state.json           # installed mod manifests, enabled flags, vanilla_snapshot, backup index
+
+%LOCALAPPDATA%\Rainstaller\updates\
+├── state.json           # updater ETag, last_check_unix/ok, cached_release, announced_version, pending, applied
+└── Rainstaller-<ver>.exe # pre-downloaded update verified prior to same-volume swap
 ```
 
 Staging, disabled mods, and backups stay inside the game directory:
@@ -127,16 +137,17 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 8. **Game folder switch:** `state.json` records `deployed_root` per game. `set_game_folder` and `reset_game_folder` return `ERR_ENABLED_MODS_EXIST` only when the old deployed folder still exists on disk, so the UI can offer disabling mods in the old folder first. When the old folder has been deleted, they clear orphaned mod and backup records and return the cleared mod IDs (`Result<Vec<String>>`); `disable_mod` and `uninstall_mod` likewise clean up state when the folder is missing.
 9. **Reversible vanilla switch:** `GameState.vanilla_snapshot` stores the topological ID list saved by `CoreEngine::disable_all_mods` as it stashes all enabled mods in reverse topological order (leaving an existing snapshot intact if zero mods are enabled). `CoreEngine::restore_vanilla_snapshot` filters to installed disabled mods, expands transitive dependencies, enables them in topological order, and clears `vanilla_snapshot`. `install_mod`, `enable_mod`, `set_game_folder` (when changing/setting root), and `reset_game_folder` clear `vanilla_snapshot`; `uninstall_mod` and missing-folder `disable_mod` prune removed IDs.
 10. **Game launch:** `CoreEngine::launch_game` (`platform::launch_game_sync_with`) acquires op/game locks, validates that the game executable resolves to a regular file contained inside `game_dir`, spawns it detached with `current_dir == game_dir` in `spawn_blocking`, falls back to `steam://rungameid/<appId>` only if direct spawn fails and `steam_app_id` is a valid non-zero numeric ID, and returns `LaunchOutcome::{DirectExe, SteamFallback}`. The UI shows a matching launch toast and holds a `2500ms` launch cooldown (`ops.is_launching`) to block accidental double-launches and concurrent mod ops.
+11. **Co-op loadout sharing (`loadout.rs`, `loadout_dialog.rs`):** Exports active catalog mods for a game into a stateless `RAIN1-...` share code (URL-safe unpadded `base64` of a 4-byte big-endian `crc32fast` checksum + raw `flate2` deflate of UTF-8 `<game_id>\n<mod_ids...>` where matching `<game_id>-` prefixes are stripped; capped at `128 KiB` encoded and `64 KiB` decompressed). `plan_loadout` builds diff buckets (`install_and_enable`, `update_and_enable`, `enable`, `disable`, `already_matched`, `unknown_in_catalog`, `internal_conflicts`, `unsupported_targets`) honoring `keep_extra_mods` and blocks apply on missing game, empty targets, internal conflicts, unsupported targets, or zero changes. The `560px` two-step import dialog (`loadout_dialog.rs`) freezes the preview diff while applying, runs `CoreEngine::apply_loadout` (re-checking target support flags, disabling conflicting/extra mods in reverse topological order, installing/updating/enabling targets topologically, and clearing `vanilla_snapshot`), and switches to the target game on completion.
 
-## 7. Self-updater (`crates/rainstaller-core/src/updater.rs`)
+## 7. Self-updater (`updater.rs`, `updater_state.rs`, `update_dialog.rs`, `release_notes.rs`)
 
-- Queries `https://api.github.com/repos/renreirin/Rainstaller/releases/latest` (HTTPS enforced on initial URLs and up to 10 redirects).
-- Skips drafts and prereleases; requires both `Rainstaller.exe` and `Rainstaller.exe.sha256` assets; compares tags with `semver::Version` (optional leading `v`/`V`).
-- Caps release JSON at 4 MiB and checksum files at 4 KiB.
-- Stages the download in `<exe_dir>\.rainstaller-update-<pid>-<counter>\` so `move /Y` stays on the same volume and fails fast if the directory is read-only.
-- Uses `Downloader` for strict SHA-256 verification before writing `rainstaller-swap.cmd`.
-- Runs `cmd.exe /C <script>` detached with `CREATE_NO_WINDOW` and null stdio. The script waits for the current PID, retries `move /Y`, relaunches with the target directory as CWD, deletes itself, and removes the stage directory.
-- UI blocks updates while any mod operation is active and calls `cx.quit()` once the swap script starts.
+- Queries `https://api.github.com/repos/renreirin/Rainstaller/releases/latest` (HTTPS enforced on initial URLs and up to 10 redirects) with `If-None-Match` ETag revalidation.
+- Skips drafts and prereleases; requires both `Rainstaller.exe` and `Rainstaller.exe.sha256` assets; compares tags with `semver::Version` (optional leading `v`/`V`). Caps release JSON at 4 MiB and checksum files at 4 KiB.
+- Separates user preferences in `config.toml` (`auto_check_updates`, `auto_download_updates`, `show_whats_new`, `dismissed_update_version`) from machine cache state in `%LOCALAPPDATA%\Rainstaller\updates\state.json` (`UpdaterStore`).
+- Background startup checks follow a 6h interval after success and 1h after failure (`is_auto_check_due`), and stay off in debug builds unless `RAINSTALLER_AUTO_UPDATE=1` (`auto_update_enabled_for_build`).
+- Pre-downloads into `%LOCALAPPDATA%\Rainstaller\updates\Rainstaller-<ver>.exe` with strict SHA-256 verification (check 1), verifies again via `verify_cached_exe_strict` before installing (check 2), and streams `stage_verified_copy` (check 3) into `<exe_dir>\.rainstaller-update-<pid>-<counter>\` so `move /Y` stays on the same volume and fails fast on read-only directories.
+- Runs `cmd.exe /C <script>` detached with `CREATE_NO_WINDOW` and null stdio. The script waits for the current PID, retries `move /Y`, relaunches with `--updated` and the target directory as CWD, deletes itself, and removes the stage directory. UI blocks updates while any mod operation is active and calls `cx.quit()` once the swap script starts.
+- UX surfaces: Settings has an `Updates` card (auto-check, auto-download, What's New toggles) above the `About` card (manual Check / Download / Restart status). New versions surface via an announcement toast (once per version) and a compact bottom status-bar update pill. A unified `560px` dialog (`update_dialog.rs`) handles both `Update` and `WhatsNew { applied, just_updated }` modes (seeded via `CoreEngine::get_cached_release_notes`), rendering structured GitHub release notes through `release_notes.rs` and `TextView::markdown`.
 
 ## 8. Structured errors
 
@@ -211,8 +222,8 @@ Segmented switcher (`segmented.rs`): `layer` track (`6px` radius, 1px `stroke`) 
 
 ### 9.5 Views, keyboard shortcuts, and accessibility
 
-- **Primary CTAs and cues:** `Play` uses `Tone::Accent` on Home cards (alongside a `ChevronRight` affordance cue) and in the Game header (`game_header.rs`), demoting to `Tone::Plain` when `Update All` takes the Accent slot. Game headers also surface `Disable all` / `Restore (N)` (`VanillaAction`) and an `ExternalLink` icon on the folder chip when a path is set.
-- **Sidebar (`sidebar.rs`):** Pins `Home` at the top and `Settings` at the bottom around a scrollable Games rail (`sidebar-games-scroll`, `overflow_y_scrollbar()`). Game badges show the `enabled` count (matching Home cards) rather than total installed count.
+- **Primary CTAs and cues:** `Play` uses `Tone::Accent` on Home cards (alongside a `ChevronRight` affordance cue) and in the Game header (`game_header.rs`), demoting to `Tone::Plain` when `Update All` takes the Accent slot. Home's header uses a standard-size `controls::button` for `Import loadout`. Game headers also surface icon-only `Copy loadout` / `Import loadout` buttons, `Disable all` / `Restore (N)` (`VanillaAction`), and an `ExternalLink` icon on the folder chip when a path is set.
+- **Title bar, sidebar, and bottom status bar (`window.rs`, `sidebar.rs`, `status_bar.rs`):** The `40px` title bar displays only the `20px` app icon and `Rainstaller` title. The sidebar pins `Home` at the top and `Settings` at the bottom around a scrollable Games rail (`sidebar-games-scroll`, `overflow_y_scrollbar()`) with `enabled` counts and no version/update pill. An Argus-style transparent status bar sits as the bottom footer inside the right content column (`pt(6px) pb(8px) px(16px)`, `gap(12px)`). Both ends use `h(20px)`, `px(8px)`, `rounded_full`, `12px` tabular pills: left shows the `v<ver>` pill (`1px stroke`, left-click opens What's New, right-click copies version) or swaps to the compact update pill (`accent` fill on `Available`/`Ready`, `stroke` outline with `accent 22%` progress fill while `Downloading`, right-click dismisses); right shows the catalog status pill (`6px` status dot or `10px` spinner, clickable to refresh).
 - **Mod list (`mod_list.rs`):** Keyboard navigation (`↑`/`↓`) sets `app.keyboard_nav_active` and renders a `p.accent` focus ring on the focused row; pointer interaction clears `keyboard_nav_active`. `Drifted` status pills include a tooltip explaining drift and repair.
 - **Keyboard shortcuts (`state::bind_app_keys`, Settings Keyboard shortcuts card):**
   - `Ctrl+0` (`OpenHome`), `Ctrl+1–9` (`SelectGame1..9`), `/` (`QuickSearch`, scoped to `Rainstaller && !Input` and `WorkspaceView::Game`), `Ctrl+F` (`FocusSearch`), `F5` (`PlayActiveGame` in Game view), `↑`/`↓` (`ModListUp`/`ModListDown`), `Space` (`ModListToggle`), `Enter` (`ModListInspect`), `Ctrl+R` (`RefreshCatalog`), `Ctrl+B` (`ToggleSidebar`), `Ctrl+,` (`OpenSettings`), `Esc` (`DismissOverlay`).

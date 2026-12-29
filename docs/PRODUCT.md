@@ -1,4 +1,4 @@
-# Rainstaller Product Specification (`v0.1.4`)
+# Rainstaller Product Specification (`v0.1.5`)
 
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [DESIGN.md](DESIGN.md)
@@ -19,11 +19,12 @@ Audience:
 3. Windows 11 Fluent 2 UI: translucent surfaces across `Light`/`Dark` × `Mica`/`Mica Alt`/`Solid`, Windows accent color, and reduced-motion-aware transitions.
 4. Clear errors and offline fallback: keeps the last valid catalog for offline use, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
 
-## 3. Scope (`v0.1.4`)
+## 3. Scope (`v0.1.5`)
 
 Included:
 
-- Home dashboard (`Home` default view) showing game cards, enabled mod counts, Accent `Play` buttons, and an attention banner for missing folders or pending updates.
+- Home dashboard (`Home` default view) showing game cards, enabled mod counts, a header `Import loadout` action, Accent `Play` buttons, and an attention banner for missing folders or pending updates.
+- Offline co-op loadout sharing via compact `RAIN1-...` codes (zero backend — `dl.reir.in` remains static R2): copy active catalog mods from any game header, import from Home or a game header in a two-step preview dialog, inspect exact diff buckets and conflicts before applying, and optionally keep extra mods enabled.
 - `Play` button on Home cards and game headers that launches the game executable directly, falling back to `steam://rungameid/<appId>` when direct launch fails and a Steam App ID is configured, with launch status feedback and cooldown.
 - One-click reversible vanilla switch (`Disable all` / `Restore (N)`) in the game header that stashes all enabled mods in reverse dependency order and restores the saved snapshot cleanly.
 - Remote HTTPS catalog (`https://dl.reir.in/rainstaller/v2/catalog.json`, schema v2 on Cloudflare R2) with an offline copy (`%APPDATA%\Rainstaller\catalog-cache.json`), ETag revalidation, and an editable URL in Settings.
@@ -33,7 +34,8 @@ Included:
 - Steam auto-detection across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), executable checks, manual overrides, open-in-Explorer, reset-to-detected, and deleted-folder recovery (unblocked folder switch/reset with orphaned record cleanup).
 - Keyboard-first navigation (`Ctrl+0`, `Ctrl+1–9`, `/` or `Ctrl+F`, `F5`, `↑`/`↓`, `Space`, `Enter`, `Ctrl+R`, `Ctrl+B`, `Ctrl+,`, `Esc`), mod-list keyboard focus ring, scrollable sidebar with aligned `enabled` counts, and a Keyboard shortcuts reference card in Settings.
 - Persisted window bounds (validated against active displays on startup), sidebar collapsed state, and appearance preferences (`System`/`Light`/`Dark` theme, `Mica`/`Mica Alt`/`Solid` backdrop, animations respecting Windows reduced motion).
-- Self-updater for `renreirin/Rainstaller` stable GitHub Releases with strict SHA-256 verification and detached swap-and-relaunch.
+- Hands-free background self-updater for `renreirin/Rainstaller` stable GitHub Releases: ETag-throttled startup checks, optional background pre-download with 3× SHA-256 verification, detached swap-and-relaunch with `--updated`, a What's New dialog with formatted release notes, and Settings → Updates controls.
+- Compact bottom status bar inside the content area showing the version / What's New pill (right-click to copy version), live update pill (right-click to dismiss), and clickable catalog connection status (`Online`, `Offline copy`, `Saved copy`, `Syncing…`).
 
 Deferred: launcher/game patches (PrismLauncher, Steam), `minecraft-prism` install strategy, and multiple saved catalog presets.
 
@@ -42,10 +44,11 @@ Out of scope: public mod marketplace browsing (Thunderstore, Nexus Mods, Modrint
 ## 4. User journeys
 
 - **First-time install:** Launch Rainstaller to land on `Home`, pick a game card or sidebar entry, and click Install on a mod. Declared conflicts or `minAppVersion` mismatches block install/enable before touching game files. Dependencies stage first inside `<GameDir>\.rainstaller\tmp\`, size and SHA-256 are verified, files commit to the game folder, temp staging deletes, and the mods switch ON. Click `Play` to launch the game.
+- **Sharing a co-op loadout:** One player enables the group's mods for a game and clicks the Copy loadout icon in the game header to copy a `RAIN1-...` code. Friends click `Import loadout` on Home (or the Import icon in a game header), paste the code, review what will be installed, updated, enabled, or disabled (with an option to keep extra mods), and apply in one step.
 - **Playing vanilla:** Click `Disable all` in the game header (or toggle an individual mod or framework OFF). Rainstaller stashes managed files in `<GameDir>\.rainstaller\disabled\`, restores backed-up originals, keeps user-edited configs intact, and saves a snapshot of what was enabled. Click `Restore (N)` (or toggle mods back ON) to move the files back without re-downloading.
 - **Updating mods:** Sidebar badges show pending updates per game. Update All downloads and verifies new versions before replacing active copies while keeping enabled/disabled states and modified configs.
 - **Inspecting, repairing, uninstalling:** Click a row to open the inspector to review metadata, dependencies, and deployed files, verify integrity, repair drift (such as after Steam file verification), or uninstall.
-- **Updating Rainstaller:** In Settings → About, click Check for updates, then Download & install when a newer stable release appears. Rainstaller downloads beside the running binary, checks `Rainstaller.exe.sha256`, launches the hidden swap script, quits, and relaunches.
+- **Updating Rainstaller and checking status:** On launch, Rainstaller checks GitHub Releases quietly in the background (respecting Settings → Updates), pre-downloads and verifies the next release, and surfaces a compact update pill in the bottom status bar. Click the pill to review release notes and restart; after swapping, Rainstaller opens What's New automatically (re-openable anytime by clicking the `v0.1.5` pill, or right-click to copy the version). Click the right-hand catalog status pill anytime to refresh the catalog.
 
 ## 5. Success criteria
 
