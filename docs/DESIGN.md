@@ -1,6 +1,6 @@
 # Rainstaller Design and Architecture
 
-> Version: `v0.1.3`  
+> Version: `v0.1.4`  
 > Stack: Rust 2024 + GPUI (`gpui-kit`) + Tokio  
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [PRODUCT.md](PRODUCT.md)
@@ -19,7 +19,7 @@ Goals:
 - Reversible lifecycle: `state.json` tracks every deployed file so disabling or uninstalling restores backed-up original game files cleanly.
 - Explicit failures: typed `AppError` codes, RAII staging cleanup, HTTPS-only requests and redirects, and `CancellationToken` checks in async and blocking loops.
 
-Out of scope for `v0.1.3`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
+Out of scope for `v0.1.4`: launcher patches (PrismLauncher, Steam), `minecraft-prism` install strategy, public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), drag-and-drop imports, modpack profiles, and non-Windows runtime support.
 
 ## 2. Workspace layout
 
@@ -29,39 +29,39 @@ crates/
 ├── rainstaller-core/
 │   ├── Cargo.toml
 │   └── src/
-│       ├── lib.rs          # CoreEngine facade (incl. launch_game), StageDir RAII, remove_empty_tmp_dir
+│       ├── lib.rs          # CoreEngine facade (incl. launch_game, vanilla switch), StageDir RAII, remove_empty_tmp_dir
 │       ├── error.rs        # thiserror AppError and Windows lock-error mapping
-│       ├── config.rs       # atomic config.toml persistence (ConfigStore)
+│       ├── config.rs       # atomic config.toml persistence (ConfigStore), validate_window_bounds
 │       ├── catalog.rs      # HTTPS catalog fetch, ETag revalidation and offline copy, schema v2 DAG validation
 │       ├── steam.rs        # SteamPath registry read, libraryfolders.vdf, appmanifest parser
 │       ├── download.rs     # streaming HTTPS downloader, .part file, SHA-256, cancel
 │       ├── extract.rs      # archive/file staging, zip-slip and metadata filtering
-│       ├── state.rs        # state.json store, deployed manifests, backup index
-│       ├── deploy.rs       # DeployEngine (install, enable, disable, update, uninstall, repair)
+│       ├── state.rs        # state.json store, deployed manifests, vanilla_snapshot, backup index
+│       ├── deploy.rs       # DeployEngine (install, enable, disable, disable_all_mods, restore_vanilla_snapshot, update, uninstall, repair)
 │       ├── reconcile.rs    # fast drift check and deep SHA-256 verification
 │       ├── updater.rs      # GitHub Releases check and SHA-256 verified Windows swap
-│       └── platform.rs     # Explorer open, Steam registry read, direct exe/steam:// launch, hidden cmd launcher
+│       └── platform.rs     # Explorer open, Steam registry read, direct exe/steam:// launch (LaunchOutcome), hidden cmd launcher
 └── rainstaller-ui/
     ├── Cargo.toml          # [[bin]] name = "Rainstaller", winresource build dep
     ├── build.rs            # embeds icon.ico and version metadata via winresource
     ├── assets/appicon-64.png # top-bar and Settings About icon
     ├── assets/icon.ico     # squircle Snowberry White + mint-teal geometric icon (16–256px)
     └── src/
-        ├── main.rs         # GPUI entry, bundled icons, transparent root plugin
+        ├── main.rs         # GPUI entry, startup bounds/backdrop restore, bundled icons, transparent root plugin
         ├── bridge.rs       # shared Tokio runtime and async-channel CoreEvent forwarder
-        ├── state.rs        # AppModel, OpsModel, AppUpdateState, actions, formatters
-        ├── theme.rs        # Argus Fluent 2 ShellPalette, DWM backdrop, accent lookup, motion
+        ├── state.rs        # AppModel, OpsModel, AppUpdateState, shortcut/key-nav resolvers, formatters
+        ├── theme.rs        # Argus Fluent 2 ShellPalette, DWM backdrop, accent lookup, is_window_minimized, motion
         ├── controls.rs     # Fluent 2 buttons, switch/toggle, inputs, state_pill, keycap, tooltip, spinner
         ├── segmented.rs    # sliding translucent segmented switcher
-        ├── window.rs       # RainstallerWindow, CoreEvent dispatch, async command handlers
-        ├── home.rs         # Home dashboard (WorkspaceView::Home), game cards, Play action, attention banner
-        ├── sidebar.rs      # Home nav (default view), game nav rail, counts, active-op pill, Settings, version
-        ├── game_header.rs  # game title, folder chip, Play, Refresh, Update All (no total-mod N/M pill)
+        ├── window.rs       # RainstallerWindow, CoreEvent dispatch, debounced bounds save, launch cooldown, key handlers
+        ├── home.rs         # Home dashboard (WorkspaceView::Home), game cards, Accent Play CTA, attention banner
+        ├── sidebar.rs      # Home nav, scrollable Games rail, enabled counts, active-op pill, Settings, version
+        ├── game_header.rs  # game title, folder chip with ExternalLink cue, Refresh, Disable all/Restore, Play, Update All
         ├── mod_toolbar.rs  # segmented filter (All / Installed / Updates) and search
-        ├── mod_list.rs     # grouped mod cards, inline progress, toggle switch, actions
+        ├── mod_list.rs     # grouped mod cards, keyboard focus ring, Drifted tooltip, inline progress, toggle switch
         ├── inspector.rs    # mod details, dependencies, deployed files, verify/repair/uninstall
         ├── action_dialog.rs # confirm dialogs (cascade, conflicts, missing deps, folder switch)
-        └── settings.rs     # Appearance, Game Folders, Catalog Source, About & updater
+        └── settings.rs     # Appearance, Game Folders, Catalog Source, Keyboard shortcuts, About & updater
 ```
 
 ## 3. Core rules and concurrency
@@ -78,9 +78,9 @@ Only metadata sits in `%APPDATA%\Rainstaller\`:
 
 ```text
 %APPDATA%\Rainstaller\
-├── config.toml          # schema_version = 1, theme, animations, catalog_url, game_folders
+├── config.toml          # schema_version = 1, theme, backdrop_mode, animations, sidebar_collapsed, window_bounds, catalog_url, game_folders
 ├── catalog-cache.json   # last validated catalog + ETag metadata
-└── state.json           # installed mod manifests, enabled flags, backup index
+└── state.json           # installed mod manifests, enabled flags, vanilla_snapshot, backup index
 ```
 
 Staging, disabled mods, and backups stay inside the game directory:
@@ -125,7 +125,8 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 6. **Uninstall:** Disable first if enabled (honoring dependents and `remove_modified_configs`), delete `.rainstaller\disabled\<mod-id>\`, remove the entry from `state.json`.
 7. **Reconcile and repair:** Opening a game runs a fast existence and size check on non-preserved deployed files (`ModStatus::Drifted`) and prunes empty `.rainstaller\tmp\`. Deep verify hashes every tracked file. Repair restores from disabled storage or re-downloads when a catalog entry exists.
 8. **Game folder switch:** `state.json` records `deployed_root` per game. `set_game_folder` and `reset_game_folder` return `ERR_ENABLED_MODS_EXIST` only when the old deployed folder still exists on disk, so the UI can offer disabling mods in the old folder first. When the old folder has been deleted, they clear orphaned mod and backup records and return the cleared mod IDs (`Result<Vec<String>>`); `disable_mod` and `uninstall_mod` likewise clean up state when the folder is missing.
-9. **Game launch:** `CoreEngine::launch_game` acquires op/game locks, validates that the game executable resolves to a regular file contained inside `game_dir`, spawns it detached with `current_dir == game_dir` in `spawn_blocking`, and falls back to `steam://rungameid/<appId>` only if direct spawn fails and `steam_app_id` is a valid non-zero numeric ID.
+9. **Reversible vanilla switch:** `GameState.vanilla_snapshot` stores the topological ID list saved by `CoreEngine::disable_all_mods` as it stashes all enabled mods in reverse topological order (leaving an existing snapshot intact if zero mods are enabled). `CoreEngine::restore_vanilla_snapshot` filters to installed disabled mods, expands transitive dependencies, enables them in topological order, and clears `vanilla_snapshot`. `install_mod`, `enable_mod`, `set_game_folder` (when changing/setting root), and `reset_game_folder` clear `vanilla_snapshot`; `uninstall_mod` and missing-folder `disable_mod` prune removed IDs.
+10. **Game launch:** `CoreEngine::launch_game` (`platform::launch_game_sync_with`) acquires op/game locks, validates that the game executable resolves to a regular file contained inside `game_dir`, spawns it detached with `current_dir == game_dir` in `spawn_blocking`, falls back to `steam://rungameid/<appId>` only if direct spawn fails and `steam_app_id` is a valid non-zero numeric ID, and returns `LaunchOutcome::{DirectExe, SteamFallback}`. The UI shows a matching launch toast and holds a `2500ms` launch cooldown (`ops.is_launching`) to block accidental double-launches and concurrent mod ops.
 
 ## 7. Self-updater (`crates/rainstaller-core/src/updater.rs`)
 
@@ -152,7 +153,7 @@ Operations serialize per game and emit `CoreEvent::ModOp` and `CoreEvent::Downlo
 - `crates/rainstaller-ui/Cargo.toml` sets `[[bin]] name = "Rainstaller"`, outputting `target/release/Rainstaller.exe`.
 - `crates/rainstaller-ui/build.rs` uses `winresource` on Windows to embed `assets/icon.ico` (squircle Snowberry White and mint-teal raindrop-arrow, 16–256px) plus `ProductName`, `FileDescription`, `CompanyName`, `OriginalFilename`, and `InternalName`.
 - `gpui` embeds the Windows manifest declaring `Common-Controls` v6, `asInvoker`, Windows 10/11 compatibility, `PerMonitorV2` DPI awareness, and `SegmentHeap`. `build.rs` omits a custom manifest to avoid a duplicate `RT_MANIFEST` (ID 24/1) linker error.
-- Window defaults: title `Rainstaller`, initial size `1160 × 760`, minimum `920 × 620`. Set both `titlebar.title = Some("Rainstaller".into())` in `main.rs` and `window.set_window_title("Rainstaller")` in `RainstallerWindow::new` (`window.rs`) so the native `HWND` title matches. `WS_SYSMENU` is stripped so GPUI's `TitleBar` renders without duplicate Win32 caption buttons, with rounded corners requested via `DWMWCP_ROUND`.
+- Window defaults and persistence: title `Rainstaller`, initial size `1160 × 760`, minimum `920 × 620`. Set both `titlebar.title = Some("Rainstaller".into())` in `main.rs` and `window.set_window_title("Rainstaller")` in `RainstallerWindow::new` (`window.rs`) so the native `HWND` title matches. `WS_SYSMENU` is stripped so GPUI's `TitleBar` renders without duplicate Win32 caption buttons, with rounded corners requested via `DWMWCP_ROUND`. At startup, `main.rs` loads `config.toml` before opening the window to restore `backdrop_mode`, `sidebar_collapsed`, and `window_bounds`. `config::validate_window_bounds` checks saved bounds against active display `WorkArea` rectangles (rejecting non-finite, undersized, or off-screen geometry with `< 80px` overlap) and passes the best-matching `display_id`. Runtime resize/move updates debounce for `400ms`, flush on close, and skip minimized or degenerate geometry via `theme::is_window_minimized` (`IsIconic`) and `state::next_persisted_window_bounds`.
 
 ### 9.2 Backdrop, theme, and accent
 
@@ -208,9 +209,15 @@ Motion uses zero-bounce cubic-bezier curves (`damping = 1.0`): `MOTION_MED_MS = 
 
 Segmented switcher (`segmented.rs`): `layer` track (`6px` radius, 1px `stroke`) with a raised `control_checked` pill (`5px` outer / `4px` inner; drop shadow only when opaque `a >= 1.0`) and uniform `FontWeight::NORMAL` labels so selection never shifts widths. A `canvas` tracks container bounds and `on_prepaint` records item bounds (`GEOM_EPS = 0.5px`). Selection changes keep the transition `epoch` so pill `x`/`w` glide over `250ms` (`ease_move`) while label color blends via premultiplied sRGB `theme::mix(muted, ink, t)`; label changes or track resizes without a selection change bump `epoch` so the pill snaps instead of sliding.
 
-### 9.5 Keyboard shortcuts
+### 9.5 Views, keyboard shortcuts, and accessibility
 
-Registered in `state::bind_app_keys`: `Ctrl+R` (refresh catalog), `Ctrl+,` (open Settings), `/` or `Ctrl+F` (focus search), `Ctrl+B` (toggle sidebar), `Esc` (dismiss dialog or inspector).
+- **Primary CTAs and cues:** `Play` uses `Tone::Accent` on Home cards (alongside a `ChevronRight` affordance cue) and in the Game header (`game_header.rs`), demoting to `Tone::Plain` when `Update All` takes the Accent slot. Game headers also surface `Disable all` / `Restore (N)` (`VanillaAction`) and an `ExternalLink` icon on the folder chip when a path is set.
+- **Sidebar (`sidebar.rs`):** Pins `Home` at the top and `Settings` at the bottom around a scrollable Games rail (`sidebar-games-scroll`, `overflow_y_scrollbar()`). Game badges show the `enabled` count (matching Home cards) rather than total installed count.
+- **Mod list (`mod_list.rs`):** Keyboard navigation (`↑`/`↓`) sets `app.keyboard_nav_active` and renders a `p.accent` focus ring on the focused row; pointer interaction clears `keyboard_nav_active`. `Drifted` status pills include a tooltip explaining drift and repair.
+- **Keyboard shortcuts (`state::bind_app_keys`, Settings Keyboard shortcuts card):**
+  - `Ctrl+0` (`OpenHome`), `Ctrl+1–9` (`SelectGame1..9`), `/` (`QuickSearch`, scoped to `Rainstaller && !Input` and `WorkspaceView::Game`), `Ctrl+F` (`FocusSearch`), `F5` (`PlayActiveGame` in Game view), `↑`/`↓` (`ModListUp`/`ModListDown`), `Space` (`ModListToggle`), `Enter` (`ModListInspect`), `Ctrl+R` (`RefreshCatalog`), `Ctrl+B` (`ToggleSidebar`), `Ctrl+,` (`OpenSettings`), `Esc` (`DismissOverlay`).
+  - Unhandled shortcut resolutions and `Space`/`Enter` when a non-root control holds Tab focus call `cx.propagate()` so Tab-focused buttons and switches keep native activation.
+  - All icon-only buttons and collapsed sidebar items set non-empty `accessibility_label` / `aria_label` attributes.
 
 ## 10. CI and releases
 

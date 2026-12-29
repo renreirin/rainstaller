@@ -1,4 +1,4 @@
-# Rainstaller Product Specification (`v0.1.3`)
+# Rainstaller Product Specification (`v0.1.4`)
 
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [DESIGN.md](DESIGN.md)
@@ -19,18 +19,20 @@ Audience:
 3. Windows 11 Fluent 2 UI: translucent surfaces across `Light`/`Dark` × `Mica`/`Mica Alt`/`Solid`, Windows accent color, and reduced-motion-aware transitions.
 4. Clear errors and offline fallback: keeps the last valid catalog for offline use, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
 
-## 3. Scope (`v0.1.3`)
+## 3. Scope (`v0.1.4`)
 
 Included:
 
-- Home dashboard (`Home` default view) showing game cards, enabled mod counts, and an attention banner for missing folders or pending updates.
-- `Play` button on Home cards and game headers that launches the game executable directly, with a `steam://rungameid/<appId>` fallback when direct launch fails and a Steam App ID is configured.
+- Home dashboard (`Home` default view) showing game cards, enabled mod counts, Accent `Play` buttons, and an attention banner for missing folders or pending updates.
+- `Play` button on Home cards and game headers that launches the game executable directly, falling back to `steam://rungameid/<appId>` when direct launch fails and a Steam App ID is configured, with launch status feedback and cooldown.
+- One-click reversible vanilla switch (`Disable all` / `Restore (N)`) in the game header that stashes all enabled mods in reverse dependency order and restores the saved snapshot cleanly.
 - Remote HTTPS catalog (`https://dl.reir.in/rainstaller/v2/catalog.json`, schema v2 on Cloudflare R2) with an offline copy (`%APPDATA%\Rainstaller\catalog-cache.json`), ETag revalidation, and an editable URL in Settings.
 - Single-file and `.zip` archive installs with `archiveRoot`, `stripComponents`, `exclude` globs, ordered mirror fallback (`urls[]`), mandatory `sizeBytes` + SHA-256 verification, and automatic removal of root-level Thunderstore metadata.
 - Topological dependency install order, confirmation dialogs before cascading disable or uninstall, declared conflict blocks (`conflicts[]` / `ERR_MOD_CONFLICT`), `recommends[]` display in the inspector, and `minAppVersion` app-update guards.
 - Direct install and toggle lifecycle: install with speed/ETA progress and cancel, same-volume enable/disable, backup and restore of overwritten files, config preservation (`BepInEx/config/**` and `preservePaths`), Update and Update All, clean uninstall (with opt-in removal of modified configs), fast drift detection, SHA-256 verification, and repair.
 - Steam auto-detection across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), executable checks, manual overrides, open-in-Explorer, reset-to-detected, and deleted-folder recovery (unblocked folder switch/reset with orphaned record cleanup).
-- Settings controls with translucent segmented switchers for theme (`System`, `Light`, `Dark`), backdrop (`Mica`, `Mica Alt`, `Solid`), and animations (honoring Windows reduced motion).
+- Keyboard-first navigation (`Ctrl+0`, `Ctrl+1–9`, `/` or `Ctrl+F`, `F5`, `↑`/`↓`, `Space`, `Enter`, `Ctrl+R`, `Ctrl+B`, `Ctrl+,`, `Esc`), mod-list keyboard focus ring, scrollable sidebar with aligned `enabled` counts, and a Keyboard shortcuts reference card in Settings.
+- Persisted window bounds (validated against active displays on startup), sidebar collapsed state, and appearance preferences (`System`/`Light`/`Dark` theme, `Mica`/`Mica Alt`/`Solid` backdrop, animations respecting Windows reduced motion).
 - Self-updater for `renreirin/Rainstaller` stable GitHub Releases with strict SHA-256 verification and detached swap-and-relaunch.
 
 Deferred: launcher/game patches (PrismLauncher, Steam), `minecraft-prism` install strategy, and multiple saved catalog presets.
@@ -40,7 +42,7 @@ Out of scope: public mod marketplace browsing (Thunderstore, Nexus Mods, Modrint
 ## 4. User journeys
 
 - **First-time install:** Launch Rainstaller to land on `Home`, pick a game card or sidebar entry, and click Install on a mod. Declared conflicts or `minAppVersion` mismatches block install/enable before touching game files. Dependencies stage first inside `<GameDir>\.rainstaller\tmp\`, size and SHA-256 are verified, files commit to the game folder, temp staging deletes, and the mods switch ON. Click `Play` to launch the game.
-- **Playing vanilla:** Toggle a mod or framework OFF. If active mods depend on it, Rainstaller asks before cascading. Managed files move to `<GameDir>\.rainstaller\disabled\`, backed-up originals return, and user-edited configs stay untouched. Toggling back ON moves the files back without re-downloading.
+- **Playing vanilla:** Click `Disable all` in the game header (or toggle an individual mod or framework OFF). Rainstaller stashes managed files in `<GameDir>\.rainstaller\disabled\`, restores backed-up originals, keeps user-edited configs intact, and saves a snapshot of what was enabled. Click `Restore (N)` (or toggle mods back ON) to move the files back without re-downloading.
 - **Updating mods:** Sidebar badges show pending updates per game. Update All downloads and verifies new versions before replacing active copies while keeping enabled/disabled states and modified configs.
 - **Inspecting, repairing, uninstalling:** Click a row to open the inspector to review metadata, dependencies, and deployed files, verify integrity, repair drift (such as after Steam file verification), or uninstall.
 - **Updating Rainstaller:** In Settings → About, click Check for updates, then Download & install when a newer stable release appears. Rainstaller downloads beside the running binary, checks `Rainstaller.exe.sha256`, launches the hidden swap script, quits, and relaunches.
