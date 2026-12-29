@@ -2186,10 +2186,28 @@ impl DeployEngine {
             });
         }
 
-        // Verify all target mods still exist in the current catalog before mutating state.
+        // Verify all target mods still exist and remain supported in the current catalog
+        // before disabling any mods or mutating state.
         let mut target_mods: Vec<Mod> = Vec::with_capacity(plan.target_mod_ids.len());
         for id in &plan.target_mod_ids {
-            target_mods.push(find_catalog_mod(cat, &plan.game_id, id)?);
+            let cm = find_catalog_mod(cat, &plan.game_id, id)?;
+            if cm.unsupported_strategy {
+                return Err(AppError::Validation {
+                    message: format!(
+                        "mod {:?} uses unsupported install strategy {:?}",
+                        cm.id, cm.install.install_type
+                    ),
+                    details: None,
+                });
+            }
+            if cm.requires_app_update {
+                let min = cm.min_app_version.as_deref().unwrap_or("a newer version");
+                return Err(AppError::Validation {
+                    message: format!("mod {:?} requires Rainstaller >= {min}", cm.id),
+                    details: None,
+                });
+            }
+            target_mods.push(cm);
         }
 
         if plan.change_count() == 0 {
@@ -7377,5 +7395,98 @@ mod tests {
             h.state_store.load().await.unwrap().games[GAME_ID].vanilla_snapshot,
             vec!["sentinel"]
         );
+    }
+
+    #[tokio::test]
+    async fn apply_loadout_rejects_stale_plan_after_catalog_marks_target_unsupported() {
+        use crate::loadout::{LoadoutCode, plan_loadout};
+
+        let h = setup_harness().await;
+        let extra_zip = make_zip(&[("plugins/extra.dll", b"extra")]);
+        let a_zip = make_zip(&[("plugins/a.dll", b"a")]);
+        let srv = start_server(vec![
+            ("/extra.zip".into(), extra_zip.clone()),
+            ("/a.zip".into(), a_zip.clone()),
+        ])
+        .await;
+        let url = |p: &str| format!("http://{}{p}", srv.addr);
+        let cat = make_loadout_catalog(vec![
+            make_archive_mod(
+                "extra",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/extra.zip"),
+                &extra_zip,
+                vec![],
+            ),
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                url("/a.zip"),
+                &a_zip,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "extra", CancellationToken::new())
+            .await
+            .expect("install extra");
+        h.state_store
+            .update(|s| {
+                s.ensure_game(GAME_ID).vanilla_snapshot = vec!["extra".into()];
+                Ok(())
+            })
+            .await
+            .expect("seed snapshot");
+
+        let plan = plan_loadout(
+            &LoadoutCode {
+                game_id: GAME_ID.into(),
+                mod_ids: vec!["a".into()],
+            },
+            &cat,
+            &h.state_store.load().await.unwrap(),
+            false,
+        );
+        assert!(plan.can_apply());
+        assert_eq!(plan.disable.len(), 1);
+        assert!(plan.unsupported_targets.is_empty());
+
+        let mut cat_unsupported = cat.clone();
+        cat_unsupported.mods[1].unsupported_strategy = true;
+        let err = h
+            .engine
+            .apply_loadout(&cat_unsupported, &plan, CancellationToken::new())
+            .await
+            .expect_err("stale plan with unsupported_strategy must fail before disabling");
+        assert!(
+            matches!(err, AppError::Validation { ref message, .. } if message.contains("unsupported install strategy")),
+            "got {err:?}"
+        );
+        let gs = &h.state_store.load().await.unwrap().games[GAME_ID];
+        assert!(gs.mods["extra"].enabled);
+        assert!(!h.game_path.join("plugins/a.dll").exists());
+        assert_eq!(gs.vanilla_snapshot, vec!["extra"]);
+
+        let mut cat_min_app = cat;
+        cat_min_app.mods[1].requires_app_update = true;
+        cat_min_app.mods[1].min_app_version = Some("9.9.9".into());
+        let err = h
+            .engine
+            .apply_loadout(&cat_min_app, &plan, CancellationToken::new())
+            .await
+            .expect_err("stale plan with requires_app_update must fail before disabling");
+        assert!(
+            matches!(err, AppError::Validation { ref message, .. } if message.contains("9.9.9")),
+            "got {err:?}"
+        );
+        let gs = &h.state_store.load().await.unwrap().games[GAME_ID];
+        assert!(gs.mods["extra"].enabled);
+        assert!(!h.game_path.join("plugins/a.dll").exists());
+        assert_eq!(gs.vanilla_snapshot, vec!["extra"]);
     }
 }
