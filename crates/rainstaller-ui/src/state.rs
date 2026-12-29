@@ -367,7 +367,10 @@ pub enum PendingDialog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateDialogMode {
     Update,
-    WhatsNew(AppliedUpdate),
+    WhatsNew {
+        applied: AppliedUpdate,
+        just_updated: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -424,7 +427,7 @@ pub fn is_update_dismissed(dismissed: Option<&str>, version: &str) -> bool {
     !d.is_empty() && !v.is_empty() && d.eq_ignore_ascii_case(v)
 }
 
-/// Determines whether the sidebar update pill should be shown for the current update status.
+/// Determines whether the status bar update pill should be shown for the current update status.
 pub fn should_show_update_pill(status: &AppUpdateStatus, dismissed: Option<&str>) -> bool {
     match status {
         AppUpdateStatus::Available(info) => {
@@ -567,6 +570,7 @@ pub struct AppModel {
     pub updating_all: bool,
     pub app_update_status: AppUpdateStatus,
     pub announced_update_version: Option<String>,
+    pub current_release_notes: Option<AppliedUpdate>,
 }
 
 impl AppModel {
@@ -602,6 +606,7 @@ impl AppModel {
             updating_all: false,
             app_update_status: AppUpdateStatus::default(),
             announced_update_version: None,
+            current_release_notes: None,
         }
     }
 
@@ -2545,13 +2550,14 @@ mod tests {
             None
         );
 
-        model.update_dialog = Some(UpdateDialogMode::WhatsNew(
-            rainstaller_core::AppliedUpdate {
+        model.update_dialog = Some(UpdateDialogMode::WhatsNew {
+            applied: rainstaller_core::AppliedUpdate {
                 version: "0.1.5".into(),
                 notes: "Hello".into(),
                 published_at: None,
             },
-        ));
+            just_updated: true,
+        });
         assert!(model.is_dialog_open());
 
         model.update_dialog = None;

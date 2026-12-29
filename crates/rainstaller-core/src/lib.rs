@@ -995,6 +995,20 @@ impl CoreEngine {
             Ok(None)
         }
     }
+
+    pub async fn get_cached_release_notes(&self, current_version: &str) -> Option<AppliedUpdate> {
+        let release = self.updater_store.load_async().await.cached_release?;
+        if !updater::versions_equal(&release.latest_version, current_version) {
+            return None;
+        }
+        let published_at =
+            (!release.published_at.trim().is_empty()).then_some(release.published_at);
+        Some(AppliedUpdate {
+            version: release.latest_version,
+            notes: release.notes,
+            published_at,
+        })
+    }
 }
 
 fn resolve_status_for_release(

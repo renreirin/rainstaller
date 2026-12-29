@@ -31,6 +31,43 @@ use crate::{
 };
 
 const BUSY_MOD_OPS_HINT: &str = "Finish active mod operations before restarting.";
+const GITHUB_RELEASE_TAG_BASE: &str = "https://github.com/renreirin/Rainstaller/releases/tag/v";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WhatsNewPresentation {
+    title: String,
+    empty_notes_message: String,
+    github_url: Option<String>,
+    close_label: &'static str,
+}
+
+fn resolve_whats_new_presentation(raw_version: &str, just_updated: bool) -> WhatsNewPresentation {
+    let ver = normalize_version_tag(raw_version);
+    let title = match (just_updated, ver.is_empty()) {
+        (true, true) => "Updated Rainstaller".to_string(),
+        (true, false) => format!("Updated to Rainstaller v{ver}"),
+        (false, true) => "Rainstaller".to_string(),
+        (false, false) => format!("Rainstaller v{ver}"),
+    };
+    let empty_notes_message = if !just_updated && !ver.is_empty() {
+        format!(
+            "No cached release notes for Rainstaller v{ver}. Open GitHub Releases to view the changelog."
+        )
+    } else {
+        "No release notes provided.".to_string()
+    };
+    let github_url = (!ver.is_empty())
+        .then(|| format!("{GITHUB_RELEASE_TAG_BASE}{ver}"))
+        .filter(|url| release_notes::is_safe_release_note_url(url));
+    let close_label = if just_updated { "Got it" } else { "Close" };
+
+    WhatsNewPresentation {
+        title,
+        empty_notes_message,
+        github_url,
+        close_label,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdatePrimaryAction {
@@ -344,13 +381,11 @@ fn render_update_dialog(
     let mono_family = cx.theme().mono_font_family.clone();
 
     match mode {
-        UpdateDialogMode::WhatsNew(applied) => {
-            let ver = normalize_version_tag(&applied.version);
-            let title = if ver.is_empty() {
-                "Updated Rainstaller".to_string()
-            } else {
-                format!("Updated to Rainstaller v{ver}")
-            };
+        UpdateDialogMode::WhatsNew {
+            applied,
+            just_updated,
+        } => {
+            let pres = resolve_whats_new_presentation(&applied.version, just_updated);
             let parsed = release_notes::parse_release_notes(&applied.notes);
             let mut subtitle_parts = Vec::new();
             if let Some(date) = format_release_date(applied.published_at.as_deref()) {
@@ -362,8 +397,54 @@ fn render_update_dialog(
             let subtitle = (!subtitle_parts.is_empty()).then(|| subtitle_parts.join(" · "));
             let close_entity = window_entity;
 
+            let notes_content = if parsed.is_empty() {
+                div()
+                    .text_size(px(13.0))
+                    .text_color(p.muted)
+                    .child(pres.empty_notes_message)
+                    .into_any_element()
+            } else {
+                release_notes::render_release_notes(&parsed, "whats-new-dlg", &p, window, cx)
+            };
+
+            let mut footer = DialogFooter::new();
+            if let Some(url) = pres.github_url {
+                footer = footer.child(
+                    h_flex().mr_auto().items_center().child(
+                        controls::button(
+                            "whats-new-github",
+                            "GitHub",
+                            Some(IconName::ExternalLink),
+                            Tone::Ghost,
+                            false,
+                            false,
+                            &p,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&url);
+                        }),
+                    ),
+                );
+            }
+            footer = footer.child(
+                controls::button(
+                    "whats-new-got-it",
+                    pres.close_label,
+                    None,
+                    Tone::Accent,
+                    false,
+                    false,
+                    &p,
+                )
+                .on_click(move |_, _, cx| {
+                    close_entity.update(cx, |this, cx| {
+                        this.close_update_dialog(cx);
+                    });
+                }),
+            );
+
             dialog
-                .title(render_header(title, subtitle, &p))
+                .title(render_header(pres.title, subtitle, &p))
                 .child(
                     div()
                         .id("whats-new-dlg-notes")
@@ -372,32 +453,9 @@ fn render_update_dialog(
                         .pt(px(12.0))
                         .border_t_1()
                         .border_color(p.stroke)
-                        .child(release_notes::render_release_notes(
-                            &parsed,
-                            "whats-new-dlg",
-                            &p,
-                            window,
-                            cx,
-                        )),
+                        .child(notes_content),
                 )
-                .footer(
-                    DialogFooter::new().child(
-                        controls::button(
-                            "whats-new-got-it",
-                            "Got it",
-                            None,
-                            Tone::Accent,
-                            false,
-                            false,
-                            &p,
-                        )
-                        .on_click(move |_, _, cx| {
-                            close_entity.update(cx, |this, cx| {
-                                this.close_update_dialog(cx);
-                            });
-                        }),
-                    ),
-                )
+                .footer(footer)
         }
         UpdateDialogMode::Update => {
             let ver = normalize_version_tag(&details.raw_version).to_string();
@@ -903,5 +961,29 @@ mod tests {
         let installing_details =
             resolve_update_dialog_details(&AppUpdateStatus::Installing, &mut last_known);
         assert_eq!(installing_details, ready_details);
+    }
+
+    #[test]
+    fn whats_new_presentation_handles_post_update_and_manual_click_modes() {
+        let post = resolve_whats_new_presentation("v0.1.4", true);
+        assert_eq!(post.title, "Updated to Rainstaller v0.1.4");
+        assert_eq!(post.close_label, "Got it");
+        assert_eq!(
+            post.github_url.as_deref(),
+            Some("https://github.com/renreirin/Rainstaller/releases/tag/v0.1.4")
+        );
+
+        let manual = resolve_whats_new_presentation("0.1.4", false);
+        assert_eq!(manual.title, "Rainstaller v0.1.4");
+        assert_eq!(manual.close_label, "Close");
+        assert!(manual.empty_notes_message.contains("v0.1.4"));
+        assert_eq!(
+            manual.github_url.as_deref(),
+            Some("https://github.com/renreirin/Rainstaller/releases/tag/v0.1.4")
+        );
+
+        let empty = resolve_whats_new_presentation("", false);
+        assert_eq!(empty.title, "Rainstaller");
+        assert_eq!(empty.github_url, None);
     }
 }
