@@ -4,6 +4,7 @@ pub mod deploy;
 pub mod download;
 pub mod error;
 pub mod extract;
+pub mod loadout;
 pub mod platform;
 pub mod reconcile;
 pub mod state;
@@ -22,6 +23,11 @@ pub use config::{
 pub use deploy::{CoreEvent, DeployEngine, InstallResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
 pub use error::{AppError, Result};
+pub use loadout::{
+    ExportLoadoutResult, LOADOUT_PREFIX, LoadoutCode, LoadoutConflictPair, LoadoutDisableItem,
+    LoadoutDisableReason, LoadoutPlan, LoadoutUnsupportedItem, LoadoutUpdateItem,
+    MAX_DECOMPRESSED_BYTES, decode_loadout, encode_loadout, export_game_loadout, plan_loadout,
+};
 pub use platform::LaunchOutcome;
 pub use reconcile::VerifyResult;
 pub use state::{
@@ -344,6 +350,13 @@ impl CoreEngine {
 
     pub async fn get_game_state(&self, game_id: &str) -> Result<GameState> {
         self.deploy.reconcile_game(game_id).await
+    }
+
+    pub async fn export_loadout(&self, game_id: &str) -> Result<ExportLoadoutResult> {
+        let cat = self.get_catalog().await?;
+        let state = self.state_store.load().await?;
+        let gs = state.games.get(game_id).cloned().unwrap_or_default();
+        export_game_loadout(&cat, &gs, game_id)
     }
 
     pub async fn install_mod(
