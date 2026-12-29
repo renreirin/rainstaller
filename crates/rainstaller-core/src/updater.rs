@@ -6,7 +6,7 @@ use std::{
     error::Error as StdError,
     fmt,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -14,6 +14,7 @@ use std::{
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -22,6 +23,7 @@ use crate::{
     download::{DownloadProgress, Downloader},
     error::{AppError, Result, map_io_error},
     platform,
+    updater_state::PendingUpdate,
 };
 
 pub const RELEASE_API_URL: &str =
@@ -34,11 +36,45 @@ const MAX_RELEASE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SHA256_BYTES: usize = 4096;
 const MAX_REDIRECTS: usize = 10;
 const MAX_STAGE_ATTEMPTS: usize = 64;
+const AUTO_CHECK_SUCCESS_INTERVAL_SECS: i64 = 6 * 3600;
+const AUTO_CHECK_FAILURE_INTERVAL_SECS: i64 = 3600;
 
 static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 type LaunchFn = Arc<dyn Fn(PathBuf) -> Result<()> + Send + Sync>;
+
+/// Lifecycle status of the self-updater emitted over [`crate::CoreEvent::AppUpdateStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "status", content = "data", rename_all = "camelCase")]
+pub enum AppUpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        checked_at: Option<i64>,
+    },
+    Available(UpdateInfo),
+    Downloading {
+        info: UpdateInfo,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Ready(PendingUpdate),
+    Installing,
+    Failed {
+        message: String,
+        retryable_info: Option<UpdateInfo>,
+    },
+}
+
+pub(crate) enum CheckOutcome {
+    NotModified,
+    Modified {
+        info: UpdateInfo,
+        etag: Option<String>,
+    },
+}
 
 /// Result of checking GitHub Releases for a newer Rainstaller version.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -207,22 +243,70 @@ impl Updater {
         })
     }
 
+    pub fn current_version(&self) -> &str {
+        &self.current_version
+    }
+
     /// Queries the configured GitHub Releases endpoint for a newer stable release.
     pub async fn check(&self, token: &CancellationToken) -> Result<UpdateInfo> {
+        match self.check_with_etag(None, token).await? {
+            CheckOutcome::Modified { info, .. } => Ok(info),
+            CheckOutcome::NotModified => Err(AppError::Network(
+                "updater: release API returned unexpected HTTP 304".into(),
+            )),
+        }
+    }
+
+    pub(crate) async fn check_with_etag(
+        &self,
+        if_none_match: Option<&str>,
+        token: &CancellationToken,
+    ) -> Result<CheckOutcome> {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let clean_api_url =
             validate_url(&self.api_url, "Release API URL", self.allow_http_for_tests)?;
-        let body = self
-            .fetch_limited(
-                clean_api_url,
-                MAX_RELEASE_BYTES,
-                Some("application/vnd.github+json"),
-                "release API",
-                token,
-            )
-            .await?;
+        let mut req = self
+            .client
+            .get(clean_api_url)
+            .header(reqwest::header::USER_AGENT, &self.user_agent)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        if let Some(etag) = if_none_match.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
 
+        let resp = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(AppError::Cancelled),
+            res = req.send() => res.map_err(|err| map_reqwest_error(err, "release API", token))?,
+        };
+
+        if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(CheckOutcome::NotModified);
+        }
+        if resp.status() != reqwest::StatusCode::OK {
+            return Err(AppError::Network(format!(
+                "updater: release API returned HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+
+        let etag = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let body = read_limited_body(resp, MAX_RELEASE_BYTES, "release API", token).await?;
+        let info = self.parse_release_info(&body)?;
+        Ok(CheckOutcome::Modified { info, etag })
+    }
+
+    fn parse_release_info(&self, body: &[u8]) -> Result<UpdateInfo> {
         let rel: GitHubRelease =
-            serde_json::from_slice(&body).map_err(|err| AppError::Validation {
+            serde_json::from_slice(body).map_err(|err| AppError::Validation {
                 message: format!("Parse release JSON: {err}"),
                 details: None,
             })?;
@@ -416,38 +500,115 @@ impl Updater {
             )));
         }
 
-        if let Some(len) = resp.content_length()
-            && len > max_bytes as u64
-        {
+        read_limited_body(resp, max_bytes, label, token).await
+    }
+}
+
+async fn read_limited_body(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+    token: &CancellationToken,
+) -> Result<Vec<u8>> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(AppError::Validation {
+            message: format!("updater: {label} response exceeds size limit"),
+            details: None,
+        });
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut out = Vec::new();
+    loop {
+        let next_chunk = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(AppError::Cancelled),
+            item = stream.next() => item,
+        };
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let chunk = chunk_res.map_err(|err| map_reqwest_error(err, label, token))?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AppError::Validation {
                 message: format!("updater: {label} response exceeds size limit"),
                 details: None,
             });
         }
-
-        let mut stream = resp.bytes_stream();
-        let mut out = Vec::new();
-        loop {
-            let next_chunk = tokio::select! {
-                biased;
-                _ = token.cancelled() => return Err(AppError::Cancelled),
-                item = stream.next() => item,
-            };
-            let Some(chunk_res) = next_chunk else {
-                break;
-            };
-            let chunk = chunk_res.map_err(|err| map_reqwest_error(err, label, token))?;
-            if out.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(AppError::Validation {
-                    message: format!("updater: {label} response exceeds size limit"),
-                    details: None,
-                });
-            }
-            out.extend_from_slice(&chunk);
-        }
-
-        Ok(out)
+        out.extend_from_slice(&chunk);
     }
+
+    Ok(out)
+}
+
+/// Returns `true` when an automatic update check is due based on the last check timestamp
+/// and whether the last check succeeded (6h cadence after success, 1h after failure).
+pub fn is_auto_check_due(last_check_unix: Option<i64>, last_check_ok: bool, now_unix: i64) -> bool {
+    let Some(last) = last_check_unix else {
+        return true;
+    };
+    let interval = if last_check_ok {
+        AUTO_CHECK_SUCCESS_INTERVAL_SECS
+    } else {
+        AUTO_CHECK_FAILURE_INTERVAL_SECS
+    };
+    now_unix.saturating_sub(last) >= interval
+}
+
+/// Returns `true` when automatic background update checks are enabled for this build.
+pub fn auto_update_enabled_for_build(is_debug: bool, env_override: Option<&str>) -> bool {
+    !is_debug || env_override.map(str::trim) == Some("1")
+}
+
+/// Streams a file and verifies its SHA-256 digest against `expected_hex`.
+/// Returns `Ok(false)` on missing file, malformed hex, or hash mismatch.
+pub(crate) fn verify_file_sha256(
+    path: &Path,
+    expected_hex: &str,
+    token: Option<&CancellationToken>,
+) -> Result<bool> {
+    if token.is_some_and(CancellationToken::is_cancelled) {
+        return Err(AppError::Cancelled);
+    }
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(map_io_error(err, path)),
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if token.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AppError::Cancelled);
+        }
+        let n = file.read(&mut buf).map_err(|err| map_io_error(err, path))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()) == expected)
+}
+
+pub(crate) fn same_normalized_version(a: &str, b: &str) -> bool {
+    match (parse_semver(a), parse_semver(b)) {
+        (Ok(va), Ok(vb)) => va == vb,
+        _ => false,
+    }
+}
+
+pub(crate) fn evaluate_cached_release(current_version: &str, cached: &UpdateInfo) -> UpdateInfo {
+    let mut info = cached.clone();
+    info.current_version = current_version.to_string();
+    let is_newer = is_newer_version(current_version, &info.latest_version).unwrap_or(false);
+    info.has_update = !info.exe_url.is_empty() && !info.sha256_url.is_empty() && is_newer;
+    info
 }
 
 /// Parses a SemVer string with an optional single leading `v` or `V`.
@@ -694,7 +855,6 @@ fn find_redirect_validation_error<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::sync::Mutex;
     use tempfile::TempDir;
     use tokio::{
@@ -1029,6 +1189,331 @@ mod tests {
         );
         let script = fs::read_to_string(&script_path).expect("read script");
         assert!(script.contains(&format!("PID eq {}", std::process::id())));
+        srv.abort();
+    }
+
+    #[test]
+    fn auto_check_due_uses_6h_success_and_1h_failure_intervals() {
+        let now = 1_800_000_000i64;
+        assert!(is_auto_check_due(None, true, now));
+        assert!(is_auto_check_due(None, false, now));
+
+        // Success interval: 6 hours (21_600s).
+        assert!(!is_auto_check_due(Some(now - 21_599), true, now));
+        assert!(is_auto_check_due(Some(now - 21_600), true, now));
+        assert!(is_auto_check_due(Some(now - 30_000), true, now));
+
+        // Failure interval: 1 hour (3_600s).
+        assert!(!is_auto_check_due(Some(now - 3_599), false, now));
+        assert!(is_auto_check_due(Some(now - 3_600), false, now));
+        assert!(is_auto_check_due(Some(now - 7_200), false, now));
+
+        // Backward clock skew (last_check_unix in the future) is not due.
+        assert!(!is_auto_check_due(Some(now + 120), true, now));
+        assert!(!is_auto_check_due(Some(now + 120), false, now));
+    }
+
+    #[test]
+    fn auto_update_disabled_in_debug_unless_env_override_set() {
+        assert!(auto_update_enabled_for_build(false, None));
+        assert!(auto_update_enabled_for_build(false, Some("0")));
+        assert!(!auto_update_enabled_for_build(true, None));
+        assert!(!auto_update_enabled_for_build(true, Some("")));
+        assert!(!auto_update_enabled_for_build(true, Some("0")));
+        assert!(!auto_update_enabled_for_build(true, Some("true")));
+        assert!(auto_update_enabled_for_build(true, Some("1")));
+        assert!(auto_update_enabled_for_build(true, Some(" 1 ")));
+    }
+
+    #[tokio::test]
+    async fn restore_pending_update_accepts_valid_sha256_and_purges_stale_or_corrupt_cache() {
+        use crate::{
+            CoreEngine, CoreEvent,
+            updater_state::{PendingUpdate, UpdaterCacheState},
+        };
+
+        let tmp = TempDir::new().expect("temp dir");
+        let dl = Downloader::with_http_allowed_for_tests("Test/1.0").expect("dl");
+        let updater = Updater::with_test_config(dl.clone(), None, Some("0.1.4"), None, true, None)
+            .expect("updater");
+        let engine = CoreEngine::with_test_updater(tmp.path().to_path_buf(), updater, dl);
+        let mut events = engine.subscribe_events();
+
+        // 1. No pending update -> Idle.
+        assert_eq!(engine.restore_pending_update().await, AppUpdateStatus::Idle);
+
+        // 2. Valid pending update (newer + matching SHA-256) -> Ready.
+        let payload = b"MZ-valid-update-0.2.0";
+        let pending_valid = PendingUpdate {
+            version: "0.2.0".into(),
+            sha256: sha256_hex(payload),
+            size_bytes: payload.len() as u64,
+            exe_filename: "Rainstaller-0.2.0.exe".into(),
+            notes: "New release".into(),
+            published_at: Some("2026-12-29T00:00:00Z".into()),
+            release_url: "https://example.com/releases/v0.2.0".into(),
+        };
+        let exe_path = engine.updater_store().pending_exe_path(&pending_valid);
+        fs::create_dir_all(exe_path.parent().expect("parent")).expect("mkdir");
+        fs::write(&exe_path, payload).expect("write exe");
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                pending: Some(pending_valid.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("save state");
+
+        assert_eq!(
+            engine.restore_pending_update().await,
+            AppUpdateStatus::Ready(pending_valid.clone())
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::AppUpdateStatus(AppUpdateStatus::Ready(p))) if p == pending_valid
+        ));
+
+        // 3. Corrupt SHA-256 -> deletes bad exe, clears pending, emits & returns Idle.
+        fs::write(&exe_path, b"corrupted-bytes").expect("corrupt exe");
+        assert_eq!(engine.restore_pending_update().await, AppUpdateStatus::Idle);
+        assert!(!exe_path.exists(), "corrupt exe must be deleted");
+        assert!(engine.updater_store().load_async().await.pending.is_none());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::AppUpdateStatus(AppUpdateStatus::Idle))
+        ));
+
+        // 4. Stale pending version (<= current_version) -> deletes exe, cleans old exes, emits Idle.
+        let stale_payload = b"MZ-stale-0.1.4";
+        let pending_stale = PendingUpdate {
+            version: "0.1.4".into(),
+            sha256: sha256_hex(stale_payload),
+            size_bytes: stale_payload.len() as u64,
+            exe_filename: "Rainstaller-0.1.4.exe".into(),
+            notes: "Old".into(),
+            published_at: None,
+            release_url: "https://example.com/releases/v0.1.4".into(),
+        };
+        let stale_path = engine.updater_store().pending_exe_path(&pending_stale);
+        let stray_old = engine
+            .updater_store()
+            .updates_dir()
+            .join("Rainstaller-0.1.3.exe");
+        fs::write(&stale_path, stale_payload).expect("write stale exe");
+        fs::write(&stray_old, b"stray").expect("write stray exe");
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                pending: Some(pending_stale),
+                ..Default::default()
+            })
+            .await
+            .expect("save stale");
+
+        assert_eq!(engine.restore_pending_update().await, AppUpdateStatus::Idle);
+        assert!(!stale_path.exists(), "stale exe must be deleted");
+        assert!(!stray_old.exists(), "old cached exes must be cleaned up");
+        assert!(engine.updater_store().load_async().await.pending.is_none());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::AppUpdateStatus(AppUpdateStatus::Idle))
+        ));
+    }
+
+    #[tokio::test]
+    async fn check_sends_etag_and_handles_304_not_modified_and_skips_etag_when_cached_release_missing()
+     {
+        use crate::{CoreEngine, updater_state::UpdaterCacheState};
+
+        let seen_if_none_match: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_cb = seen_if_none_match.clone();
+        let release_json = serde_json::to_vec(&serde_json::json!({
+            "tag_name": "v0.2.0",
+            "html_url": "https://example.com/releases/v0.2.0",
+            "body": "## Notes\n- Faster checks",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-29T00:00:00Z",
+            "assets": [
+                { "name": "Rainstaller.exe", "browser_download_url": "https://example.com/Rainstaller.exe" },
+                { "name": "Rainstaller.exe.sha256", "browser_download_url": "https://example.com/Rainstaller.exe.sha256" }
+            ]
+        }))
+        .expect("json");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let body_for_srv = release_json.clone();
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen_cb = seen_cb.clone();
+                let body = body_for_srv.clone();
+                tokio::spawn(async move {
+                    let req = read_http_head(&mut sock).await;
+                    let inm = req.lines().find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("if-none-match")
+                            .then(|| v.trim().to_string())
+                    });
+                    let matches_etag = inm.as_deref() == Some("\"etag-v020\"");
+                    seen_cb.lock().expect("lock").push(inm);
+                    if matches_etag {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 304 Not Modified\r\nETag: \"etag-v020\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    } else {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"etag-v020\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                    }
+                });
+            }
+        });
+
+        let tmp = TempDir::new().expect("temp dir");
+        let dl = Downloader::with_http_allowed_for_tests("Test/1.0").expect("dl");
+        let updater = Updater::with_test_config(
+            dl.clone(),
+            Some(&format!("http://{addr}/latest")),
+            Some("0.1.4"),
+            None,
+            true,
+            None,
+        )
+        .expect("updater");
+        let engine = CoreEngine::with_test_updater(tmp.path().to_path_buf(), updater, dl);
+
+        // Pre-seed etag WITHOUT cached_release: must NOT send If-None-Match.
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                etag: Some("\"etag-v020\"".into()),
+                cached_release: None,
+                ..Default::default()
+            })
+            .await
+            .expect("seed etag without release");
+
+        let status1 = engine
+            .check_for_update(true, CancellationToken::new())
+            .await
+            .expect("first check");
+        assert!(
+            matches!(status1, AppUpdateStatus::Available(ref info) if info.latest_version == "v0.2.0")
+        );
+        assert_eq!(seen_if_none_match.lock().expect("lock").as_slice(), &[None]);
+
+        let saved = engine.updater_store().load_async().await;
+        assert_eq!(saved.etag.as_deref(), Some("\"etag-v020\""));
+        assert!(saved.cached_release.is_some());
+        assert!(saved.last_check_ok);
+        assert!(saved.last_check_unix.is_some());
+
+        // Second check (forced) WITH both etag + cached_release -> sends If-None-Match and handles 304.
+        let status2 = engine
+            .check_for_update(true, CancellationToken::new())
+            .await
+            .expect("second check 304");
+        assert!(
+            matches!(status2, AppUpdateStatus::Available(ref info) if info.latest_version == "v0.2.0")
+        );
+        assert_eq!(
+            seen_if_none_match.lock().expect("lock").as_slice(),
+            &[None, Some("\"etag-v020\"".to_string())]
+        );
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn throttled_check_returns_cached_status_while_forced_check_hits_endpoint() {
+        use crate::CoreEngine;
+        use std::sync::atomic::AtomicUsize;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let release_json = serde_json::to_vec(&serde_json::json!({
+            "tag_name": "v0.2.0",
+            "html_url": "https://example.com/releases/v0.2.0",
+            "body": "Notes",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-29T00:00:00Z",
+            "assets": [
+                { "name": "Rainstaller.exe", "browser_download_url": "https://example.com/Rainstaller.exe" },
+                { "name": "Rainstaller.exe.sha256", "browser_download_url": "https://example.com/Rainstaller.exe.sha256" }
+            ]
+        }))
+        .expect("json");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let body_srv = release_json.clone();
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hits_srv = hits_srv.clone();
+                let body = body_srv.clone();
+                tokio::spawn(async move {
+                    let _ = read_http_head(&mut sock).await;
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let tmp = TempDir::new().expect("temp dir");
+        let dl = Downloader::with_http_allowed_for_tests("Test/1.0").expect("dl");
+        let updater = Updater::with_test_config(
+            dl.clone(),
+            Some(&format!("http://{addr}/latest")),
+            Some("0.1.4"),
+            None,
+            true,
+            None,
+        )
+        .expect("updater");
+        let engine = CoreEngine::with_test_updater(tmp.path().to_path_buf(), updater, dl);
+
+        // First non-forced check (no prior timestamp) -> hits network once.
+        let s1 = engine
+            .check_for_update(false, CancellationToken::new())
+            .await
+            .expect("initial check");
+        assert!(
+            matches!(s1, AppUpdateStatus::Available(ref info) if info.latest_version == "v0.2.0")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Immediate second non-forced check -> throttled, does NOT hit network, returns cached Available.
+        let s2 = engine
+            .check_for_update(false, CancellationToken::new())
+            .await
+            .expect("throttled check");
+        assert!(
+            matches!(s2, AppUpdateStatus::Available(ref info) if info.latest_version == "v0.2.0")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Forced check -> bypasses throttle and hits network again.
+        let s3 = engine
+            .check_for_update(true, CancellationToken::new())
+            .await
+            .expect("forced check");
+        assert!(
+            matches!(s3, AppUpdateStatus::Available(ref info) if info.latest_version == "v0.2.0")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
         srv.abort();
     }
 }

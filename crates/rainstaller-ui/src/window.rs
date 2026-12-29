@@ -247,6 +247,7 @@ impl RainstallerWindow {
                                 }
                             });
                         }
+                        CoreEvent::AppUpdateStatus(_) => {}
                         CoreEvent::ModOp {
                             game_id,
                             mod_id,
@@ -2004,10 +2005,11 @@ impl RainstallerWindow {
             app.app_update.error = None;
             cx.notify();
         });
-        let rx =
-            bridge::spawn_tokio(
-                async move { engine.check_for_update(CancellationToken::new()).await },
-            );
+        let rx = bridge::spawn_tokio(async move {
+            engine
+                .check_for_update(true, CancellationToken::new())
+                .await
+        });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
@@ -2021,10 +2023,33 @@ impl RainstallerWindow {
                 return;
             };
             let _ = this.update(cx, |this, cx| match res {
-                Ok(info) => {
+                Ok(status) => {
                     this.app.update(cx, |app, cx| {
                         app.app_update.checking = false;
-                        app.app_update.info = Some(info);
+                        match status {
+                            rainstaller_core::AppUpdateStatus::Available(info) => {
+                                app.app_update.info = Some(info);
+                            }
+                            rainstaller_core::AppUpdateStatus::UpToDate { .. } => {
+                                app.app_update.info = Some(rainstaller_core::UpdateInfo {
+                                    current_version: rainstaller_core::APP_VERSION.to_string(),
+                                    has_update: false,
+                                    ..Default::default()
+                                });
+                            }
+                            rainstaller_core::AppUpdateStatus::Ready(pending) => {
+                                app.app_update.info = Some(rainstaller_core::UpdateInfo {
+                                    current_version: rainstaller_core::APP_VERSION.to_string(),
+                                    latest_version: pending.version,
+                                    has_update: true,
+                                    release_url: pending.release_url,
+                                    notes: pending.notes,
+                                    published_at: pending.published_at.unwrap_or_default(),
+                                    ..Default::default()
+                                });
+                            }
+                            _ => {}
+                        }
                         cx.notify();
                     });
                 }

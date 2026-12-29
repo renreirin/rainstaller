@@ -28,6 +28,7 @@ use crate::{
         normalize_path_key, now_rfc3339,
     },
     steam::{SteamDetector, verify_folder_sync},
+    updater::AppUpdateStatus,
 };
 
 const IO_BUF_SIZE: usize = 64 * 1024;
@@ -53,6 +54,7 @@ impl From<&ModInstall> for ExtractOptions {
 pub enum CoreEvent {
     DownloadProgress(DownloadProgress),
     AppUpdateProgress(DownloadProgress),
+    AppUpdateStatus(AppUpdateStatus),
     ModOp {
         game_id: String,
         mod_id: String,
