@@ -214,31 +214,39 @@ impl RainstallerWindow {
         }));
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_in(&app, window, |this, app, window, cx| {
-            let (needs_pending_sync, needs_update_sync, needs_loadout_sync) = {
+            let (pending_open, update_open, loadout_open) = {
                 let model = app.read(cx);
                 (
-                    model.pending_dialog.is_some() != this.active_dialog_id.is_some(),
-                    model.update_dialog.is_some() != this.update_dialog_id.is_some(),
-                    model.import_loadout_dialog.is_some()
-                        != this.import_loadout_dialog_id.is_some(),
+                    model.pending_dialog.is_some(),
+                    model.update_dialog.is_some(),
+                    model.import_loadout_dialog.is_some(),
                 )
             };
-            if needs_pending_sync {
+            let needs_pending_sync = pending_open != this.active_dialog_id.is_some();
+            let needs_update_sync = update_open != this.update_dialog_id.is_some();
+            let needs_loadout_sync = loadout_open != this.import_loadout_dialog_id.is_some();
+            if needs_pending_sync || needs_update_sync || needs_loadout_sync {
                 let entity = cx.entity();
                 window.defer(cx, move |window, cx| {
-                    action_dialog::sync_pending_dialog(entity, window, cx);
-                });
-            }
-            if needs_update_sync {
-                let entity = cx.entity();
-                window.defer(cx, move |window, cx| {
-                    update_dialog::sync_update_dialog(entity, window, cx);
-                });
-            }
-            if needs_loadout_sync {
-                let entity = cx.entity();
-                window.defer(cx, move |window, cx| {
-                    loadout_dialog::sync_import_loadout_dialog(entity, window, cx);
+                    // Close outgoing overlays before opening incoming ones so modals never stack.
+                    if needs_loadout_sync && !loadout_open {
+                        loadout_dialog::sync_import_loadout_dialog(entity.clone(), window, cx);
+                    }
+                    if needs_update_sync && !update_open {
+                        update_dialog::sync_update_dialog(entity.clone(), window, cx);
+                    }
+                    if needs_pending_sync && !pending_open {
+                        action_dialog::sync_pending_dialog(entity.clone(), window, cx);
+                    }
+                    if needs_pending_sync && pending_open {
+                        action_dialog::sync_pending_dialog(entity.clone(), window, cx);
+                    }
+                    if needs_update_sync && update_open {
+                        update_dialog::sync_update_dialog(entity.clone(), window, cx);
+                    }
+                    if needs_loadout_sync && loadout_open {
+                        loadout_dialog::sync_import_loadout_dialog(entity, window, cx);
+                    }
                 });
             }
         }));
@@ -2476,7 +2484,7 @@ impl RainstallerWindow {
                 return;
             }
             dlg.input_text = value.clone();
-            dlg.apply_error = None;
+            dlg.apply_feedback = None;
             if value.trim().is_empty() {
                 dlg.decoded = None;
                 dlg.decode_error = None;
@@ -2523,7 +2531,8 @@ impl RainstallerWindow {
                 .as_ref()
                 .is_some_and(|d| d.decoded.is_some());
             if has_decoded {
-                window.push_notification(
+                push_toast(
+                    self.window_handle,
                     Notification::warning("Clipboard does not contain a loadout code."),
                     cx,
                 );
@@ -2531,7 +2540,7 @@ impl RainstallerWindow {
                 self.app.update(cx, |app, cx| {
                     if let Some(dlg) = app.import_loadout_dialog.as_mut() {
                         dlg.decoded = None;
-                        dlg.apply_error = None;
+                        dlg.apply_feedback = None;
                         dlg.decode_error = Some(
                             "Clipboard does not contain a loadout code. Copy a RAIN1-… code and try again."
                                 .to_string(),
@@ -2555,7 +2564,7 @@ impl RainstallerWindow {
                 return;
             }
             dlg.keep_extra_mods = keep_extra;
-            dlg.apply_error = None;
+            dlg.apply_feedback = None;
             cx.notify();
         });
     }
@@ -2597,16 +2606,17 @@ impl RainstallerWindow {
         };
 
         let target_game_id = plan.game_id.clone();
-        let total = usize::from(!plan.disable.is_empty())
-            + plan.install_and_enable.len()
-            + plan.update_and_enable.len()
-            + plan.enable.len();
+        let total = plan.total_steps();
         let token = CancellationToken::new();
         self.loadout_apply_cancel = Some(token.clone());
+        self.ops.update(cx, |ops, cx| {
+            ops.begin_game_op(&target_game_id);
+            cx.notify();
+        });
         self.app.update(cx, |app, cx| {
             if let Some(dlg) = app.import_loadout_dialog.as_mut() {
                 dlg.applying = true;
-                dlg.apply_error = None;
+                dlg.apply_feedback = None;
                 dlg.progress = Some(state::LoadoutProgressState {
                     step: 0,
                     total,
@@ -2627,15 +2637,19 @@ impl RainstallerWindow {
             let Ok(result) = rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
                     this.loadout_apply_cancel = None;
+                    this.ops.update(cx, |ops, cx| {
+                        ops.finish_game_op(&target_game_id);
+                        cx.notify();
+                    });
                     this.reload_game_state(target_game_id, cx);
                     this.app.update(cx, |app, cx| {
                         if let Some(dlg) = app.import_loadout_dialog.as_mut() {
                             dlg.applying = false;
                             dlg.progress = None;
-                            dlg.apply_error = Some(
+                            dlg.apply_feedback = Some(state::LoadoutApplyFeedback::Error(
                                 "Loadout apply stopped unexpectedly. Review your mod list and try again."
                                     .to_string(),
-                            );
+                            ));
                             cx.notify();
                         }
                     });
@@ -2647,10 +2661,22 @@ impl RainstallerWindow {
             let switch_game_id = target_game_id.clone();
             let _ = this.update(cx, |this, cx| {
                 this.loadout_apply_cancel = None;
+                this.ops.update(cx, |ops, cx| {
+                    ops.finish_game_op(&target_game_id);
+                    cx.notify();
+                });
                 match result {
-                    Ok(ref res) => {
+                    Ok(res) => {
+                        let toast_msg = loadout_dialog::format_apply_loadout_toast(&game_name, &res);
+                        let notices = res.notices;
                         need_select = this.app.update(cx, |app, cx| {
                             app.import_loadout_dialog = None;
+                            if !notices.is_empty() {
+                                app.pending_dialog = Some(PendingDialog::UnmanagedNotice {
+                                    title: format!("Applied {game_name} loadout"),
+                                    notices,
+                                });
+                            }
                             let switch = app.active_view != WorkspaceView::Game
                                 || app.selected_game_id.as_deref() != Some(target_game_id.as_str());
                             cx.notify();
@@ -2661,9 +2687,7 @@ impl RainstallerWindow {
                         }
                         push_toast(
                             this.window_handle,
-                            Notification::success(loadout_dialog::format_apply_loadout_toast(
-                                &game_name, res,
-                            )),
+                            Notification::success(toast_msg),
                             cx,
                         );
                     }
@@ -2673,10 +2697,10 @@ impl RainstallerWindow {
                             if let Some(dlg) = app.import_loadout_dialog.as_mut() {
                                 dlg.applying = false;
                                 dlg.progress = None;
-                                dlg.apply_error = Some(
+                                dlg.apply_feedback = Some(state::LoadoutApplyFeedback::Cancelled(
                                     "Loadout apply cancelled. Any completed steps were kept — apply again to finish."
                                         .to_string(),
-                                );
+                                ));
                                 cx.notify();
                             }
                         });
@@ -2687,7 +2711,9 @@ impl RainstallerWindow {
                             if let Some(dlg) = app.import_loadout_dialog.as_mut() {
                                 dlg.applying = false;
                                 dlg.progress = None;
-                                dlg.apply_error = Some(err.to_string());
+                                dlg.apply_feedback = Some(state::LoadoutApplyFeedback::Error(
+                                    err.to_string(),
+                                ));
                                 cx.notify();
                             }
                         });
@@ -3365,6 +3391,14 @@ impl RainstallerWindow {
                     _ => (!target_root.as_os_str().is_empty()).then_some(target_root),
                 };
                 self.app.update(cx, |app, cx| {
+                    // Dismiss Import Loadout first so FolderSwitch never stacks over it.
+                    if app
+                        .import_loadout_dialog
+                        .as_ref()
+                        .is_some_and(|d| !d.applying)
+                    {
+                        app.import_loadout_dialog = None;
+                    }
                     app.pending_dialog = Some(PendingDialog::FolderSwitch {
                         game_id: err_game_id,
                         deployed_root: (!deployed_root.as_os_str().is_empty())

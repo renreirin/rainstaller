@@ -56,7 +56,7 @@ pub fn control_edge(p: &ShellPalette) -> Div {
 }
 
 /// Accent bottom bar of a Fluent text/search box (`relative` wrapper required).
-pub fn accent_edge(color: Hsla, height: Pixels) -> Div {
+fn accent_edge(color: Hsla, height: Pixels) -> Div {
     div()
         .absolute()
         .left(px(3.0))
