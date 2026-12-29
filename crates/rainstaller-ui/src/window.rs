@@ -2297,6 +2297,9 @@ impl RainstallerWindow {
 
     fn apply_app_update_status(&mut self, status: AppUpdateStatus, cx: &mut Context<Self>) {
         let announce = self.app.update(cx, |app, cx| {
+            if !state::should_apply_incoming_update_status(&app.app_update_status, &status) {
+                return None;
+            }
             let is_ready = matches!(status, AppUpdateStatus::Ready(_));
             let announce_ver = state::should_announce_update(
                 &status,
@@ -2362,24 +2365,29 @@ impl RainstallerWindow {
         if busy {
             return;
         }
+        let prev_ready = match &self.app.read(cx).app_update_status {
+            AppUpdateStatus::Ready(pending) => Some(pending.clone()),
+            _ => None,
+        };
         let engine = self.engine(cx);
         let handle = self.window_handle;
+        let check_token = self.auto_update_stop.child_token();
         self.app.update(cx, |app, cx| {
             app.app_update_status = AppUpdateStatus::Checking;
             cx.notify();
         });
-        let rx = bridge::spawn_tokio(async move {
-            engine
-                .check_for_update(true, CancellationToken::new())
-                .await
-        });
+        let rx =
+            bridge::spawn_tokio(async move { engine.check_for_update(true, check_token).await });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
                     this.app.update(cx, |app, cx| {
-                        app.app_update_status = AppUpdateStatus::Failed {
-                            message: "Update check task terminated unexpectedly.".to_string(),
-                            retryable_info: None,
+                        app.app_update_status = match prev_ready {
+                            Some(pending) => AppUpdateStatus::Ready(pending),
+                            None => AppUpdateStatus::Failed {
+                                message: "Update check task terminated unexpectedly.".to_string(),
+                                retryable_info: None,
+                            },
                         };
                         cx.notify();
                     });
@@ -2393,7 +2401,9 @@ impl RainstallerWindow {
                 Err(AppError::Cancelled) => {
                     this.app.update(cx, |app, cx| {
                         if matches!(app.app_update_status, AppUpdateStatus::Checking) {
-                            app.app_update_status = AppUpdateStatus::Idle;
+                            app.app_update_status = prev_ready
+                                .map(AppUpdateStatus::Ready)
+                                .unwrap_or(AppUpdateStatus::Idle);
                             cx.notify();
                         }
                     });
@@ -2401,10 +2411,14 @@ impl RainstallerWindow {
                 Err(err) => {
                     let msg = err.to_string();
                     this.app.update(cx, |app, cx| {
-                        app.app_update_status = AppUpdateStatus::Failed {
-                            message: msg.clone(),
-                            retryable_info: None,
-                        };
+                        if let Some(pending) = prev_ready {
+                            app.app_update_status = AppUpdateStatus::Ready(pending);
+                        } else if matches!(app.app_update_status, AppUpdateStatus::Checking) {
+                            app.app_update_status = AppUpdateStatus::Failed {
+                                message: msg.clone(),
+                                retryable_info: None,
+                            };
+                        }
                         cx.notify();
                     });
                     push_toast(
@@ -2432,7 +2446,9 @@ impl RainstallerWindow {
                 AppUpdateStatus::Failed {
                     retryable_info: Some(info),
                     ..
-                } if !info.exe_url.is_empty() && !info.sha256_url.is_empty() => Some(info.clone()),
+                } if info.has_update && !info.exe_url.is_empty() && !info.sha256_url.is_empty() => {
+                    Some(info.clone())
+                }
                 _ => None,
             }
         };

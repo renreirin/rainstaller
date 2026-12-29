@@ -475,10 +475,10 @@ impl CoreEngine {
 
     async fn verify_or_purge_pending(
         &self,
-        state: &mut UpdaterCacheState,
+        pending: Option<PendingUpdate>,
         token: Option<&CancellationToken>,
     ) -> Result<Option<PendingUpdate>> {
-        let Some(pending) = state.pending.clone() else {
+        let Some(pending) = pending else {
             return Ok(None);
         };
         let exe_path = self.updater_store.pending_exe_path(&pending);
@@ -487,8 +487,15 @@ impl CoreEngine {
         if !is_newer {
             let remove_path = exe_path.clone();
             let _ = tokio::task::spawn_blocking(move || fs::remove_file(remove_path)).await;
-            state.pending = None;
-            let _ = self.updater_store.save_async(state).await;
+            let stale_pending = pending.clone();
+            let _ = self
+                .updater_store
+                .update_async(move |state| {
+                    if state.pending.as_ref() == Some(&stale_pending) {
+                        state.pending = None;
+                    }
+                })
+                .await;
             self.updater_store.cleanup_old_cached_exes_async(None).await;
             return Ok(None);
         }
@@ -507,19 +514,27 @@ impl CoreEngine {
             Ok(false) | Err(_) => {
                 let remove_path = exe_path;
                 let _ = tokio::task::spawn_blocking(move || fs::remove_file(remove_path)).await;
-                state.pending = None;
-                let _ = self.updater_store.save_async(state).await;
+                let corrupt_pending = pending.clone();
+                let _ = self
+                    .updater_store
+                    .update_async(move |state| {
+                        if state.pending.as_ref() == Some(&corrupt_pending) {
+                            state.pending = None;
+                        }
+                    })
+                    .await;
                 Ok(None)
             }
         }
     }
 
     pub async fn restore_pending_update(&self) -> AppUpdateStatus {
-        let mut state = self.updater_store.load_async().await;
+        let state = self.updater_store.load_async().await;
         if state.pending.is_none() {
+            self.updater_store.cleanup_old_cached_exes_async(None).await;
             return AppUpdateStatus::Idle;
         }
-        let status = match self.verify_or_purge_pending(&mut state, None).await {
+        let status = match self.verify_or_purge_pending(state.pending, None).await {
             Ok(Some(pending)) => AppUpdateStatus::Ready(pending),
             Ok(None) | Err(_) => AppUpdateStatus::Idle,
         };
@@ -538,33 +553,25 @@ impl CoreEngine {
             .unwrap_or(0);
         let current_version = self.updater.current_version();
 
-        let mut state = self.updater_store.load_async().await;
+        let state = self.updater_store.load_async().await;
         let verified_pending = self
-            .verify_or_purge_pending(&mut state, Some(&token))
+            .verify_or_purge_pending(state.pending.clone(), Some(&token))
             .await?;
 
         if !force && !is_auto_check_due(state.last_check_unix, state.last_check_ok, now_unix) {
-            let status = if let Some(pending) = verified_pending {
-                AppUpdateStatus::Ready(pending)
-            } else if let Some(cached) = state.cached_release.as_ref() {
-                let evaluated = updater::evaluate_cached_release(current_version, cached);
-                if evaluated.has_update {
-                    AppUpdateStatus::Available(evaluated)
-                } else {
-                    AppUpdateStatus::UpToDate {
-                        checked_at: state.last_check_unix,
-                    }
-                }
-            } else {
-                AppUpdateStatus::UpToDate {
-                    checked_at: state.last_check_unix,
-                }
-            };
+            let status = resolve_status_for_release(
+                current_version,
+                state.cached_release.as_ref(),
+                verified_pending,
+                state.last_check_unix,
+            );
             self.emit_update_status(&status);
             return Ok(status);
         }
 
-        self.emit_update_status(&AppUpdateStatus::Checking);
+        if force {
+            self.emit_update_status(&AppUpdateStatus::Checking);
+        }
 
         let if_none_match = if state.cached_release.is_some() {
             state
@@ -579,85 +586,101 @@ impl CoreEngine {
         let outcome = self.updater.check_with_etag(if_none_match, &token).await;
         match outcome {
             Ok(updater::CheckOutcome::NotModified) => {
-                state.last_check_unix = Some(now_unix);
-                state.last_check_ok = true;
-                if let Err(err) = self.updater_store.save_async(&state).await {
-                    self.emit_update_status(&AppUpdateStatus::Failed {
-                        message: err.to_string(),
-                        retryable_info: None,
-                    });
-                    return Err(err);
-                }
-
-                let status = if let Some(cached) = state.cached_release.as_ref() {
-                    let evaluated = updater::evaluate_cached_release(current_version, cached);
-                    if evaluated.has_update {
-                        if let Some(pending) = verified_pending.filter(|p| {
-                            updater::same_normalized_version(&p.version, &evaluated.latest_version)
-                        }) {
-                            AppUpdateStatus::Ready(pending)
-                        } else {
-                            AppUpdateStatus::Available(evaluated)
+                let cached_release = match self
+                    .updater_store
+                    .update_async(move |state| {
+                        state.last_check_unix = Some(now_unix);
+                        state.last_check_ok = true;
+                        state.cached_release.clone()
+                    })
+                    .await
+                {
+                    Ok(cached) => cached,
+                    Err(err) => {
+                        if force {
+                            if let Some(pending) = verified_pending {
+                                self.emit_update_status(&AppUpdateStatus::Ready(pending));
+                            } else {
+                                self.emit_update_status(&AppUpdateStatus::Failed {
+                                    message: err.to_string(),
+                                    retryable_info: None,
+                                });
+                            }
                         }
-                    } else {
-                        AppUpdateStatus::UpToDate {
-                            checked_at: state.last_check_unix,
-                        }
-                    }
-                } else if let Some(pending) = verified_pending {
-                    AppUpdateStatus::Ready(pending)
-                } else {
-                    AppUpdateStatus::UpToDate {
-                        checked_at: state.last_check_unix,
+                        return Err(err);
                     }
                 };
+
+                let status = resolve_status_for_release(
+                    current_version,
+                    cached_release.as_ref(),
+                    verified_pending,
+                    Some(now_unix),
+                );
                 self.emit_update_status(&status);
                 Ok(status)
             }
             Ok(updater::CheckOutcome::Modified { info, etag }) => {
-                state.etag = etag;
-                state.cached_release = Some(info.clone());
-                state.last_check_unix = Some(now_unix);
-                state.last_check_ok = true;
-                if let Err(err) = self.updater_store.save_async(&state).await {
-                    self.emit_update_status(&AppUpdateStatus::Failed {
-                        message: err.to_string(),
-                        retryable_info: None,
-                    });
+                let info_for_store = info.clone();
+                if let Err(err) = self
+                    .updater_store
+                    .update_async(move |state| {
+                        state.etag = etag;
+                        state.cached_release = Some(info_for_store);
+                        state.last_check_unix = Some(now_unix);
+                        state.last_check_ok = true;
+                    })
+                    .await
+                {
+                    if force {
+                        if let Some(pending) = verified_pending {
+                            self.emit_update_status(&AppUpdateStatus::Ready(pending));
+                        } else {
+                            self.emit_update_status(&AppUpdateStatus::Failed {
+                                message: err.to_string(),
+                                retryable_info: None,
+                            });
+                        }
+                    }
                     return Err(err);
                 }
 
-                let status = if info.has_update {
-                    if let Some(pending) = verified_pending.filter(|p| {
-                        updater::same_normalized_version(&p.version, &info.latest_version)
-                    }) {
-                        AppUpdateStatus::Ready(pending)
-                    } else {
-                        AppUpdateStatus::Available(info)
-                    }
-                } else {
-                    AppUpdateStatus::UpToDate {
-                        checked_at: state.last_check_unix,
-                    }
-                };
+                let status = resolve_status_for_release(
+                    current_version,
+                    Some(&info),
+                    verified_pending,
+                    Some(now_unix),
+                );
                 self.emit_update_status(&status);
                 Ok(status)
             }
             Err(AppError::Cancelled) => {
-                let fallback = verified_pending
-                    .map(AppUpdateStatus::Ready)
-                    .unwrap_or(AppUpdateStatus::Idle);
-                self.emit_update_status(&fallback);
+                if force {
+                    let fallback = verified_pending
+                        .map(AppUpdateStatus::Ready)
+                        .unwrap_or(AppUpdateStatus::Idle);
+                    self.emit_update_status(&fallback);
+                }
                 Err(AppError::Cancelled)
             }
             Err(err) => {
-                state.last_check_unix = Some(now_unix);
-                state.last_check_ok = false;
-                let _ = self.updater_store.save_async(&state).await;
-                self.emit_update_status(&AppUpdateStatus::Failed {
-                    message: err.to_string(),
-                    retryable_info: None,
-                });
+                let _ = self
+                    .updater_store
+                    .update_async(move |state| {
+                        state.last_check_unix = Some(now_unix);
+                        state.last_check_ok = false;
+                    })
+                    .await;
+                if force {
+                    if let Some(pending) = verified_pending {
+                        self.emit_update_status(&AppUpdateStatus::Ready(pending));
+                    } else {
+                        self.emit_update_status(&AppUpdateStatus::Failed {
+                            message: err.to_string(),
+                            retryable_info: None,
+                        });
+                    }
+                }
                 Err(err)
             }
         }
@@ -763,9 +786,14 @@ impl CoreEngine {
             release_url: info.release_url.clone(),
         };
 
-        let mut state = self.updater_store.load_async().await;
-        state.pending = Some(pending.clone());
-        if let Err(err) = self.updater_store.save_async(&state).await {
+        let pending_for_store = pending.clone();
+        if let Err(err) = self
+            .updater_store
+            .update_async(move |state| {
+                state.pending = Some(pending_for_store);
+            })
+            .await
+        {
             self.emit_update_status(&AppUpdateStatus::Failed {
                 message: err.to_string(),
                 retryable_info: Some(info),
@@ -783,7 +811,7 @@ impl CoreEngine {
     }
 
     pub(crate) async fn install_pending_update_for_exe(&self, current_exe: &Path) -> Result<()> {
-        let mut state = self.updater_store.load_async().await;
+        let state = self.updater_store.load_async().await;
         let Some(pending) = state.pending.clone() else {
             return Err(AppError::NotFound {
                 resource: "pending_update".into(),
@@ -812,8 +840,15 @@ impl CoreEngine {
         if let Err(err) = verify_res {
             let remove_path = cached_exe;
             let _ = tokio::task::spawn_blocking(move || fs::remove_file(remove_path)).await;
-            state.pending = None;
-            let _ = self.updater_store.save_async(&state).await;
+            let failed_pending = pending.clone();
+            let _ = self
+                .updater_store
+                .update_async(move |state| {
+                    if state.pending.as_ref() == Some(&failed_pending) {
+                        state.pending = None;
+                    }
+                })
+                .await;
             self.emit_update_status(&AppUpdateStatus::Failed {
                 message: err.to_string(),
                 retryable_info,
@@ -867,20 +902,28 @@ impl CoreEngine {
             })
             .await??;
 
-            let prev_applied = state.applied.clone();
-            let prev_pending = state.pending.clone();
-            state.applied = Some(AppliedUpdate {
+            let new_applied = AppliedUpdate {
                 version: pending.version.clone(),
                 notes: pending.notes.clone(),
                 published_at: pending.published_at.clone(),
-            });
-            state.pending = None;
-            self.updater_store.save_async(&state).await?;
+            };
+            let (prev_applied, prev_pending) = self
+                .updater_store
+                .update_async(move |state| {
+                    let prev_applied = state.applied.replace(new_applied);
+                    let prev_pending = state.pending.take();
+                    (prev_applied, prev_pending)
+                })
+                .await?;
 
             if let Err(err) = self.updater.launch_swap(script_path).await {
-                state.applied = prev_applied;
-                state.pending = prev_pending;
-                let _ = self.updater_store.save_async(&state).await;
+                let _ = self
+                    .updater_store
+                    .update_async(move |state| {
+                        state.applied = prev_applied;
+                        state.pending = prev_pending;
+                    })
+                    .await;
                 return Err(err);
             }
 
@@ -901,9 +944,12 @@ impl CoreEngine {
     }
 
     pub async fn mark_update_announced(&self, version: &str) -> Result<()> {
-        let mut state = self.updater_store.load_async().await;
-        state.announced_version = Some(version.trim().to_string());
-        self.updater_store.save_async(&state).await
+        let announced = version.trim().to_string();
+        self.updater_store
+            .update_async(move |state| {
+                state.announced_version = Some(announced);
+            })
+            .await
     }
 
     pub async fn get_updater_announced_version(&self) -> Option<String> {
@@ -914,16 +960,44 @@ impl CoreEngine {
         &self,
         current_version: &str,
     ) -> Result<Option<AppliedUpdate>> {
-        let mut state = self.updater_store.load_async().await;
-        let Some(applied) = state.applied.take() else {
+        let Some(applied) = self
+            .updater_store
+            .update_async(|state| state.applied.take())
+            .await?
+        else {
             return Ok(None);
         };
-        self.updater_store.save_async(&state).await?;
         if updater::versions_equal(&applied.version, current_version) {
             Ok(Some(applied))
         } else {
             Ok(None)
         }
+    }
+}
+
+fn resolve_status_for_release(
+    current_version: &str,
+    cached_release: Option<&UpdateInfo>,
+    verified_pending: Option<PendingUpdate>,
+    checked_at: Option<i64>,
+) -> AppUpdateStatus {
+    if let Some(release) = cached_release {
+        let evaluated = updater::evaluate_cached_release(current_version, release);
+        if evaluated.has_update {
+            if let Some(pending) = verified_pending
+                .filter(|p| updater::versions_equal(&p.version, &evaluated.latest_version))
+            {
+                AppUpdateStatus::Ready(pending)
+            } else {
+                AppUpdateStatus::Available(evaluated)
+            }
+        } else {
+            AppUpdateStatus::UpToDate { checked_at }
+        }
+    } else if let Some(pending) = verified_pending {
+        AppUpdateStatus::Ready(pending)
+    } else {
+        AppUpdateStatus::UpToDate { checked_at }
     }
 }
 

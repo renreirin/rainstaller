@@ -209,6 +209,32 @@ pub fn parse_release_notes(raw: &str) -> ParsedReleaseNotes {
     notes
 }
 
+pub(crate) fn is_safe_release_note_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let host = if let Some(ipv6) = authority.strip_prefix('[') {
+        let Some((addr, after)) = ipv6.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        addr
+    } else {
+        authority.split_once(':').map_or(authority, |(h, _)| h)
+    };
+    !host.is_empty() && !host.chars().all(|c| c == '.')
+}
+
 fn markdown_view(key: String, text: &str) -> TextView {
     // Release notes never embed images; neutralizing `![` avoids malformed image
     // Markdown assertions inside TextView.
@@ -217,7 +243,14 @@ fn markdown_view(key: String, text: &str) -> TextView {
     } else {
         text.to_owned()
     };
-    TextView::markdown(SharedString::from(key), SharedString::from(safe))
+    TextView::markdown(SharedString::from(key), SharedString::from(safe)).on_link_click(
+        |url, _, _, cx| {
+            let trimmed = url.trim();
+            if is_safe_release_note_url(trimmed) {
+                cx.open_url(trimmed);
+            }
+        },
+    )
 }
 
 fn kind_tag(kind: NoteKind, title: &str, count: usize, p: &ShellPalette) -> AnyElement {
@@ -503,5 +536,38 @@ Run the installer and follow prompts.
 
         let only_stripped = parse_release_notes("### SHA256\n- abc\n### Downloads\nGet it here.");
         assert!(only_stripped.is_empty());
+    }
+
+    #[test]
+    fn is_safe_release_note_url_allows_https_and_rejects_unsafe_schemes() {
+        assert!(is_safe_release_note_url(
+            "https://github.com/renreirin/Rainstaller/releases/tag/v0.2.0"
+        ));
+        assert!(is_safe_release_note_url(
+            "  https://example.com/docs?q=1#top  "
+        ));
+        assert!(is_safe_release_note_url("https://example.com:8443/path"));
+
+        for unsafe_url in [
+            "",
+            "   ",
+            "https://",
+            "https:///path",
+            "https://?q=1",
+            "https://:443/path",
+            "https://evil.com\\share",
+            "https://github.com/foo bar",
+            "https://github.com/foo\nbar",
+            "http://github.com/renreirin/Rainstaller",
+            "file:///C:/Windows/System32/cmd.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "javascript:alert(1)",
+            r"\\server\share\payload.exe",
+        ] {
+            assert!(
+                !is_safe_release_note_url(unsafe_url),
+                "expected URL to be rejected: {unsafe_url:?}"
+            );
+        }
     }
 }

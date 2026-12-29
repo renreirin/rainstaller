@@ -755,6 +755,9 @@ pub(crate) fn sanitize_version_for_filename(raw: &str) -> Result<String> {
     Ok(stripped.to_string())
 }
 
+/// Compares two version strings after normalizing optional leading `v`/`V` prefixes,
+/// preferring SemVer equality and falling back to case-insensitive trimmed comparison
+/// for non-SemVer tags.
 pub(crate) fn versions_equal(a: &str, b: &str) -> bool {
     match (parse_semver(a), parse_semver(b)) {
         (Ok(va), Ok(vb)) => va == vb,
@@ -767,13 +770,6 @@ pub(crate) fn versions_equal(a: &str, b: &str) -> bool {
             }
             norm(a).eq_ignore_ascii_case(norm(b))
         }
-    }
-}
-
-pub(crate) fn same_normalized_version(a: &str, b: &str) -> bool {
-    match (parse_semver(a), parse_semver(b)) {
-        (Ok(va), Ok(vb)) => va == vb,
-        _ => false,
     }
 }
 
@@ -2118,6 +2114,222 @@ mod tests {
         assert_eq!(
             engine.get_updater_announced_version().await.as_deref(),
             Some("v0.2.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn background_check_failure_is_silent_and_preserves_verified_pending() {
+        use crate::{
+            CoreEngine, CoreEvent,
+            updater_state::{PendingUpdate, UpdaterCacheState},
+        };
+
+        let (base, srv) = spawn_router(vec![(
+            "/latest",
+            "500 Internal Server Error",
+            b"upstream error".to_vec(),
+        )])
+        .await;
+
+        let tmp = TempDir::new().expect("temp dir");
+        let dl = Downloader::with_http_allowed_for_tests("Test/1.0").expect("dl");
+        let updater = Updater::with_test_config(
+            dl.clone(),
+            Some(&format!("{base}/latest")),
+            Some("0.1.4"),
+            None,
+            true,
+            None,
+        )
+        .expect("updater");
+        let engine = CoreEngine::with_test_updater(tmp.path().to_path_buf(), updater, dl);
+
+        let payload = b"MZ-verified-0.1.5";
+        let pending = PendingUpdate {
+            version: "v0.1.5".into(),
+            sha256: sha256_hex(payload),
+            size_bytes: payload.len() as u64,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: "Release 0.1.5".into(),
+            published_at: Some("2026-12-28T00:00:00Z".into()),
+            release_url: "https://github.com/renreirin/Rainstaller/releases/tag/v0.1.5".into(),
+        };
+        let exe_path = engine.updater_store().pending_exe_path(&pending);
+        fs::create_dir_all(exe_path.parent().expect("parent")).expect("mkdir");
+        fs::write(&exe_path, payload).expect("write pending exe");
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                pending: Some(pending.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("seed state");
+
+        let mut events = engine.subscribe_events();
+        let err = engine
+            .check_for_update(false, CancellationToken::new())
+            .await
+            .expect_err("500 must fail");
+        assert!(matches!(err, AppError::Network(_)), "got {err:?}");
+
+        let mut emitted = Vec::new();
+        while let Ok(CoreEvent::AppUpdateStatus(status)) = events.try_recv() {
+            emitted.push(status);
+        }
+        assert!(
+            emitted.is_empty(),
+            "silent background failure must not emit Checking or Failed: {emitted:?}"
+        );
+
+        let saved = engine.updater_store().load_async().await;
+        assert!(saved.last_check_unix.is_some());
+        assert!(!saved.last_check_ok);
+        assert_eq!(saved.pending, Some(pending.clone()));
+
+        // Forced check failure when a verified pending update exists must not emit Failed.
+        let err = engine
+            .check_for_update(true, CancellationToken::new())
+            .await
+            .expect_err("forced 500 must fail");
+        assert!(matches!(err, AppError::Network(_)), "got {err:?}");
+        let mut forced_emitted = Vec::new();
+        while let Ok(CoreEvent::AppUpdateStatus(status)) = events.try_recv() {
+            forced_emitted.push(status);
+        }
+        assert!(
+            !forced_emitted
+                .iter()
+                .any(|s| matches!(s, AppUpdateStatus::Failed { .. })),
+            "forced failure must not emit Failed over verified Ready: {forced_emitted:?}"
+        );
+        assert_eq!(
+            forced_emitted.last(),
+            Some(&AppUpdateStatus::Ready(pending))
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn throttled_check_prefers_newer_cached_release_over_older_pending() {
+        use crate::{
+            CoreEngine,
+            updater_state::{PendingUpdate, UpdaterCacheState},
+        };
+
+        let tmp = TempDir::new().expect("temp dir");
+        let dl = Downloader::with_http_allowed_for_tests("Test/1.0").expect("dl");
+        let updater = Updater::with_test_config(
+            dl.clone(),
+            Some("http://127.0.0.1:1/unreachable"),
+            Some("0.1.4"),
+            None,
+            true,
+            None,
+        )
+        .expect("updater");
+        let engine = CoreEngine::with_test_updater(tmp.path().to_path_buf(), updater, dl);
+
+        let payload = b"MZ-verified-0.1.5";
+        let pending_015 = PendingUpdate {
+            version: "v0.1.5".into(),
+            sha256: sha256_hex(payload),
+            size_bytes: payload.len() as u64,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: "Old pending".into(),
+            published_at: Some("2026-12-28T00:00:00Z".into()),
+            release_url: "https://github.com/renreirin/Rainstaller/releases/tag/v0.1.5".into(),
+        };
+        let exe_path = engine.updater_store().pending_exe_path(&pending_015);
+        fs::create_dir_all(exe_path.parent().expect("parent")).expect("mkdir");
+        fs::write(&exe_path, payload).expect("write pending exe");
+
+        let cached_016 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.6".into(),
+            has_update: true,
+            release_url: "https://github.com/renreirin/Rainstaller/releases/tag/v0.1.6".into(),
+            notes: "Newer release".into(),
+            exe_url: "https://example.com/Rainstaller-0.1.6.exe".into(),
+            sha256_url: "https://example.com/Rainstaller-0.1.6.exe.sha256".into(),
+            published_at: "2026-12-29T00:00:00Z".into(),
+        };
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_secs() as i64;
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                cached_release: Some(cached_016),
+                last_check_unix: Some(now_unix),
+                last_check_ok: true,
+                pending: Some(pending_015.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("seed state");
+
+        let status = engine
+            .check_for_update(false, CancellationToken::new())
+            .await
+            .expect("throttled check");
+        assert!(
+            matches!(status, AppUpdateStatus::Available(ref info) if info.latest_version == "v0.1.6"),
+            "expected newer Available(v0.1.6), got {status:?}"
+        );
+
+        // When cached_release matches the verified pending version, throttled check returns Ready.
+        let cached_015 = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.5".into(),
+            has_update: true,
+            release_url: "https://github.com/renreirin/Rainstaller/releases/tag/v0.1.5".into(),
+            notes: "Old pending".into(),
+            exe_url: "https://example.com/Rainstaller-0.1.5.exe".into(),
+            sha256_url: "https://example.com/Rainstaller-0.1.5.exe.sha256".into(),
+            published_at: "2026-12-28T00:00:00Z".into(),
+        };
+        engine
+            .updater_store()
+            .save_async(&UpdaterCacheState {
+                cached_release: Some(cached_015),
+                last_check_unix: Some(now_unix),
+                last_check_ok: true,
+                pending: Some(pending_015.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("seed matching state");
+
+        let status = engine
+            .check_for_update(false, CancellationToken::new())
+            .await
+            .expect("throttled matching check");
+        assert_eq!(status, AppUpdateStatus::Ready(pending_015));
+    }
+
+    #[tokio::test]
+    async fn restore_pending_update_prunes_leftover_cached_exes_when_no_pending_exists() {
+        use crate::CoreEngine;
+
+        let tmp = TempDir::new().expect("temp dir");
+        let dl = Downloader::with_http_allowed_for_tests("Test/1.0").expect("dl");
+        let updater = Updater::with_test_config(dl.clone(), None, Some("0.1.5"), None, true, None)
+            .expect("updater");
+        let engine = CoreEngine::with_test_updater(tmp.path().to_path_buf(), updater, dl);
+
+        let updates_dir = engine.updater_store().updates_dir().to_path_buf();
+        fs::create_dir_all(&updates_dir).expect("mkdir");
+        let leftover = updates_dir.join("Rainstaller-0.1.5.exe");
+        fs::write(&leftover, b"applied-exe").expect("write leftover");
+
+        let status = engine.restore_pending_update().await;
+        assert_eq!(status, AppUpdateStatus::Idle);
+        assert!(
+            !leftover.exists(),
+            "leftover cached exe should be pruned when pending is None"
         );
     }
 }

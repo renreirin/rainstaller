@@ -61,21 +61,75 @@ pub fn resolve_update_primary_action(
         AppUpdateStatus::Ready(_) => UpdatePrimaryAction::RestartToUpdate {
             disabled: active_ops > 0,
         },
-        AppUpdateStatus::Available(_)
+        AppUpdateStatus::Available(info)
         | AppUpdateStatus::Failed {
-            retryable_info: Some(_),
+            retryable_info: Some(info),
             ..
-        } => UpdatePrimaryAction::DownloadAndInstall,
+        } if info.has_update && !info.exe_url.is_empty() && !info.sha256_url.is_empty() => {
+            UpdatePrimaryAction::DownloadAndInstall
+        }
         AppUpdateStatus::Downloading { .. } => UpdatePrimaryAction::CancelDownload,
         AppUpdateStatus::Installing => UpdatePrimaryAction::Installing,
         AppUpdateStatus::Idle
         | AppUpdateStatus::Checking
         | AppUpdateStatus::UpToDate { .. }
+        | AppUpdateStatus::Available(_)
+        | AppUpdateStatus::Failed { .. } => UpdatePrimaryAction::None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct UpdateDialogDetails {
+    raw_version: String,
+    notes: String,
+    published_at: Option<String>,
+    release_url: String,
+}
+
+fn extract_update_dialog_details(status: &AppUpdateStatus) -> Option<UpdateDialogDetails> {
+    match status {
+        AppUpdateStatus::Available(info)
+        | AppUpdateStatus::Downloading { info, .. }
+        | AppUpdateStatus::Failed {
+            retryable_info: Some(info),
+            ..
+        } => Some(UpdateDialogDetails {
+            raw_version: info.latest_version.clone(),
+            notes: info.notes.clone(),
+            published_at: (!info.published_at.trim().is_empty()).then(|| info.published_at.clone()),
+            release_url: info.release_url.clone(),
+        }),
+        AppUpdateStatus::Ready(pending) => Some(UpdateDialogDetails {
+            raw_version: pending.version.clone(),
+            notes: pending.notes.clone(),
+            published_at: pending.published_at.clone(),
+            release_url: pending.release_url.clone(),
+        }),
+        AppUpdateStatus::Idle
+        | AppUpdateStatus::Checking
+        | AppUpdateStatus::UpToDate { .. }
+        | AppUpdateStatus::Installing
         | AppUpdateStatus::Failed {
             retryable_info: None,
             ..
-        } => UpdatePrimaryAction::None,
+        } => None,
     }
+}
+
+fn resolve_update_dialog_details(
+    status: &AppUpdateStatus,
+    last_known: &mut Option<UpdateDialogDetails>,
+) -> UpdateDialogDetails {
+    if let Some(fresh) = extract_update_dialog_details(status) {
+        *last_known = Some(fresh.clone());
+        return fresh;
+    }
+    if matches!(status, AppUpdateStatus::Installing)
+        && let Some(cached) = last_known.clone()
+    {
+        return cached;
+    }
+    UpdateDialogDetails::default()
 }
 
 /// Synchronize the window's overlay update dialog with `AppModel::update_dialog`.
@@ -113,10 +167,18 @@ fn open_update_dialog(
     let opened_id_slot: Rc<Cell<Option<DialogId>>> = Rc::new(Cell::new(None));
     let on_close_slot = Rc::clone(&opened_id_slot);
     let render_id_slot = Rc::clone(&opened_id_slot);
-    let snapshot: Rc<RefCell<Option<UpdateDialogMode>>> = Rc::new(RefCell::new(
-        window_entity.read(cx).app.read(cx).update_dialog.clone(),
-    ));
+    let (initial_mode, initial_details) = {
+        let app = window_entity.read(cx).app.read(cx);
+        (
+            app.update_dialog.clone(),
+            extract_update_dialog_details(&app.app_update_status),
+        )
+    };
+    let snapshot: Rc<RefCell<Option<UpdateDialogMode>>> = Rc::new(RefCell::new(initial_mode));
     let snapshot_for_render = Rc::clone(&snapshot);
+    let last_details: Rc<RefCell<Option<UpdateDialogDetails>>> =
+        Rc::new(RefCell::new(initial_details));
+    let last_details_for_render = Rc::clone(&last_details);
     let close_entity = window_entity.clone();
     let render_entity = window_entity;
 
@@ -178,11 +240,17 @@ fn open_update_dialog(
             return base.title("");
         };
 
+        let details =
+            resolve_update_dialog_details(&status, &mut last_details_for_render.borrow_mut());
+
         render_update_dialog(
             base,
-            mode,
-            status,
-            active_ops,
+            UpdateDialogState {
+                mode,
+                status,
+                details,
+                active_ops,
+            },
             render_entity.clone(),
             window,
             cx,
@@ -252,15 +320,26 @@ fn render_header(
         )
 }
 
-pub fn render_update_dialog(
-    dialog: Dialog,
+struct UpdateDialogState {
     mode: UpdateDialogMode,
     status: AppUpdateStatus,
+    details: UpdateDialogDetails,
     active_ops: usize,
+}
+
+fn render_update_dialog(
+    dialog: Dialog,
+    state: UpdateDialogState,
     window_entity: Entity<RainstallerWindow>,
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
+    let UpdateDialogState {
+        mode,
+        status,
+        details,
+        active_ops,
+    } = state;
     let p = theme::shell_palette(cx);
     let mono_family = cx.theme().mono_font_family.clone();
 
@@ -321,51 +400,19 @@ pub fn render_update_dialog(
                 )
         }
         UpdateDialogMode::Update => {
-            let (raw_ver, notes, published_at, release_url) = match &status {
-                AppUpdateStatus::Available(info) | AppUpdateStatus::Downloading { info, .. } => (
-                    info.latest_version.as_str(),
-                    info.notes.as_str(),
-                    (!info.published_at.trim().is_empty()).then_some(info.published_at.as_str()),
-                    info.release_url.as_str(),
-                ),
-                AppUpdateStatus::Ready(pending) => (
-                    pending.version.as_str(),
-                    pending.notes.as_str(),
-                    pending.published_at.as_deref(),
-                    pending.release_url.as_str(),
-                ),
-                AppUpdateStatus::Failed {
-                    retryable_info: Some(info),
-                    ..
-                } => (
-                    info.latest_version.as_str(),
-                    info.notes.as_str(),
-                    (!info.published_at.trim().is_empty()).then_some(info.published_at.as_str()),
-                    info.release_url.as_str(),
-                ),
-                AppUpdateStatus::Idle
-                | AppUpdateStatus::Checking
-                | AppUpdateStatus::UpToDate { .. }
-                | AppUpdateStatus::Installing
-                | AppUpdateStatus::Failed {
-                    retryable_info: None,
-                    ..
-                } => ("", "", None, ""),
-            };
-
-            let ver = normalize_version_tag(raw_ver).to_string();
+            let ver = normalize_version_tag(&details.raw_version).to_string();
             let title = if ver.is_empty() {
                 "Rainstaller update".to_string()
             } else {
                 format!("Rainstaller v{ver}")
             };
-            let parsed = release_notes::parse_release_notes(notes);
+            let parsed = release_notes::parse_release_notes(&details.notes);
             let subtitle = if ver.is_empty() {
                 None
             } else {
                 let current = normalize_version_tag(APP_VERSION);
                 let mut parts = vec![format!("v{current} → v{ver}")];
-                if let Some(date) = format_release_date(published_at) {
+                if let Some(date) = format_release_date(details.published_at.as_deref()) {
                     parts.push(format!("Released {date}"));
                 }
                 if let Some(changes) = format_change_count(parsed.change_count()) {
@@ -545,8 +592,8 @@ pub fn render_update_dialog(
             );
 
             let https_release_url = {
-                let trimmed = release_url.trim();
-                trimmed.starts_with("https://").then(|| trimmed.to_string())
+                let trimmed = details.release_url.trim();
+                release_notes::is_safe_release_note_url(trimmed).then(|| trimmed.to_string())
             };
             let show_dismiss = !ver.is_empty() && !is_installing;
 
@@ -805,5 +852,56 @@ mod tests {
             assert_eq!(act, UpdatePrimaryAction::None);
             assert_eq!(act.label(), None);
         }
+
+        // Available / retryable Failed without has_update or asset URLs must not offer Download & install.
+        for incomplete in [
+            UpdateInfo {
+                has_update: false,
+                ..sample_info("0.1.5")
+            },
+            UpdateInfo {
+                exe_url: String::new(),
+                ..sample_info("0.1.5")
+            },
+            UpdateInfo {
+                sha256_url: String::new(),
+                ..sample_info("0.1.5")
+            },
+        ] {
+            assert_eq!(
+                resolve_update_primary_action(&AppUpdateStatus::Available(incomplete.clone()), 0),
+                UpdatePrimaryAction::None
+            );
+            assert_eq!(
+                resolve_update_primary_action(
+                    &AppUpdateStatus::Failed {
+                        message: "err".into(),
+                        retryable_info: Some(incomplete),
+                    },
+                    0,
+                ),
+                UpdatePrimaryAction::None
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_update_dialog_details_preserves_snapshot_during_installing() {
+        let pending = sample_pending("0.1.5");
+        let mut last_known = None;
+
+        let ready_details = resolve_update_dialog_details(
+            &AppUpdateStatus::Ready(pending.clone()),
+            &mut last_known,
+        );
+        assert_eq!(ready_details.raw_version, "0.1.5");
+        assert_eq!(ready_details.notes, pending.notes);
+        assert_eq!(ready_details.published_at, pending.published_at);
+        assert_eq!(ready_details.release_url, pending.release_url);
+
+        // Transitioning Ready -> Installing keeps the last-known metadata instead of blanking.
+        let installing_details =
+            resolve_update_dialog_details(&AppUpdateStatus::Installing, &mut last_known);
+        assert_eq!(installing_details, ready_details);
     }
 }

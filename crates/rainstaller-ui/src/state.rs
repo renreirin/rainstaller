@@ -402,6 +402,43 @@ pub fn should_show_update_pill(status: &AppUpdateStatus, dismissed: Option<&str>
     }
 }
 
+/// Determines whether an incoming `CoreEvent::AppUpdateStatus` should replace `current`.
+/// Blocks stale or overlapping background-check statuses during active downloads/installs
+/// and prevents non-retryable check failures from wiping out a verified `Ready` update.
+pub fn should_apply_incoming_update_status(
+    current: &AppUpdateStatus,
+    incoming: &AppUpdateStatus,
+) -> bool {
+    match current {
+        AppUpdateStatus::Downloading { .. } => matches!(
+            incoming,
+            AppUpdateStatus::Downloading { .. }
+                | AppUpdateStatus::Ready(_)
+                | AppUpdateStatus::Installing
+                | AppUpdateStatus::Failed {
+                    retryable_info: Some(_),
+                    ..
+                }
+        ),
+        AppUpdateStatus::Installing => matches!(
+            incoming,
+            AppUpdateStatus::Installing | AppUpdateStatus::Failed { .. }
+        ),
+        AppUpdateStatus::Ready(_) => !matches!(
+            incoming,
+            AppUpdateStatus::Failed {
+                retryable_info: None,
+                ..
+            }
+        ),
+        AppUpdateStatus::Idle
+        | AppUpdateStatus::Checking
+        | AppUpdateStatus::UpToDate { .. }
+        | AppUpdateStatus::Available(_)
+        | AppUpdateStatus::Failed { .. } => true,
+    }
+}
+
 /// Determines whether a once-per-version update toast should fire for `status`.
 pub fn should_announce_update(
     status: &AppUpdateStatus,
@@ -2659,5 +2696,105 @@ mod tests {
             resolve_updated_launch(true, Some(applied), "0.1.5", false),
             UpdatedLaunchOutcome::ShowToast("Updated to Rainstaller v0.1.5".into())
         );
+    }
+
+    #[test]
+    fn should_apply_incoming_update_status_guards_active_transfer_install_and_ready() {
+        let info = UpdateInfo {
+            current_version: "0.1.4".into(),
+            latest_version: "v0.1.5".into(),
+            has_update: true,
+            exe_url: "https://example.invalid/Rainstaller.exe".into(),
+            sha256_url: "https://example.invalid/Rainstaller.exe.sha256".into(),
+            ..Default::default()
+        };
+        let pending = rainstaller_core::PendingUpdate {
+            version: "v0.1.5".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 1024,
+            exe_filename: "Rainstaller-0.1.5.exe".into(),
+            notes: String::new(),
+            published_at: None,
+            release_url: String::new(),
+        };
+        let downloading = AppUpdateStatus::Downloading {
+            info: info.clone(),
+            downloaded: 256,
+            total: Some(1024),
+        };
+        let ready = AppUpdateStatus::Ready(pending);
+        let available = AppUpdateStatus::Available(info.clone());
+        let up_to_date = AppUpdateStatus::UpToDate { checked_at: None };
+        let non_retry_failed = AppUpdateStatus::Failed {
+            message: "network".into(),
+            retryable_info: None,
+        };
+        let retry_failed = AppUpdateStatus::Failed {
+            message: "download".into(),
+            retryable_info: Some(info),
+        };
+
+        // Downloading blocks overlapping check statuses and non-retryable check failures.
+        for blocked in [
+            &AppUpdateStatus::Idle,
+            &AppUpdateStatus::Checking,
+            &up_to_date,
+            &available,
+            &non_retry_failed,
+        ] {
+            assert!(!should_apply_incoming_update_status(&downloading, blocked));
+        }
+        for allowed in [
+            &downloading,
+            &ready,
+            &AppUpdateStatus::Installing,
+            &retry_failed,
+        ] {
+            assert!(should_apply_incoming_update_status(&downloading, allowed));
+        }
+
+        // Installing blocks all non-install/non-failure updates.
+        for blocked in [
+            &AppUpdateStatus::Idle,
+            &AppUpdateStatus::Checking,
+            &up_to_date,
+            &available,
+            &downloading,
+            &ready,
+        ] {
+            assert!(!should_apply_incoming_update_status(
+                &AppUpdateStatus::Installing,
+                blocked
+            ));
+        }
+        assert!(should_apply_incoming_update_status(
+            &AppUpdateStatus::Installing,
+            &non_retry_failed
+        ));
+        assert!(should_apply_incoming_update_status(
+            &AppUpdateStatus::Installing,
+            &retry_failed
+        ));
+
+        // Ready blocks non-retryable check failures but permits newer Available or Installing.
+        assert!(!should_apply_incoming_update_status(
+            &ready,
+            &non_retry_failed
+        ));
+        assert!(should_apply_incoming_update_status(&ready, &available));
+        assert!(should_apply_incoming_update_status(
+            &ready,
+            &AppUpdateStatus::Installing
+        ));
+
+        // Normal idle/checking states accept incoming statuses.
+        assert!(should_apply_incoming_update_status(
+            &AppUpdateStatus::Idle,
+            &available
+        ));
+        assert!(should_apply_incoming_update_status(
+            &AppUpdateStatus::Checking,
+            &non_retry_failed
+        ));
     }
 }

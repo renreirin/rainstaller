@@ -65,7 +65,7 @@ pub struct UpdaterStore {
 
 fn is_safe_filename(name: &str) -> bool {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed != name || trimmed.contains(['/', '\\']) {
+    if trimmed.is_empty() || trimmed != name || trimmed.contains(['/', '\\', ':', '\0']) {
         return false;
     }
     let mut components = Path::new(trimmed).components();
@@ -164,6 +164,26 @@ impl UpdaterStore {
         .await?
     }
 
+    pub async fn update_async<F, R>(&self, mutate: F) -> Result<R>
+    where
+        F: FnOnce(&mut UpdaterCacheState) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let guard = self.lock.clone().lock_owned().await;
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let mut state = store.load();
+            let before = state.clone();
+            let result = mutate(&mut state);
+            if state != before {
+                store.save(&state)?;
+            }
+            Ok(result)
+        })
+        .await?
+    }
+
     pub async fn cleanup_old_cached_exes_async(&self, keep_filename: Option<&str>) {
         let guard = self.lock.clone().lock_owned().await;
         let store = self.clone();
@@ -239,6 +259,27 @@ mod tests {
         let traversal_path = store.pending_exe_path(&traversal_pending);
         assert!(traversal_path.starts_with(store.updates_dir()));
         assert_ne!(traversal_path, store.updates_dir());
+        assert_eq!(
+            traversal_path,
+            store.updates_dir().join(INVALID_PENDING_EXE_NAME)
+        );
+
+        // Reject Windows NTFS alternate data streams (`:`) and NUL bytes (`\0`).
+        for unsafe_name in [
+            "Rainstaller-0.2.0.exe:ads",
+            "C:evil.exe",
+            "Rainstaller-0.2.0.exe\0.txt",
+        ] {
+            let bad = PendingUpdate {
+                exe_filename: unsafe_name.into(),
+                ..valid_pending.clone()
+            };
+            assert_eq!(
+                store.pending_exe_path(&bad),
+                store.updates_dir().join(INVALID_PENDING_EXE_NAME),
+                "expected unsafe filename {unsafe_name:?} to be rejected"
+            );
+        }
 
         // Corrupt JSON recovers cleanly to default instead of failing.
         fs::write(store.state_path(), "{ not valid json").expect("write corrupt json");
@@ -288,5 +329,46 @@ mod tests {
             updates_dir.join("notes.txt").exists(),
             "unrelated file must be preserved"
         );
+    }
+
+    #[tokio::test]
+    async fn updater_store_update_async_preserves_concurrent_disjoint_mutations() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = UpdaterStore::new(dir.path().join("updates"));
+
+        let pending = PendingUpdate {
+            version: "v0.2.0".into(),
+            sha256: "c".repeat(64),
+            size_bytes: 2048,
+            exe_filename: "Rainstaller-0.2.0.exe".into(),
+            notes: "Notes".into(),
+            published_at: Some("2026-12-29T00:00:00Z".into()),
+            release_url: "https://github.com/renreirin/Rainstaller/releases/tag/v0.2.0".into(),
+        };
+        let pending_for_task = pending.clone();
+
+        let (r1, r2, r3) = tokio::join!(
+            store.update_async(|state| {
+                state.etag = Some("\"etag-concurrent\"".into());
+                state.last_check_unix = Some(1_767_111_111);
+                state.last_check_ok = true;
+            }),
+            store.update_async(|state| {
+                state.announced_version = Some("0.2.0".into());
+            }),
+            store.update_async(move |state| {
+                state.pending = Some(pending_for_task);
+            }),
+        );
+        r1.expect("etag update");
+        r2.expect("announced update");
+        r3.expect("pending update");
+
+        let final_state = store.load_async().await;
+        assert_eq!(final_state.etag.as_deref(), Some("\"etag-concurrent\""));
+        assert_eq!(final_state.last_check_unix, Some(1_767_111_111));
+        assert!(final_state.last_check_ok);
+        assert_eq!(final_state.announced_version.as_deref(), Some("0.2.0"));
+        assert_eq!(final_state.pending, Some(pending));
     }
 }
