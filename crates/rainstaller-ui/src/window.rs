@@ -1,10 +1,13 @@
 use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    PathPromptOptions, Render, ScrollStrategy, Styled as _, StyledImage as _, Subscription, Task,
-    UniformListScrollHandle, Window,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point, Render,
+    ScrollStrategy, Styled as _, StyledImage as _, Subscription, Task, UniformListScrollHandle,
+    Window,
+    base::motion::{Transition, transition},
+    canvas,
     component::{
         Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -43,6 +46,7 @@ use crate::{
 
 const AUTO_UPDATE_INITIAL_DELAY: Duration = Duration::from_secs(4);
 const AUTO_UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(3600);
+const MIN_SIDEBAR_CONTENT_WIDTH: f32 = 256.0;
 
 struct AppUpdateToastId;
 
@@ -64,6 +68,9 @@ pub struct RainstallerWindow {
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
     pub inspector_files_open: bool,
+    side_nav: sidebar::SideNav,
+    side_width: f32,
+    sidebar_drag: Option<(Point<Pixels>, f32)>,
     pub active_dialog_id: Option<DialogId>,
     pub update_dialog_id: Option<DialogId>,
     pub import_loadout_dialog_id: Option<DialogId>,
@@ -155,7 +162,13 @@ impl RainstallerWindow {
         let initial_pref = ThemePreference::from(initial_config.theme);
         let initial_backdrop = BackdropMode::from(initial_config.backdrop_mode);
         let initial_anim = initial_config.animations;
-        let initial_sidebar_collapsed = initial_config.sidebar_collapsed;
+        let side_nav = sidebar::SideNav::new(
+            !initial_config.sidebar_collapsed,
+            initial_config
+                .sidebar_width
+                .unwrap_or(sidebar::SIDEBAR_DEFAULT),
+        );
+        let side_width = side_nav.width();
         let initial_url = initial_config.catalog_url.clone();
         let initial_saved_bounds = initial_config.window_bounds;
         let initial_game_folders = initial_config.game_folders.clone();
@@ -168,7 +181,6 @@ impl RainstallerWindow {
             model.animations_enabled = initial_anim;
             model.requested_backdrop = initial_backdrop;
             model.effective_backdrop = effective_backdrop;
-            model.sidebar_collapsed = initial_sidebar_collapsed;
             model.config = initial_config;
             model
         });
@@ -565,6 +577,9 @@ impl RainstallerWindow {
             list_scroll,
             focus_handle,
             inspector_files_open: false,
+            side_nav,
+            side_width,
+            sidebar_drag: None,
             active_dialog_id: None,
             update_dialog_id: None,
             import_loadout_dialog_id: None,
@@ -900,18 +915,61 @@ impl RainstallerWindow {
         .detach();
     }
 
-    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        let mut collapsed = false;
-        self.app.update(cx, |app, cx| {
-            app.sidebar_collapsed = !app.sidebar_collapsed;
-            collapsed = app.sidebar_collapsed;
-            cx.notify();
-        });
-        let engine = self.engine(cx);
+    fn sidebar_limit(window: &Window) -> f32 {
+        let viewport_w = f32::from(window.viewport_size().width);
+        if viewport_w <= 0.0 {
+            sidebar::SIDEBAR_MAX
+        } else {
+            (viewport_w - MIN_SIDEBAR_CONTENT_WIDTH)
+                .clamp(sidebar::SIDEBAR_RAIL, sidebar::SIDEBAR_MAX)
+        }
+    }
+
+    fn visible_sidebar_width(&self, window: &Window) -> f32 {
+        self.side_width.min(Self::sidebar_limit(window))
+    }
+
+    fn resizing_sidebar(&self) -> bool {
+        self.sidebar_drag.is_some()
+    }
+
+    fn sample_side_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.side_nav.width();
+        let policy = if self.resizing_sidebar() || cx.reduce_motion() {
+            Transition::new(Duration::ZERO)
+        } else {
+            theme::fluent(theme::MOTION_MED_MS, theme::ease_move)
+        };
+        self.side_width = transition(("sidebar-width", "w"), target, policy, window, cx);
+    }
+
+    fn save_sidebar_prefs(&mut self, cx: &mut Context<Self>) {
+        let collapsed = !self.side_nav.expanded();
+        let expanded_width = self.side_nav.last_expanded();
+        let (prev_collapsed, prev_width) = {
+            let cfg = &self.app.read(cx).config;
+            (cfg.sidebar_collapsed, cfg.sidebar_width)
+        };
+        let collapsed_changed = collapsed != prev_collapsed;
+        let width_changed = self.side_nav.expanded()
+            && (prev_width.unwrap_or(sidebar::SIDEBAR_DEFAULT) - expanded_width).abs() > 0.5;
+        if !collapsed_changed && !width_changed {
+            return;
+        }
         let patch = ConfigPatch {
-            sidebar_collapsed: Some(collapsed),
+            sidebar_collapsed: collapsed_changed.then_some(collapsed),
+            sidebar_width: width_changed.then_some(expanded_width),
             ..ConfigPatch::default()
         };
+        self.app.update(cx, |app, _| {
+            if let Some(c) = patch.sidebar_collapsed {
+                app.config.sidebar_collapsed = c;
+            }
+            if let Some(w) = patch.sidebar_width {
+                app.config.sidebar_width = Some(w);
+            }
+        });
+        let engine = self.engine(cx);
         let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(cfg)) = rx.recv().await {
@@ -924,6 +982,108 @@ impl RainstallerWindow {
             }
         })
         .detach();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_drag = None;
+        let expanded = !self.side_nav.expanded();
+        self.side_nav.set_expanded(expanded);
+        self.save_sidebar_prefs(cx);
+        cx.notify();
+    }
+
+    pub fn begin_sidebar_drag(
+        &mut self,
+        origin: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = self.visible_sidebar_width(window);
+        // Interrupt an in-flight collapse/expand slide at its current visual width.
+        if (self.side_width - self.side_nav.width()).abs() > f32::EPSILON {
+            self.side_nav.drag_to(start);
+        }
+        self.sidebar_drag = Some((origin, start));
+        cx.notify();
+    }
+
+    pub fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_drag = None;
+        self.side_nav.reset();
+        self.save_sidebar_prefs(cx);
+        cx.notify();
+    }
+
+    pub fn handle_sidebar_splitter_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "left" => self.side_nav.step(false),
+            "right" => self.side_nav.step(true),
+            "home" => self.side_nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_MIN),
+            "end" => self.side_nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_MAX),
+            _ => return false,
+        }
+        self.sidebar_drag = None;
+        self.save_sidebar_prefs(cx);
+        cx.notify();
+        true
+    }
+
+    fn on_sidebar_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
+            self.end_sidebar_drag(cx);
+            return;
+        }
+        if let Some((origin, start)) = self.sidebar_drag {
+            let width = start + f32::from(event.position.x - origin.x);
+            let limit = Self::sidebar_limit(window);
+            let before = self.side_nav.width();
+            if start >= limit && width >= start {
+                self.side_nav.set_expanded(true);
+            } else {
+                self.side_nav.drag_to(width.min(limit));
+            }
+            if (self.side_nav.width() - before).abs() > f32::EPSILON {
+                cx.notify();
+            }
+        }
+    }
+
+    fn end_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_drag.take().is_some() {
+            self.side_nav.finish_drag();
+            self.save_sidebar_prefs(cx);
+            cx.notify();
+        }
+    }
+
+    fn render_sidebar_drag_capture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moving = owner.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = moving.update(cx, |this, cx| {
+                            this.on_sidebar_mouse_move(event, window, cx);
+                        });
+                    }
+                });
+                let ending = owner.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = ending.update(cx, |this, cx| this.end_sidebar_drag(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     pub fn open_home(&mut self, cx: &mut Context<Self>) {
@@ -3593,10 +3753,22 @@ impl RainstallerWindow {
 
 impl Render for RainstallerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sample_side_width(window, cx);
         let palette = theme::shell_palette(cx);
         let view = cx.entity();
         let active_view = self.app.read(cx).active_view;
-        let sidebar_el = sidebar::render_sidebar(view, &self.app, &self.ops, window, cx);
+        let visible_sidebar_w = self.visible_sidebar_width(window);
+        let resizing_sidebar = self.resizing_sidebar();
+        let sidebar_el = sidebar::render_sidebar(
+            view,
+            &self.app,
+            &self.ops,
+            visible_sidebar_w,
+            self.side_nav.expanded(),
+            resizing_sidebar,
+            window,
+            cx,
+        );
 
         let content_body = match active_view {
             WorkspaceView::Home => self.render_home_workspace(window, cx).into_any_element(),
@@ -3627,6 +3799,7 @@ impl Render for RainstallerWindow {
             .child(status_bar_el);
 
         v_flex()
+            .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context(APP_KEY_CONTEXT)
@@ -3804,6 +3977,9 @@ impl Render for RainstallerWindow {
             }))
             .bg(palette.chrome_bg)
             .text_color(palette.ink)
+            .when(resizing_sidebar, |d| {
+                d.child(self.render_sidebar_drag_capture(cx))
+            })
             .child(self.render_title_bar(window, cx))
             .child(
                 h_flex()
@@ -3814,5 +3990,9 @@ impl Render for RainstallerWindow {
                     .child(sidebar_el)
                     .child(content_host),
             )
+            // Keep resize cursor steady and suppress hover/selection while dragging.
+            .when(resizing_sidebar, |d| {
+                d.child(div().absolute().inset_0().occlude().cursor_col_resize())
+            })
     }
 }
