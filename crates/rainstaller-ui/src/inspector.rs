@@ -38,7 +38,7 @@ pub fn render_inspector(
         app.inspector_open && app.selected_mod().is_some()
     };
     let presence = Presence::new("mod-inspector", want_open)
-        .transition(theme::transition_slow())
+        .transition(theme::transition_slow(cx))
         .sample(window, cx);
     if !presence.should_render() {
         return None;

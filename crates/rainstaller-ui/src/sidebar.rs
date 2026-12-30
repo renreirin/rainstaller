@@ -138,7 +138,7 @@ pub fn render_sidebar(
     };
 
     let p = theme::shell_palette(cx);
-    let slow = theme::transition_slow();
+    let slow = theme::transition_slow(cx);
     let width = transition(
         ("sidebar-width", "w"),
         if collapsed {

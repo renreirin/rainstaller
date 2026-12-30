@@ -1,9 +1,12 @@
 use gpui_kit::{
     AnyElement, App, BoxShadow, Entity, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::Button as BaseButton,
-    component::{Icon, h_flex},
+    component::{
+        Icon, h_flex,
+        menu::{ContextMenuExt as _, PopupMenuItem},
+    },
     div, point,
     prelude::FluentBuilder as _,
     px, relative,
@@ -16,6 +19,20 @@ use crate::{
     theme,
     window::RainstallerWindow,
 };
+
+const STATUS_BAR_NARROW_WIDTH: Pixels = px(640.0);
+
+pub(crate) fn is_narrow_status_bar(viewport_width: Pixels) -> bool {
+    viewport_width < STATUS_BAR_NARROW_WIDTH
+}
+
+pub(crate) fn status_bar_gap(narrow: bool) -> Pixels {
+    px(if narrow { 4.0 } else { 20.0 })
+}
+
+pub(crate) fn status_bar_px(narrow: bool) -> Pixels {
+    px(if narrow { 8.0 } else { 16.0 })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusBarUpdatePill {
@@ -66,7 +83,7 @@ pub(crate) fn status_bar_update_pill(
             };
             Some(StatusBarUpdatePill {
                 tooltip: format!(
-                    "Downloading Rainstaller v{ver}\nClick for details; right-click to dismiss"
+                    "Downloading Rainstaller v{ver}\nClick for details; right-click for options"
                 ),
                 version: ver,
                 label,
@@ -78,7 +95,7 @@ pub(crate) fn status_bar_update_pill(
             let ver = normalize_version_tag(&pending.version).to_string();
             Some(StatusBarUpdatePill {
                 tooltip: format!(
-                    "Rainstaller v{ver} ready\nClick to review & restart; right-click to dismiss"
+                    "Rainstaller v{ver} ready\nClick to review & restart; right-click for options"
                 ),
                 version: ver,
                 label: "Restart to update".to_string(),
@@ -90,7 +107,7 @@ pub(crate) fn status_bar_update_pill(
             let ver = normalize_version_tag(&info.latest_version).to_string();
             Some(StatusBarUpdatePill {
                 tooltip: format!(
-                    "Rainstaller v{ver} available\nClick to view; right-click to dismiss"
+                    "Rainstaller v{ver} available\nClick to view; right-click for options"
                 ),
                 label: format!("Update v{ver}"),
                 version: ver,
@@ -155,8 +172,10 @@ pub(crate) fn status_bar_catalog_pill(
 pub fn render_status_bar(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let narrow = is_narrow_status_bar(window.viewport_size().width);
     let (catalog_source, catalog_loading, offline_error, update_pill) = {
         let app = app_entity.read(cx);
         (
@@ -178,11 +197,11 @@ pub fn render_status_bar(
     let stroke = p.stroke;
     let accent = p.accent;
     let on_accent = p.on_accent;
-    let accent_hover = controls::brighter(accent);
 
     let left_pill: AnyElement = if let Some(pill) = update_pill {
         let open_view = view.clone();
-        let dismiss_view = view.clone();
+        let ctx_open_view = view.clone();
+        let ctx_dismiss_view = view.clone();
         let dismiss_version = pill.version.clone();
         let tip = pill.tooltip.clone();
         let aria = pill.tooltip.clone();
@@ -196,6 +215,7 @@ pub fn render_status_bar(
             .items_center()
             .gap(px(5.0))
             .h(px(20.0))
+            .my(px(-2.0))
             .px(px(8.0))
             .rounded_full()
             .overflow_hidden()
@@ -205,8 +225,8 @@ pub fn render_status_bar(
             .cursor_pointer()
             .when(filled, |b| {
                 b.bg(accent)
-                    .hover(move |s| s.bg(accent_hover))
-                    .active(|s| s.opacity(0.9))
+                    .hover(|s| s.opacity(0.92))
+                    .active(|s| s.opacity(0.88))
             })
             .when(!filled, |b| {
                 b.border_1()
@@ -240,19 +260,36 @@ pub fn render_status_bar(
                     this.open_update_dialog(UpdateDialogMode::Update, cx);
                 });
             })
-            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                cx.stop_propagation();
-                let version = dismiss_version.clone();
-                dismiss_view.update(cx, |this, cx| {
-                    this.dismiss_update_version(version, cx);
-                });
-            })
             .child(
                 Icon::new(IconName::ArrowDownToLine)
                     .size(px(12.0))
                     .flex_shrink_0(),
             )
             .child(pill.label)
+            .context_menu(move |menu, _, _| {
+                let open_view = ctx_open_view.clone();
+                let dismiss_view = ctx_dismiss_view.clone();
+                let version = dismiss_version.clone();
+                menu.item(
+                    PopupMenuItem::new("View")
+                        .icon(IconName::ArrowDownToLine)
+                        .on_click(move |_, _, cx| {
+                            open_view.update(cx, |this, cx| {
+                                this.open_update_dialog(UpdateDialogMode::Update, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Dismiss")
+                        .icon(IconName::Close)
+                        .on_click(move |_, _, cx| {
+                            let version = version.clone();
+                            dismiss_view.update(cx, |this, cx| {
+                                this.dismiss_update_version(version, cx);
+                            });
+                        }),
+                )
+            })
             .into_any_element()
     } else {
         let open_view = view.clone();
@@ -265,6 +302,7 @@ pub fn render_status_bar(
             .flex()
             .items_center()
             .h(px(20.0))
+            .my(px(-2.0))
             .px(px(8.0))
             .border_1()
             .border_color(stroke)
@@ -320,6 +358,7 @@ pub fn render_status_bar(
         .items_center()
         .gap(px(5.0))
         .h(px(20.0))
+        .my(px(-2.0))
         .px(px(8.0))
         .border_1()
         .border_color(stroke)
@@ -367,10 +406,10 @@ pub fn render_status_bar(
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(status_bar_gap(narrow))
         .pt(px(6.0))
         .pb(px(8.0))
-        .px(px(16.0))
+        .px(status_bar_px(narrow))
         .text_size(px(12.0))
         .whitespace_nowrap()
         .child(left_pill)
@@ -478,6 +517,16 @@ mod tests {
             .expect("newer version resurfaces");
         assert_eq!(newer.version, "0.1.6");
         assert_eq!(newer.label, "Update v0.1.6");
+    }
+
+    #[test]
+    fn status_bar_spacing_switches_at_narrow_threshold() {
+        assert!(is_narrow_status_bar(px(639.0)));
+        assert!(!is_narrow_status_bar(px(640.0)));
+        assert_eq!(status_bar_gap(false), px(20.0));
+        assert_eq!(status_bar_gap(true), px(4.0));
+        assert_eq!(status_bar_px(false), px(16.0));
+        assert_eq!(status_bar_px(true), px(8.0));
     }
 
     #[test]
