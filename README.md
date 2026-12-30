@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="build/appicon.png" alt="Rainstaller icon" width="84" />
+<img src="docs/appicon.png" alt="Rainstaller icon" width="84" />
 
 # Rainstaller
 
@@ -127,6 +127,6 @@ crates/
 docs/
 ├── DESIGN.md                 # architecture, mod lifecycle, and Windows Fluent 2 UI tokens
 ├── PRODUCT.md                # v0.1.5 scope and user journeys
+├── appicon.png               # icon rendered above
 └── screenshots/              # Home dashboard and game mod list screenshots
-build/appicon.png             # icon rendered above
 ```
