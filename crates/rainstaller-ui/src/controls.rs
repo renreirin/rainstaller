@@ -505,7 +505,7 @@ pub fn switch(
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
+) -> BaseButton {
     let id: SharedString = id.into();
     let p = theme::shell_palette(cx);
     let offset = transition(
@@ -571,7 +571,6 @@ pub fn switch(
         )
         .on_click(move |_, window, cx| on_change(!checked, window, cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .into_any_element()
 }
 
 /// Fluent 2 settings toggle: muted `"On"` / `"Off"` label beside `switch`.

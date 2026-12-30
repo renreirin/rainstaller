@@ -61,7 +61,7 @@ pub fn render_inspector(
     }
     let progress = presence.progress.clamp(0.0, 1.0);
 
-    let (item, op, game_locked, dep_lookup, verify_result) = {
+    let (item, op, game_locked, game_launching, dep_lookup, verify_result) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
         let game_id = app.selected_game_id.as_deref()?;
@@ -71,6 +71,7 @@ pub fn render_inspector(
         let item = merged.swap_remove(pos);
         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
         let game_locked = ops.is_game_locked(&item.game_id);
+        let game_launching = ops.is_launching(&item.game_id);
         let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty()
             && item.recommends.is_empty()
             && item.active_conflicts.is_empty()
@@ -80,7 +81,14 @@ pub fn render_inspector(
             merged.into_iter().map(|m| (m.id.clone(), m)).collect()
         };
         let verify_result = app.verify_result(&item.game_id, &item.id).cloned();
-        (item, op, game_locked, dep_lookup, verify_result)
+        (
+            item,
+            op,
+            game_locked,
+            game_launching,
+            dep_lookup,
+            verify_result,
+        )
     };
     let op = op.as_ref();
     let verify_result = verify_result.as_ref();
@@ -165,6 +173,34 @@ pub fn render_inspector(
         )
     };
 
+    let conflict_names: Vec<String> = if item.active_conflicts.is_empty() {
+        Vec::new()
+    } else {
+        item.active_conflicts
+            .iter()
+            .map(|id| {
+                dep_lookup
+                    .get(id)
+                    .map_or_else(|| id.clone(), |m| m.name.clone())
+            })
+            .collect()
+    };
+    let switch_tip = mod_list::disabled_action_tooltip(
+        is_busy,
+        game_launching,
+        game_locked,
+        &item,
+        &conflict_names,
+        !item.enabled,
+    );
+    let maint_disabled_tip = mod_list::disabled_action_tooltip(
+        is_busy,
+        game_launching,
+        game_locked,
+        &item,
+        &conflict_names,
+        false,
+    );
     let close_view = view.clone();
     let scrim_view = view.clone();
     let switch_view = view.clone();
@@ -176,6 +212,8 @@ pub fn render_inspector(
         is_busy,
         is_downloading,
         game_locked,
+        game_launching,
+        &conflict_names,
         "insp",
         true,
         &p,
@@ -319,34 +357,58 @@ pub fn render_inspector(
                     }
                 })
                 .when(is_installed && item.status == ModStatus::Drifted, |this| {
-                    this.child(mod_list::pill(
+                    this.child(mod_list::pill_with_tooltip(
+                        format!("insp-drifted-pill-{}", item.id),
                         "Drifted",
                         p.badge_warning_bg,
                         p.badge_warning_fg,
+                        mod_list::mod_pill_tooltip(
+                            mod_list::ModPillKind::Drifted,
+                            &item,
+                            &conflict_names,
+                        ),
                     ))
                 })
                 .when(
                     is_installed && item.status == ModStatus::MissingPayload,
                     |this| {
-                        this.child(mod_list::pill(
+                        this.child(mod_list::pill_with_tooltip(
+                            format!("insp-missing-pill-{}", item.id),
                             "Missing files",
                             p.badge_danger_bg,
                             p.badge_danger_fg,
+                            mod_list::mod_pill_tooltip(
+                                mod_list::ModPillKind::MissingPayload,
+                                &item,
+                                &conflict_names,
+                            ),
                         ))
                     },
                 )
                 .when(item.unlisted, |this| {
-                    this.child(mod_list::pill(
+                    this.child(mod_list::pill_with_tooltip(
+                        format!("insp-unlisted-pill-{}", item.id),
                         "Unlisted",
                         p.badge_warning_bg,
                         p.badge_warning_fg,
+                        mod_list::mod_pill_tooltip(
+                            mod_list::ModPillKind::Unlisted,
+                            &item,
+                            &conflict_names,
+                        ),
                     ))
                 })
                 .when(item.unsupported_strategy, |this| {
-                    this.child(mod_list::pill(
+                    this.child(mod_list::pill_with_tooltip(
+                        format!("insp-unsupported-pill-{}", item.id),
                         "Unsupported",
                         p.badge_warning_bg,
                         p.badge_warning_fg,
+                        mod_list::mod_pill_tooltip(
+                            mod_list::ModPillKind::Unsupported,
+                            &item,
+                            &conflict_names,
+                        ),
                     ))
                 })
                 .when(item.requires_app_update, |this| {
@@ -354,17 +416,29 @@ pub fn render_inspector(
                         Some(v) if !v.is_empty() => format!("Requires v{v}"),
                         _ => "Update app".into(),
                     };
-                    this.child(mod_list::pill(
+                    this.child(mod_list::pill_with_tooltip(
+                        format!("insp-app-update-pill-{}", item.id),
                         label,
                         p.badge_warning_bg,
                         p.badge_warning_fg,
+                        mod_list::mod_pill_tooltip(
+                            mod_list::ModPillKind::RequiresAppUpdate,
+                            &item,
+                            &conflict_names,
+                        ),
                     ))
                 })
                 .when(!item.active_conflicts.is_empty(), |this| {
-                    this.child(mod_list::pill(
+                    this.child(mod_list::pill_with_tooltip(
+                        format!("insp-conflicts-pill-{}", item.id),
                         "Conflicts",
                         p.badge_danger_bg,
                         p.badge_danger_fg,
+                        mod_list::mod_pill_tooltip(
+                            mod_list::ModPillKind::Conflicts,
+                            &item,
+                            &conflict_names,
+                        ),
                     ))
                 }),
         );
@@ -385,21 +459,28 @@ pub fn render_inspector(
                     h_flex()
                         .gap(px(10.0))
                         .items_center()
-                        .child(controls::switch(
-                            SharedString::from(format!("insp-sw-{}", item.id)),
-                            format!("Toggle {}", item.name),
-                            item.enabled,
-                            switch_disabled,
-                            move |enable, _, cx| {
-                                let gid = switch_gid.clone();
-                                let mid = switch_mid.clone();
-                                switch_view.update(cx, |this, cx| {
-                                    this.toggle_mod(gid, mid, enable, false, cx);
-                                });
-                            },
-                            window,
-                            cx,
-                        ))
+                        .child(
+                            controls::switch(
+                                SharedString::from(format!("insp-sw-{}", item.id)),
+                                format!("Toggle {}", item.name),
+                                item.enabled,
+                                switch_disabled,
+                                move |enable, _, cx| {
+                                    let gid = switch_gid.clone();
+                                    let mid = switch_mid.clone();
+                                    switch_view.update(cx, |this, cx| {
+                                        this.toggle_mod(gid, mid, enable, false, cx);
+                                    });
+                                },
+                                window,
+                                cx,
+                            )
+                            .when_some(switch_tip, |s, tip| {
+                                s.tooltip(move |window, cx| {
+                                    controls::tooltip(tip.clone(), window, cx)
+                                })
+                            }),
+                        )
                         .child(
                             div()
                                 .text_size(px(13.0))
@@ -905,6 +986,14 @@ pub fn render_inspector(
         let uninstall_gid = item.game_id.clone();
         let uninstall_mid = item.id.clone();
 
+        let verify_tip = (!is_verifying)
+            .then(|| maint_disabled_tip.clone())
+            .flatten();
+        let repair_tip = (!is_repairing)
+            .then(|| maint_disabled_tip.clone())
+            .flatten();
+        let uninstall_tip = maint_disabled_tip;
+
         v_flex()
             .p(px(14.0))
             .gap(px(10.0))
@@ -1024,6 +1113,9 @@ pub fn render_inspector(
                         )
                         .w_full()
                         .justify_start()
+                        .when_some(verify_tip, |b, tip| {
+                            b.tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                        })
                         .on_click(move |_, _, cx| {
                             let gid = verify_gid.clone();
                             let mid = verify_mid.clone();
@@ -1044,6 +1136,9 @@ pub fn render_inspector(
                         )
                         .w_full()
                         .justify_start()
+                        .when_some(repair_tip, |b, tip| {
+                            b.tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                        })
                         .on_click(move |_, _, cx| {
                             let gid = repair_gid.clone();
                             let mid = repair_mid.clone();
@@ -1064,6 +1159,9 @@ pub fn render_inspector(
                         )
                         .w_full()
                         .justify_start()
+                        .when_some(uninstall_tip, |b, tip| {
+                            b.tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                        })
                         .on_click(move |_, _, cx| {
                             let gid = uninstall_gid.clone();
                             let mid = uninstall_mid.clone();
