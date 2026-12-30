@@ -197,10 +197,18 @@ pub fn render_settings(
         app_update_status,
     ) = {
         let app = app_entity.read(cx);
+        let ops = ops_entity.read(cx);
         let games = app.games();
         let game_rows: Vec<_> = games
             .iter()
-            .map(|g| (g.id.clone(), g.name.clone(), app.folder_info(&g.id)))
+            .map(|g| {
+                (
+                    g.id.clone(),
+                    g.name.clone(),
+                    app.folder_info(&g.id),
+                    ops.is_game_locked(&g.id),
+                )
+            })
             .collect();
         let game_count = app
             .catalog_meta
@@ -471,142 +479,145 @@ pub fn render_settings(
             &p,
         ));
 
-    let folders_section = v_flex()
-        .gap(px(CARD_GAP))
-        .when(game_rows.is_empty(), |this| {
-            this.child(setting_card(
-                IconName::FolderOpen,
-                "No games configured",
-                Some(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(p.muted)
-                        .child("Load a catalog to configure game folders.")
-                        .into_any_element(),
-                ),
-                Vec::new(),
-                &p,
-            ))
-        })
-        .when(!game_rows.is_empty(), |this| {
-            this.children(game_rows.into_iter().map(|(game_id, game_name, folder)| {
-                let active_path = folder.active_path().map(Path::to_path_buf);
-                let is_override = folder.is_override();
-                let is_verified = active_path.is_some() && folder.is_verified();
-
-                let (tile_icon, status_label, status_tone) = if active_path.is_none() {
-                    (IconName::FolderOpen, "Not found", StateTone::Neutral)
-                } else if is_verified {
-                    (IconName::FolderCheck, "Verified", StateTone::Ok)
-                } else {
-                    (IconName::FolderOpen, "Unverified", StateTone::Warn)
-                };
-
-                let path_text = active_path
-                    .as_deref()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Not detected".to_string());
-
-                let browse_view = view.clone();
-                let browse_gid = game_id.clone();
-                let open_view = view.clone();
-                let open_path = active_path.clone();
-                let reset_view = view.clone();
-                let reset_gid = game_id.clone();
-
-                let mut controls: Vec<AnyElement> = vec![
-                    controls::state_pill(
-                        SharedString::from(format!("settings-folder-state-{game_id}")),
-                        status_label,
-                        status_tone,
-                        &p,
-                    ),
-                    controls::button(
-                        SharedString::from(format!("settings-browse-{game_id}")),
-                        "Browse…",
-                        Some(IconName::FolderOpen),
-                        Tone::Plain,
-                        false,
-                        false,
-                        &p,
-                    )
-                    .on_click(move |_, window, cx| {
-                        let gid = browse_gid.clone();
-                        browse_view.update(cx, |this, cx| {
-                            this.pick_game_folder(gid, window, cx);
-                        });
-                    })
-                    .into_any_element(),
-                    controls::button(
-                        SharedString::from(format!("settings-open-{game_id}")),
-                        "Open",
-                        Some(IconName::ExternalLink),
-                        Tone::Plain,
-                        false,
-                        open_path.is_none(),
-                        &p,
-                    )
-                    .on_click(move |_, _, cx| {
-                        if let Some(path) = open_path.clone() {
-                            open_view.update(cx, |this, cx| {
-                                this.open_folder(path, cx);
-                            });
-                        }
-                    })
-                    .into_any_element(),
-                ];
-                if is_override {
-                    controls.push(
-                        controls::button(
-                            SharedString::from(format!("settings-reset-folder-{game_id}")),
-                            "Reset",
-                            Some(IconName::RotateCcw),
-                            Tone::Ghost,
-                            false,
-                            false,
-                            &p,
-                        )
-                        .on_click(move |_, _, cx| {
-                            let gid = reset_gid.clone();
-                            reset_view.update(cx, |this, cx| {
-                                this.reset_game_folder(gid, cx);
-                            });
-                        })
-                        .into_any_element(),
-                    );
-                }
-
-                setting_card(
-                    tile_icon,
-                    game_name,
+    let folders_section =
+        v_flex()
+            .gap(px(CARD_GAP))
+            .when(game_rows.is_empty(), |this| {
+                this.child(setting_card(
+                    IconName::FolderOpen,
+                    "No games configured",
                     Some(
-                        h_flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(mono_family.clone())
-                                    .text_size(px(12.0))
-                                    .text_color(p.muted)
-                                    .child(path_text),
-                            )
-                            .when(is_override, |d| {
-                                d.child(mod_list::pill(
-                                    "Override",
-                                    p.badge_neutral_bg,
-                                    p.badge_neutral_fg,
-                                ))
-                            })
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.muted)
+                            .child("Load a catalog to configure game folders.")
                             .into_any_element(),
                     ),
-                    controls,
+                    Vec::new(),
                     &p,
-                )
-            }))
-        });
+                ))
+            })
+            .when(!game_rows.is_empty(), |this| {
+                this.children(game_rows.into_iter().map(
+                    |(game_id, game_name, folder, game_locked)| {
+                        let active_path = folder.active_path().map(Path::to_path_buf);
+                        let is_override = folder.is_override();
+                        let is_verified = active_path.is_some() && folder.is_verified();
+
+                        let (tile_icon, status_label, status_tone) = if active_path.is_none() {
+                            (IconName::FolderOpen, "Not found", StateTone::Neutral)
+                        } else if is_verified {
+                            (IconName::FolderCheck, "Verified", StateTone::Ok)
+                        } else {
+                            (IconName::FolderOpen, "Unverified", StateTone::Warn)
+                        };
+
+                        let path_text = active_path
+                            .as_deref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "Not detected".to_string());
+
+                        let browse_view = view.clone();
+                        let browse_gid = game_id.clone();
+                        let open_view = view.clone();
+                        let open_path = active_path.clone();
+                        let reset_view = view.clone();
+                        let reset_gid = game_id.clone();
+
+                        let mut controls: Vec<AnyElement> = vec![
+                            controls::state_pill(
+                                SharedString::from(format!("settings-folder-state-{game_id}")),
+                                status_label,
+                                status_tone,
+                                &p,
+                            ),
+                            controls::button(
+                                SharedString::from(format!("settings-browse-{game_id}")),
+                                "Browse…",
+                                Some(IconName::FolderOpen),
+                                Tone::Plain,
+                                false,
+                                game_locked,
+                                &p,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let gid = browse_gid.clone();
+                                browse_view.update(cx, |this, cx| {
+                                    this.pick_game_folder(gid, window, cx);
+                                });
+                            })
+                            .into_any_element(),
+                            controls::button(
+                                SharedString::from(format!("settings-open-{game_id}")),
+                                "Open",
+                                Some(IconName::ExternalLink),
+                                Tone::Plain,
+                                false,
+                                open_path.is_none(),
+                                &p,
+                            )
+                            .on_click(move |_, _, cx| {
+                                if let Some(path) = open_path.clone() {
+                                    open_view.update(cx, |this, cx| {
+                                        this.open_folder(path, cx);
+                                    });
+                                }
+                            })
+                            .into_any_element(),
+                        ];
+                        if is_override {
+                            controls.push(
+                                controls::button(
+                                    SharedString::from(format!("settings-reset-folder-{game_id}")),
+                                    "Reset",
+                                    Some(IconName::RotateCcw),
+                                    Tone::Ghost,
+                                    false,
+                                    game_locked,
+                                    &p,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let gid = reset_gid.clone();
+                                    reset_view.update(cx, |this, cx| {
+                                        this.reset_game_folder(gid, cx);
+                                    });
+                                })
+                                .into_any_element(),
+                            );
+                        }
+
+                        setting_card(
+                            tile_icon,
+                            game_name,
+                            Some(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono_family.clone())
+                                            .text_size(px(12.0))
+                                            .text_color(p.muted)
+                                            .child(path_text),
+                                    )
+                                    .when(is_override, |d| {
+                                        d.child(mod_list::pill(
+                                            "Override",
+                                            p.badge_neutral_bg,
+                                            p.badge_neutral_fg,
+                                        ))
+                                    })
+                                    .into_any_element(),
+                            ),
+                            controls,
+                            &p,
+                        )
+                    },
+                ))
+            });
 
     let catalog_card = v_flex()
         .rounded(theme::RADIUS_CARD)

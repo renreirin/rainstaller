@@ -46,7 +46,7 @@ pub fn render_inspector(
     }
     let progress = presence.progress.clamp(0.0, 1.0);
 
-    let (item, op, dep_lookup, verify_result) = {
+    let (item, op, game_locked, dep_lookup, verify_result) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
         let game_id = app.selected_game_id.as_deref()?;
@@ -55,6 +55,7 @@ pub fn render_inspector(
         let pos = merged.iter().position(|m| m.id == mod_id)?;
         let item = merged.swap_remove(pos);
         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
+        let game_locked = ops.is_game_locked(&item.game_id);
         let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty()
             && item.recommends.is_empty()
             && item.active_conflicts.is_empty()
@@ -64,7 +65,7 @@ pub fn render_inspector(
             merged.into_iter().map(|m| (m.id.clone(), m)).collect()
         };
         let verify_result = app.verify_result(&item.game_id, &item.id).cloned();
-        (item, op, dep_lookup, verify_result)
+        (item, op, game_locked, dep_lookup, verify_result)
     };
     let op = op.as_ref();
     let verify_result = verify_result.as_ref();
@@ -113,6 +114,12 @@ pub fn render_inspector(
     let press = p.press;
 
     let is_busy = op.is_some();
+    let (action_disabled, switch_disabled) = mod_list::row_controls_disabled(
+        is_busy,
+        game_locked,
+        mod_list::is_blocked(&item),
+        item.enabled,
+    );
     let is_verifying = op.is_some_and(|op| op.stage.eq_ignore_ascii_case("verifying"));
     let is_repairing = op.is_some_and(|op| op.stage.eq_ignore_ascii_case("repairing"));
     let has_progress = op.is_some_and(|op| op.progress.is_some());
@@ -152,6 +159,7 @@ pub fn render_inspector(
         &item,
         is_busy,
         is_downloading,
+        game_locked,
         "insp",
         true,
         &p,
@@ -365,7 +373,7 @@ pub fn render_inspector(
                             SharedString::from(format!("insp-sw-{}", item.id)),
                             format!("Toggle {}", item.name),
                             item.enabled,
-                            is_busy || (mod_list::is_blocked(&item) && !item.enabled),
+                            switch_disabled,
                             move |enable, _, cx| {
                                 let gid = switch_gid.clone();
                                 let mid = switch_mid.clone();
@@ -995,7 +1003,7 @@ pub fn render_inspector(
                             Some(IconName::ShieldCheck),
                             Tone::Plain,
                             is_verifying,
-                            is_busy && !is_verifying,
+                            action_disabled && !is_verifying,
                             &p,
                         )
                         .w_full()
@@ -1015,7 +1023,7 @@ pub fn render_inspector(
                             Some(IconName::Wrench),
                             Tone::Plain,
                             is_repairing,
-                            is_busy && !is_repairing,
+                            action_disabled && !is_repairing,
                             &p,
                         )
                         .w_full()
@@ -1035,7 +1043,7 @@ pub fn render_inspector(
                             Some(IconName::Trash),
                             Tone::Danger,
                             false,
-                            is_busy,
+                            action_disabled,
                             &p,
                         )
                         .w_full()
