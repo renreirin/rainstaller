@@ -209,6 +209,11 @@ pub fn ease_enter(t: f32) -> f32 {
     bezier(0.33, 1.0, 0.68, 1.0, t)
 }
 
+/// Fluent 2 accelerating exit curve.
+pub fn ease_in(t: f32) -> f32 {
+    bezier(0.7, 0.0, 1.0, 0.5, t)
+}
+
 /// Fluent curve for things moving between two places (pill, nav indicator, switch thumb).
 pub fn ease_move(t: f32) -> f32 {
     bezier(0.33, 0.0, 0.1, 1.0, t)

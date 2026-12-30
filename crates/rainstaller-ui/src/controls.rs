@@ -2,13 +2,15 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, BoxShadow, Div, ElementId, Entity,
-    Focusable as _, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    PathBuilder, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, PathBuilder, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, RoleOverride, motion::transition},
     canvas,
     component::{
         Icon,
+        dialog::{Dialog, DialogEntrance},
         input::{Input, InputState},
         tooltip::Tooltip,
     },
@@ -76,6 +78,68 @@ pub fn selection_mark(color: Hsla) -> Div {
         .flex()
         .items_center()
         .child(div().w(px(3.0)).h(px(16.0)).rounded(px(2.0)).bg(color))
+}
+
+/// Standard Fluent 2 confirm/action dialog width.
+pub const DIALOG_WIDTH_CONFIRM: f32 = 420.0;
+/// Wide Fluent 2 dialog width for update notes and loadout import.
+pub const DIALOG_WIDTH_WIDE: f32 = 620.0;
+/// Minimum width for primary/cancel buttons in dialog footers.
+pub const DIALOG_ACTION_MIN_W: f32 = 96.0;
+
+/// Apply shared Fluent 2 dialog chrome: zero default padding/gap, opaque flyout surface,
+/// hairline strong border, two-layer shadow, no corner close button, and fade-slide entrance.
+pub fn dialog_surface(dialog: Dialog, width: f32, closable: bool, p: &ShellPalette) -> Dialog {
+    dialog
+        .width(px(width))
+        .centered()
+        .p_0()
+        .gap_0()
+        .bg(p.flyout)
+        .border_color(p.stroke_strong)
+        .rounded(theme::RADIUS_SURFACE)
+        .shadow(flyout_shadow(p.is_dark))
+        .text_size(px(13.0))
+        .entrance(DialogEntrance::FadeSlide)
+        .close_button(false)
+        .overlay_closable(closable)
+        .keyboard(closable)
+}
+
+/// Shared Fluent 2 dialog title in display font (`20px`, `LABEL_WEIGHT`).
+pub fn dialog_title(title: impl Into<SharedString>, p: &ShellPalette) -> Div {
+    div()
+        .font_family(theme::DISPLAY_FONT)
+        .text_size(px(20.0))
+        .font_weight(theme::LABEL_WEIGHT)
+        .text_color(p.ink)
+        .child(title.into())
+}
+
+/// Shared Fluent 2 dialog body container (`pt 22px`, `px 24px`, `pb 20px`).
+pub fn dialog_body() -> Div {
+    div()
+        .pt(px(22.0))
+        .px(px(24.0))
+        .pb(px(20.0))
+        .flex()
+        .flex_col()
+}
+
+/// Shared Fluent 2 dialog footer strip: top stroke border on `layer` fill, `24×16px` padding.
+pub fn dialog_footer(p: &ShellPalette) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(8.0))
+        .px(px(24.0))
+        .py(px(16.0))
+        .border_t_1()
+        .border_color(p.stroke)
+        .bg(p.layer)
+        .rounded_b(theme::RADIUS_SURFACE)
 }
 
 /// Two-layer dialog shadow matching Argus `flyout_shadow`.
@@ -244,7 +308,7 @@ fn button_face(
         .bg(bg)
         .text_color(fg)
         .text_size(px(13.0))
-        .font_weight(theme::LABEL_WEIGHT)
+        .font_weight(FontWeight::NORMAL)
         .whitespace_nowrap()
         .when(!inert, |b| {
             b.cursor_pointer()
@@ -480,7 +544,18 @@ pub fn search_field(state: &Entity<InputState>, window: &Window, cx: &App) -> Di
                         .size(px(14.0))
                         .text_color(if filled { p.accent } else { p.muted }),
                 )
-                .when(empty, |input| input.suffix(keycap("/", &p))),
+                .when(empty && !focused, |input| {
+                    input.suffix(
+                        div()
+                            .px(px(5.0))
+                            .border_1()
+                            .border_color(p.stroke_strong)
+                            .rounded(px(3.0))
+                            .text_size(px(11.0))
+                            .text_color(p.faint)
+                            .child("/"),
+                    )
+                }),
         );
 
     div()
@@ -532,18 +607,17 @@ pub fn state_pill(
         .into_any_element()
 }
 
-/// Argus keyboard shortcut keycap with 2px bottom edge.
+/// Keyboard shortcut keycap badge with 2px bottom edge.
 pub fn keycap(text: &'static str, p: &ShellPalette) -> Div {
     div()
-        .px(px(6.0))
-        .py(px(1.0))
+        .px(px(8.0))
+        .py(px(2.0))
         .border_1()
         .border_b_2()
         .border_color(p.stroke_strong)
         .rounded(theme::RADIUS_CONTROL)
         .bg(p.control_face)
-        .font_family(theme::MONO_FONT)
-        .text_size(px(11.0))
+        .text_size(px(12.0))
         .text_color(p.ink)
         .whitespace_nowrap()
         .child(text)

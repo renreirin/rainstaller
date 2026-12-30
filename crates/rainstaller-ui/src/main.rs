@@ -17,6 +17,7 @@ mod sidebar;
 mod state;
 mod status_bar;
 mod theme;
+mod toasts;
 mod update_dialog;
 mod window;
 
