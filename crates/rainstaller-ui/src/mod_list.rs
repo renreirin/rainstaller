@@ -7,8 +7,12 @@ use gpui_kit::{
     assets::IconName,
     base::motion::transition,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, Size, h_flex, progress::Progress,
-        scroll::ScrollableElement as _, skeleton::Skeleton, v_flex,
+        ActiveTheme as _, Icon, Sizable as _, Size, h_flex,
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        progress::Progress,
+        scroll::ScrollableElement as _,
+        skeleton::Skeleton,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -124,6 +128,248 @@ pub(crate) fn row_controls_disabled(
 ) -> (bool, bool) {
     let action_disabled = mod_busy || game_locked;
     (action_disabled, action_disabled || (blocked && !enabled))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModContextMenuInput {
+    pub installed: bool,
+    pub enabled: bool,
+    pub has_update: bool,
+    pub blocked: bool,
+    pub mod_busy: bool,
+    pub mod_downloading: bool,
+    pub game_locked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModContextMenuEntry {
+    CancelDownload,
+    Install { disabled: bool },
+    Enable { disabled: bool },
+    Disable { disabled: bool },
+    Update { disabled: bool },
+    Inspect,
+    Separator,
+    Verify { disabled: bool },
+    Repair { disabled: bool },
+    Uninstall { disabled: bool },
+}
+
+pub(crate) fn mod_context_menu_entries(input: &ModContextMenuInput) -> Vec<ModContextMenuEntry> {
+    let downloading = input.mod_busy && input.mod_downloading;
+    let action_disabled = input.mod_busy || input.game_locked;
+
+    if !input.installed {
+        let primary = if downloading {
+            ModContextMenuEntry::CancelDownload
+        } else {
+            ModContextMenuEntry::Install {
+                disabled: action_disabled || input.blocked,
+            }
+        };
+        return vec![primary, ModContextMenuEntry::Inspect];
+    }
+
+    let mut entries = Vec::with_capacity(8);
+    if downloading {
+        entries.push(ModContextMenuEntry::CancelDownload);
+    } else {
+        if input.enabled {
+            entries.push(ModContextMenuEntry::Disable {
+                disabled: action_disabled,
+            });
+        } else {
+            entries.push(ModContextMenuEntry::Enable {
+                disabled: action_disabled || input.blocked,
+            });
+        }
+        if input.has_update {
+            entries.push(ModContextMenuEntry::Update {
+                disabled: action_disabled || input.blocked,
+            });
+        }
+    }
+    entries.push(ModContextMenuEntry::Inspect);
+    entries.push(ModContextMenuEntry::Separator);
+    entries.push(ModContextMenuEntry::Verify {
+        disabled: action_disabled,
+    });
+    entries.push(ModContextMenuEntry::Repair {
+        disabled: action_disabled,
+    });
+    entries.push(ModContextMenuEntry::Separator);
+    entries.push(ModContextMenuEntry::Uninstall {
+        disabled: action_disabled,
+    });
+    entries
+}
+
+fn build_mod_context_menu(
+    mut menu: PopupMenu,
+    view: Entity<RainstallerWindow>,
+    game_id: String,
+    mod_id: String,
+    cx: &App,
+) -> PopupMenu {
+    let input = {
+        let win = view.read(cx);
+        let app = win.app.read(cx);
+        let ops = win.ops.read(cx);
+        let Some(item) = app
+            .merged_mods(&game_id)
+            .into_iter()
+            .find(|m| m.id == mod_id)
+        else {
+            return menu;
+        };
+        let op = ops.op_for_game(&game_id, &mod_id);
+        ModContextMenuInput {
+            installed: item.installed.is_some(),
+            enabled: item.enabled,
+            has_update: item.has_update,
+            blocked: is_blocked(&item),
+            mod_busy: op.is_some(),
+            mod_downloading: op.is_some_and(|op| {
+                op.progress.is_some() || op.stage.eq_ignore_ascii_case("downloading")
+            }),
+            game_locked: ops.is_game_locked(&game_id),
+        }
+    };
+
+    for entry in mod_context_menu_entries(&input) {
+        menu = match entry {
+            ModContextMenuEntry::CancelDownload => {
+                let v = view.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Cancel download")
+                        .icon(IconName::X)
+                        .on_click(move |_, _, cx| {
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.cancel_mod_op(mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Install { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Install")
+                        .icon(IconName::Download)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.install_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Enable { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Enable")
+                        .icon(IconName::CircleCheck)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.toggle_mod(gid, mid, true, false, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Disable { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Disable")
+                        .icon(IconName::Minus)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.toggle_mod(gid, mid, false, false, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Update { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Update")
+                        .icon(IconName::ArrowDownToLine)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.update_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Inspect => {
+                let v = view.clone();
+                let mid = mod_id.clone();
+                menu.item(PopupMenuItem::new("Inspect").icon(IconName::Info).on_click(
+                    move |_, _, cx| {
+                        let mid = mid.clone();
+                        v.update(cx, |this, cx| this.select_mod(mid, cx));
+                    },
+                ))
+            }
+            ModContextMenuEntry::Separator => menu.separator(),
+            ModContextMenuEntry::Verify { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Verify integrity")
+                        .icon(IconName::ShieldCheck)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.verify_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Repair { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Repair")
+                        .icon(IconName::Wrench)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.repair_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Uninstall { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Uninstall…")
+                        .icon(IconName::Trash)
+                        .danger()
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.request_uninstall_mod(gid, mid, cx));
+                        }),
+                )
+            }
+        };
+    }
+    menu
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -684,6 +930,9 @@ fn render_mod_row(
     );
     let switch_game_id = item.game_id.clone();
     let switch_mod_id = item.id.clone();
+    let ctx_view = view.clone();
+    let ctx_gid = item.game_id.clone();
+    let ctx_mid = item.id.clone();
     let controls_view = view.clone();
     let switch_view = view;
     let selected_bg = p.selected_bg;
@@ -936,6 +1185,9 @@ fn render_mod_row(
                     ),
             )
         })
+        .context_menu(move |menu, _, cx| {
+            build_mod_context_menu(menu, ctx_view.clone(), ctx_gid.clone(), ctx_mid.clone(), cx)
+        })
 }
 
 #[cfg(test)]
@@ -968,5 +1220,192 @@ mod tests {
             (false, false)
         );
         assert_eq!(row_controls_disabled(false, true, true, true), (true, true));
+    }
+
+    #[test]
+    fn mod_context_menu_entries_not_installed_handles_idle_blocked_locked_and_downloading() {
+        let idle = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            idle,
+            vec![
+                ModContextMenuEntry::Install { disabled: false },
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+
+        let blocked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: true,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            blocked,
+            vec![
+                ModContextMenuEntry::Install { disabled: true },
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+
+        let locked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: true,
+        });
+        assert_eq!(
+            locked,
+            vec![
+                ModContextMenuEntry::Install { disabled: true },
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+
+        let downloading = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: false,
+            mod_busy: true,
+            mod_downloading: true,
+            game_locked: true,
+        });
+        assert_eq!(
+            downloading,
+            vec![
+                ModContextMenuEntry::CancelDownload,
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+    }
+
+    #[test]
+    fn mod_context_menu_entries_installed_exposes_repair_with_update_and_disabled_states() {
+        let enabled_with_update = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: true,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            enabled_with_update,
+            vec![
+                ModContextMenuEntry::Disable { disabled: false },
+                ModContextMenuEntry::Update { disabled: false },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: false },
+                ModContextMenuEntry::Repair { disabled: false },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: false },
+            ]
+        );
+
+        let disabled_blocked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: false,
+            has_update: true,
+            blocked: true,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            disabled_blocked,
+            vec![
+                ModContextMenuEntry::Enable { disabled: true },
+                ModContextMenuEntry::Update { disabled: true },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: false },
+                ModContextMenuEntry::Repair { disabled: false },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: false },
+            ]
+        );
+
+        let enabled_blocked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: false,
+            blocked: true,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            enabled_blocked,
+            vec![
+                ModContextMenuEntry::Disable { disabled: false },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: false },
+                ModContextMenuEntry::Repair { disabled: false },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: false },
+            ]
+        );
+
+        let locked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: true,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: true,
+        });
+        assert_eq!(
+            locked,
+            vec![
+                ModContextMenuEntry::Disable { disabled: true },
+                ModContextMenuEntry::Update { disabled: true },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: true },
+                ModContextMenuEntry::Repair { disabled: true },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: true },
+            ]
+        );
+
+        let downloading = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: true,
+            blocked: false,
+            mod_busy: true,
+            mod_downloading: true,
+            game_locked: true,
+        });
+        assert_eq!(
+            downloading,
+            vec![
+                ModContextMenuEntry::CancelDownload,
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: true },
+                ModContextMenuEntry::Repair { disabled: true },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: true },
+            ]
+        );
     }
 }

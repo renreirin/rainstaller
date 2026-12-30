@@ -4,7 +4,10 @@ use gpui_kit::{
     App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
+    component::{
+        ActiveTheme as _, Icon, h_flex, menu::ContextMenuExt as _, scroll::ScrollableElement as _,
+        v_flex,
+    },
     div,
     prelude::FluentBuilder as _,
     px,
@@ -13,6 +16,7 @@ use rainstaller_core::GameState;
 
 use crate::{
     controls::{self, Tone},
+    game_header,
     state::{self, AppModel, GameFolderInfo, ModFilter, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -340,8 +344,10 @@ pub fn render_home(
             let game_id = card.id;
             let nav_id = game_id.clone();
             let play_gid = game_id.clone();
+            let ctx_gid = game_id.clone();
             let card_view = view.clone();
             let play_view = view.clone();
+            let ctx_view = view.clone();
             let play_disabled = !card.can_play;
             let play_tip = if card.launching {
                 format!("Launching {}…", card.name)
@@ -538,6 +544,14 @@ pub fn render_home(
                                 .text_color(p.muted),
                         ),
                 )
+                .context_menu(move |menu, _, cx| {
+                    game_header::build_game_context_menu(
+                        menu,
+                        ctx_view.clone(),
+                        ctx_gid.clone(),
+                        cx,
+                    )
+                })
         })
         .collect();
 
