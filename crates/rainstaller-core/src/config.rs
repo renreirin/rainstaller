@@ -23,6 +23,9 @@ pub const DEFAULT_CATALOG_URL: &str = "https://dl.reir.in/rainstaller/v2/catalog
 pub const LEGACY_JSDELIVR_CATALOG_URL: &str =
     "https://cdn.jsdelivr.net/gh/renreirin/Rainstaller-catalog@main/catalog.json";
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const SIDEBAR_WIDTH_MIN: f32 = 80.0;
+pub const SIDEBAR_WIDTH_DEFAULT: f32 = 184.0;
+pub const SIDEBAR_WIDTH_MAX: f32 = 320.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -145,6 +148,8 @@ pub struct Config {
     pub window_bounds: Option<WindowBounds>,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f32>,
     #[serde(default)]
     pub backdrop_mode: Backdrop,
     #[serde(default = "default_true")]
@@ -175,6 +180,7 @@ impl Default for Config {
             game_folders: BTreeMap::new(),
             window_bounds: None,
             sidebar_collapsed: false,
+            sidebar_width: None,
             backdrop_mode: Backdrop::default(),
             auto_check_updates: true,
             auto_download_updates: true,
@@ -192,6 +198,7 @@ pub struct ConfigPatch {
     pub game_folders: Option<BTreeMap<String, Option<PathBuf>>>,
     pub window_bounds: Option<WindowBounds>,
     pub sidebar_collapsed: Option<bool>,
+    pub sidebar_width: Option<f32>,
     pub backdrop_mode: Option<Backdrop>,
     pub auto_check_updates: Option<bool>,
     pub auto_download_updates: Option<bool>,
@@ -297,6 +304,10 @@ fn normalize_config(cfg: &mut Config) -> Result<()> {
     if trimmed_url.is_empty() || trimmed_url.eq_ignore_ascii_case(LEGACY_JSDELIVR_CATALOG_URL) {
         cfg.catalog_url = DEFAULT_CATALOG_URL.to_string();
     }
+    cfg.sidebar_width = cfg
+        .sidebar_width
+        .filter(|w| w.is_finite())
+        .map(|w| w.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX));
     cfg.dismissed_update_version = cfg
         .dismissed_update_version
         .take()
@@ -407,6 +418,11 @@ impl ConfigStore {
             }
             if let Some(sidebar_collapsed) = patch.sidebar_collapsed {
                 cfg.sidebar_collapsed = sidebar_collapsed;
+            }
+            if let Some(sidebar_width) = patch.sidebar_width {
+                cfg.sidebar_width = sidebar_width
+                    .is_finite()
+                    .then(|| sidebar_width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX));
             }
             if let Some(backdrop_mode) = patch.backdrop_mode {
                 cfg.backdrop_mode = backdrop_mode;
@@ -650,6 +666,7 @@ mod tests {
         assert!(!from_json.animations);
         assert_eq!(from_json.window_bounds, None);
         assert!(!from_json.sidebar_collapsed);
+        assert_eq!(from_json.sidebar_width, None);
         assert_eq!(from_json.backdrop_mode, Backdrop::Mica);
 
         let dir = TempDir::new().expect("temp dir");
@@ -662,6 +679,7 @@ mod tests {
         let from_toml = store.load().await.expect("legacy toml");
         assert_eq!(from_toml.window_bounds, None);
         assert!(!from_toml.sidebar_collapsed);
+        assert_eq!(from_toml.sidebar_width, None);
         assert_eq!(from_toml.backdrop_mode, Backdrop::Mica);
     }
 
@@ -681,6 +699,7 @@ mod tests {
             .update(ConfigPatch {
                 window_bounds: Some(bounds),
                 sidebar_collapsed: Some(true),
+                sidebar_width: Some(224.0),
                 backdrop_mode: Some(Backdrop::MicaAlt),
                 ..ConfigPatch::default()
             })
@@ -688,12 +707,85 @@ mod tests {
             .expect("patch ui prefs");
         assert_eq!(patched.window_bounds, Some(bounds));
         assert!(patched.sidebar_collapsed);
+        assert_eq!(patched.sidebar_width, Some(224.0));
         assert_eq!(patched.backdrop_mode, Backdrop::MicaAlt);
 
         let reloaded = store.load().await.expect("reload ui prefs");
         assert_eq!(reloaded.window_bounds, Some(bounds));
         assert!(reloaded.sidebar_collapsed);
+        assert_eq!(reloaded.sidebar_width, Some(224.0));
         assert_eq!(reloaded.backdrop_mode, Backdrop::MicaAlt);
+    }
+
+    #[tokio::test]
+    async fn config_clamps_and_sanitizes_sidebar_width_on_load_and_save() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+
+        // Out-of-range values written directly to disk clamp on load.
+        fs::write(
+            store.config_path(),
+            "schema_version = 1\nsidebar_width = 12.0\n",
+        )
+        .expect("write low sidebar_width");
+        assert_eq!(
+            store.load().await.expect("load low").sidebar_width,
+            Some(SIDEBAR_WIDTH_MIN)
+        );
+
+        fs::write(
+            store.config_path(),
+            "schema_version = 1\nsidebar_width = 999.0\n",
+        )
+        .expect("write high sidebar_width");
+        assert_eq!(
+            store.load().await.expect("load high").sidebar_width,
+            Some(SIDEBAR_WIDTH_MAX)
+        );
+
+        fs::write(
+            store.config_path(),
+            "schema_version = 1\nsidebar_width = nan\n",
+        )
+        .expect("write nan sidebar_width");
+        assert_eq!(store.load().await.expect("load nan").sidebar_width, None);
+
+        // Save / update clamps low, clamps high, and drops non-finite values.
+        let low = store
+            .update(ConfigPatch {
+                sidebar_width: Some(0.0),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("save low");
+        assert_eq!(low.sidebar_width, Some(SIDEBAR_WIDTH_MIN));
+        assert_eq!(
+            store.load().await.expect("reload low").sidebar_width,
+            Some(SIDEBAR_WIDTH_MIN)
+        );
+
+        let high = store
+            .update(ConfigPatch {
+                sidebar_width: Some(500.0),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("save high");
+        assert_eq!(high.sidebar_width, Some(SIDEBAR_WIDTH_MAX));
+        assert_eq!(
+            store.load().await.expect("reload high").sidebar_width,
+            Some(SIDEBAR_WIDTH_MAX)
+        );
+
+        let invalid = store
+            .update(ConfigPatch {
+                sidebar_width: Some(f32::INFINITY),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("save inf");
+        assert_eq!(invalid.sidebar_width, None);
+        assert_eq!(store.load().await.expect("reload inf").sidebar_width, None);
     }
 
     #[test]
