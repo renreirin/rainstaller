@@ -8,6 +8,7 @@ mod game_header;
 mod home;
 mod inspector;
 mod loadout_dialog;
+mod menus;
 mod mod_list;
 mod mod_toolbar;
 mod release_notes;
@@ -114,6 +115,7 @@ fn main() -> anyhow::Result<()> {
         gpui_kit::init(cx);
         theme::install_transparent_root(cx);
         state::bind_app_keys(cx);
+        menus::bind_menu_keys(cx);
 
         let engine = match CoreEngine::new_default() {
             Ok(engine) => engine,
