@@ -13,12 +13,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rainstaller_core::ModStatus;
+use rainstaller_core::{APP_VERSION, AppUpdateStatus, ModStatus};
 
 use crate::{
     controls::{self, Tone},
     mod_list,
-    state::{self, AppModel, MergedModItem, OpsModel},
+    state::{self, AppModel, MergedModItem, OpsModel, UpdateDialogMode},
     theme,
     window::RainstallerWindow,
 };
@@ -36,6 +36,98 @@ pub fn resolve_inspector_overlay_mode(current: Option<bool>, content_width: f32)
         None => content_width < INSPECTOR_OVERLAY_CENTER,
         Some(false) => content_width < INSPECTOR_OVERLAY_ENTER,
         Some(true) => content_width < INSPECTOR_OVERLAY_EXIT,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppUpdateCtaAction {
+    None,
+    CheckForUpdate,
+    OpenUpdateDialog,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AppUpdateCtaState {
+    pub label: &'static str,
+    pub icon: IconName,
+    pub tone: Tone,
+    pub loading: bool,
+    pub disabled: bool,
+    pub action: AppUpdateCtaAction,
+}
+
+pub(crate) fn app_update_cta_state(status: &AppUpdateStatus) -> AppUpdateCtaState {
+    match status {
+        AppUpdateStatus::Idle | AppUpdateStatus::UpToDate { .. } => AppUpdateCtaState {
+            label: "Check for updates",
+            icon: IconName::RefreshCw,
+            tone: Tone::Plain,
+            loading: false,
+            disabled: false,
+            action: AppUpdateCtaAction::CheckForUpdate,
+        },
+        AppUpdateStatus::Checking => AppUpdateCtaState {
+            label: "Checking…",
+            icon: IconName::RefreshCw,
+            tone: Tone::Plain,
+            loading: true,
+            disabled: true,
+            action: AppUpdateCtaAction::None,
+        },
+        AppUpdateStatus::Available(_) => AppUpdateCtaState {
+            label: "View update",
+            icon: IconName::ArrowDownToLine,
+            tone: Tone::Accent,
+            loading: false,
+            disabled: false,
+            action: AppUpdateCtaAction::OpenUpdateDialog,
+        },
+        AppUpdateStatus::Downloading { .. } => AppUpdateCtaState {
+            label: "View download",
+            icon: IconName::ArrowDownToLine,
+            tone: Tone::Plain,
+            loading: false,
+            disabled: false,
+            action: AppUpdateCtaAction::OpenUpdateDialog,
+        },
+        AppUpdateStatus::Ready(_) => AppUpdateCtaState {
+            label: "Restart to update",
+            icon: IconName::ArrowDownToLine,
+            tone: Tone::Accent,
+            loading: false,
+            disabled: false,
+            action: AppUpdateCtaAction::OpenUpdateDialog,
+        },
+        AppUpdateStatus::Installing => AppUpdateCtaState {
+            label: "Installing…",
+            icon: IconName::ArrowDownToLine,
+            tone: Tone::Plain,
+            loading: true,
+            disabled: true,
+            action: AppUpdateCtaAction::None,
+        },
+        AppUpdateStatus::Failed {
+            retryable_info: Some(_),
+            ..
+        } => AppUpdateCtaState {
+            label: "View update",
+            icon: IconName::ArrowDownToLine,
+            tone: Tone::Plain,
+            loading: false,
+            disabled: false,
+            action: AppUpdateCtaAction::OpenUpdateDialog,
+        },
+        AppUpdateStatus::Failed {
+            retryable_info: None,
+            ..
+        } => AppUpdateCtaState {
+            label: "Retry update check",
+            icon: IconName::RefreshCw,
+            tone: Tone::Plain,
+            loading: false,
+            disabled: false,
+            action: AppUpdateCtaAction::CheckForUpdate,
+        },
     }
 }
 
@@ -61,7 +153,7 @@ pub fn render_inspector(
     }
     let progress = presence.progress.clamp(0.0, 1.0);
 
-    let (item, op, game_locked, game_launching, dep_lookup, verify_result) = {
+    let (item, op, game_locked, game_launching, dep_lookup, verify_result, app_update_status) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
         let game_id = app.selected_game_id.as_deref()?;
@@ -81,6 +173,7 @@ pub fn render_inspector(
             merged.into_iter().map(|m| (m.id.clone(), m)).collect()
         };
         let verify_result = app.verify_result(&item.game_id, &item.id).cloned();
+        let app_update_status = app.app_update_status.clone();
         (
             item,
             op,
@@ -88,6 +181,7 @@ pub fn render_inspector(
             game_launching,
             dep_lookup,
             verify_result,
+            app_update_status,
         )
     };
     let op = op.as_ref();
@@ -820,25 +914,218 @@ pub fn render_inspector(
             }))
     });
 
-    let conflicts_banner = (!item.active_conflicts.is_empty()).then(|| {
-        let names = item
-            .active_conflicts
-            .iter()
-            .map(|id| dep_lookup.get(id).map_or(id.as_str(), |m| m.name.as_str()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        div()
+    let app_update_banner = item.requires_app_update.then(|| {
+        let cta = app_update_cta_state(&app_update_status);
+        let update_view = view.clone();
+        let message = match item
+            .min_app_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some(min) => format!(
+                "Requires Rainstaller v{} or newer (current: v{}).",
+                state::normalize_version_tag(min),
+                state::normalize_version_tag(APP_VERSION)
+            ),
+            None => "Requires a newer version of Rainstaller.".to_string(),
+        };
+
+        v_flex()
             .px(px(14.0))
             .py(px(10.0))
+            .gap(px(8.0))
+            .rounded(theme::RADIUS_CARD)
+            .bg(p.banner_warning_bg)
+            .border_1()
+            .border_color(p.banner_warning_border)
+            .child(
+                h_flex()
+                    .gap(px(8.0))
+                    .items_start()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(14.0))
+                            .flex_shrink_0()
+                            .mt(px(1.0))
+                            .text_color(p.banner_warning_fg),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .text_color(p.banner_warning_fg)
+                            .child(message),
+                    ),
+            )
+            .child(
+                h_flex().justify_start().child(
+                    controls::button_small(
+                        SharedString::from(format!("insp-app-update-cta-{}", item.id)),
+                        cta.label,
+                        Some(cta.icon),
+                        cta.tone,
+                        cta.loading,
+                        cta.disabled,
+                        &p,
+                    )
+                    .on_click(move |_, _, cx| match cta.action {
+                        AppUpdateCtaAction::CheckForUpdate => {
+                            update_view.update(cx, |this, cx| this.check_for_update(cx));
+                        }
+                        AppUpdateCtaAction::OpenUpdateDialog => {
+                            update_view.update(cx, |this, cx| {
+                                this.open_update_dialog(UpdateDialogMode::Update, cx);
+                            });
+                        }
+                        AppUpdateCtaAction::None => {}
+                    }),
+                ),
+            )
+    });
+
+    let conflicts_banner = (!item.active_conflicts.is_empty()).then(|| {
+        let count = item.active_conflicts.len();
+        let heading = if count == 1 {
+            "Conflicts with enabled mod".to_string()
+        } else {
+            format!("Conflicts with {count} enabled mods")
+        };
+        let disable_tip = if game_launching {
+            Some("Wait for game launch to settle")
+        } else if game_locked {
+            Some("Wait for active mod operation to finish")
+        } else {
+            None
+        };
+
+        v_flex()
             .rounded(theme::RADIUS_CARD)
             .bg(p.banner_danger_bg)
             .border_1()
             .border_color(p.banner_danger_border)
-            .text_size(px(12.0))
-            .text_color(p.banner_danger_fg)
-            .child(format!(
-                "Conflicts with enabled mod(s): {names}. Disable them first."
-            ))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .px(px(14.0))
+                    .py(px(9.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px(14.0))
+                            .flex_shrink_0()
+                            .text_color(p.banner_danger_fg),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.banner_danger_fg)
+                            .child(heading),
+                    ),
+            )
+            .children(item.active_conflicts.iter().map(|conflict_id| {
+                let resolved = dep_lookup.get(conflict_id);
+                let name = resolved.map_or_else(|| conflict_id.clone(), |m| m.name.clone());
+                let clickable = resolved.is_some();
+                let inspect_view = view.clone();
+                let inspect_id = conflict_id.clone();
+                let inspect_tip = format!("Inspect {name}");
+                let disable_view = view.clone();
+                let disable_gid = item.game_id.clone();
+                let disable_mid = conflict_id.clone();
+
+                let mut row = h_flex()
+                    .id(SharedString::from(format!(
+                        "insp-conflict-{}-{}",
+                        item.id, conflict_id
+                    )))
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(p.banner_danger_border);
+
+                if clickable {
+                    row = row
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(press))
+                        .tooltip(move |window, cx| {
+                            controls::tooltip(inspect_tip.clone(), window, cx)
+                        })
+                        .on_click(move |_, _, cx| {
+                            let target_id = inspect_id.clone();
+                            inspect_view.update(cx, |this, cx| this.select_mod(target_id, cx));
+                        });
+                }
+
+                row.child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.0))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .text_color(p.ink)
+                                .child(name),
+                        )
+                        .when(clickable, |this| {
+                            this.child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(px(12.0))
+                                    .flex_shrink_0()
+                                    .text_color(p.faint),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "insp-conflict-disable-wrap-{}-{}",
+                            item.id, conflict_id
+                        )))
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            controls::button_small(
+                                SharedString::from(format!(
+                                    "insp-conflict-disable-{}-{}",
+                                    item.id, conflict_id
+                                )),
+                                "Disable",
+                                None,
+                                Tone::Plain,
+                                false,
+                                game_locked,
+                                &p,
+                            )
+                            .when_some(disable_tip, |b, tip| {
+                                b.tooltip(move |window, cx| controls::tooltip(tip, window, cx))
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let gid = disable_gid.clone();
+                                let mid = disable_mid.clone();
+                                disable_view.update(cx, |this, cx| {
+                                    this.toggle_mod(gid, mid, false, false, cx);
+                                });
+                            }),
+                        ),
+                )
+            }))
     });
 
     let files_card = is_installed.then(|| {
@@ -1182,6 +1469,7 @@ pub fn render_inspector(
         .gap(px(8.0))
         .overflow_y_scrollbar()
         .child(status_card)
+        .when_some(app_update_banner, |this, el| this.child(el))
         .when_some(conflicts_banner, |this, el| this.child(el))
         .child(about_card)
         .when_some(deps_card, |this, el| this.child(el))
@@ -1306,5 +1594,136 @@ mod tests {
         assert!(resolve_inspector_overlay_mode(Some(true), 0.0));
         assert!(!resolve_inspector_overlay_mode(Some(false), f32::NAN));
         assert!(resolve_inspector_overlay_mode(Some(true), -50.0));
+    }
+
+    #[test]
+    fn app_update_cta_state_maps_all_update_statuses() {
+        use rainstaller_core::{AppUpdateStatus, PendingUpdate, UpdateInfo};
+
+        let info = UpdateInfo {
+            current_version: "0.1.6".into(),
+            latest_version: "0.2.0".into(),
+            has_update: true,
+            ..Default::default()
+        };
+        let pending = PendingUpdate {
+            version: "0.2.0".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 1024,
+            exe_filename: "Rainstaller-0.2.0.exe".into(),
+            notes: String::new(),
+            published_at: None,
+            release_url: String::new(),
+        };
+
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Idle),
+            AppUpdateCtaState {
+                label: "Check for updates",
+                icon: IconName::RefreshCw,
+                tone: Tone::Plain,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::CheckForUpdate,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::UpToDate { checked_at: None }),
+            AppUpdateCtaState {
+                label: "Check for updates",
+                icon: IconName::RefreshCw,
+                tone: Tone::Plain,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::CheckForUpdate,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Checking),
+            AppUpdateCtaState {
+                label: "Checking…",
+                icon: IconName::RefreshCw,
+                tone: Tone::Plain,
+                loading: true,
+                disabled: true,
+                action: AppUpdateCtaAction::None,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Available(info.clone())),
+            AppUpdateCtaState {
+                label: "View update",
+                icon: IconName::ArrowDownToLine,
+                tone: Tone::Accent,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::OpenUpdateDialog,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Downloading {
+                info: info.clone(),
+                downloaded: 50,
+                total: Some(100),
+            }),
+            AppUpdateCtaState {
+                label: "View download",
+                icon: IconName::ArrowDownToLine,
+                tone: Tone::Plain,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::OpenUpdateDialog,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Ready(pending)),
+            AppUpdateCtaState {
+                label: "Restart to update",
+                icon: IconName::ArrowDownToLine,
+                tone: Tone::Accent,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::OpenUpdateDialog,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Installing),
+            AppUpdateCtaState {
+                label: "Installing…",
+                icon: IconName::ArrowDownToLine,
+                tone: Tone::Plain,
+                loading: true,
+                disabled: true,
+                action: AppUpdateCtaAction::None,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Failed {
+                message: "dl failed".into(),
+                retryable_info: Some(info),
+            }),
+            AppUpdateCtaState {
+                label: "View update",
+                icon: IconName::ArrowDownToLine,
+                tone: Tone::Plain,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::OpenUpdateDialog,
+            }
+        );
+        assert_eq!(
+            app_update_cta_state(&AppUpdateStatus::Failed {
+                message: "offline".into(),
+                retryable_info: None,
+            }),
+            AppUpdateCtaState {
+                label: "Retry update check",
+                icon: IconName::RefreshCw,
+                tone: Tone::Plain,
+                loading: false,
+                disabled: false,
+                action: AppUpdateCtaAction::CheckForUpdate,
+            }
+        );
     }
 }

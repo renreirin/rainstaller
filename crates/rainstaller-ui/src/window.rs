@@ -3540,6 +3540,7 @@ impl RainstallerWindow {
             } => {
                 self.app.update(cx, |app, cx| {
                     app.pending_dialog = Some(PendingDialog::Conflict {
+                        game_id: game_id.to_string(),
                         mod_id: target_id,
                         conflict_mod_id,
                         path,
@@ -3599,7 +3600,11 @@ impl RainstallerWindow {
             }
             AppError::FileLocked { path, .. } => {
                 self.app.update(cx, |app, cx| {
-                    app.pending_dialog = Some(PendingDialog::FileLocked { path, message });
+                    app.pending_dialog = Some(PendingDialog::FileLocked {
+                        game_id: game_id.to_string(),
+                        path,
+                        message,
+                    });
                     cx.notify();
                 });
             }

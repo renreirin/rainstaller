@@ -344,6 +344,7 @@ pub enum PendingDialog {
         message: String,
     },
     Conflict {
+        game_id: String,
         mod_id: String,
         conflict_mod_id: String,
         path: String,
@@ -367,6 +368,7 @@ pub enum PendingDialog {
         notices: Vec<String>,
     },
     FileLocked {
+        game_id: String,
         path: PathBuf,
         message: String,
     },
