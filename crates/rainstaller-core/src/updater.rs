@@ -31,6 +31,7 @@ pub const RELEASE_API_URL: &str =
 
 pub(crate) const EXE_ASSET_NAME: &str = "Rainstaller.exe";
 const SHA256_ASSET_NAME: &str = "Rainstaller.exe.sha256";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RELEASE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SHA256_BYTES: usize = 4096;
@@ -210,6 +211,7 @@ impl Updater {
         #[cfg(test)] launch_override: Option<LaunchFn>,
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .redirect(build_redirect_policy(allow_http_for_tests))
             .build()

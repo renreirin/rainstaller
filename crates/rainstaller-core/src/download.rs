@@ -30,6 +30,8 @@ use crate::{
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 pub const CHANNEL_CAPACITY: usize = 8;
 const MAX_REDIRECTS: usize = 10;
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Streaming download progress snapshot for a mod artifact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,15 +127,39 @@ pub struct Downloader {
 impl Downloader {
     /// Constructs a downloader enforcing `https://` on initial URLs and redirects.
     pub fn new(user_agent: &str) -> Result<Self> {
-        Self::build(user_agent, false)
+        Self::build(
+            user_agent,
+            false,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        )
     }
 
     #[cfg(test)]
     pub fn with_http_allowed_for_tests(user_agent: &str) -> Result<Self> {
-        Self::build(user_agent, true)
+        Self::build(
+            user_agent,
+            true,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        )
     }
 
-    fn build(user_agent: &str, allow_http_for_tests: bool) -> Result<Self> {
+    #[cfg(test)]
+    pub fn with_timeouts_for_tests(
+        user_agent: &str,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<Self> {
+        Self::build(user_agent, true, connect_timeout, read_timeout)
+    }
+
+    fn build(
+        user_agent: &str,
+        allow_http_for_tests: bool,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<Self> {
         let ua = user_agent.trim();
         let ua = if ua.is_empty() {
             USER_AGENT.to_string()
@@ -142,6 +168,8 @@ impl Downloader {
         };
 
         let client = reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_timeout)
             .redirect(build_redirect_policy(allow_http_for_tests))
             .build()
             .map_err(|err| AppError::Network(format!("build HTTP client: {err}")))?;
@@ -249,7 +277,7 @@ impl Downloader {
             if token.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
-            let _ = fs::remove_file(&part_path);
+            let _ = tokio::fs::remove_file(&part_path).await;
             match self
                 .download_single(
                     mod_id,
@@ -271,7 +299,7 @@ impl Downloader {
                     | AppError::InvalidInput(_)),
                 ) => return Err(err),
                 Err(err) => {
-                    let _ = fs::remove_file(&part_path);
+                    let _ = tokio::fs::remove_file(&part_path).await;
                     last_err = Some(err);
                 }
             }
@@ -394,9 +422,11 @@ impl Downloader {
             let chunk = match chunk_res {
                 Ok(chunk) => chunk,
                 Err(err) => {
+                    let mapped = map_reqwest_error(err, mod_id, &child_token);
+                    child_token.cancel();
                     drop(tx);
                     let _ = writer_handle.await;
-                    return Err(map_reqwest_error(err, mod_id, &child_token));
+                    return Err(mapped);
                 }
             };
 
@@ -486,8 +516,9 @@ fn write_stream_to_disk(
         return Err(AppError::Cancelled);
     }
 
-    let mut file = File::create(&part_path).map_err(|err| map_io_error(err, &part_path))?;
+    // Declare guard before opening handle so Windows closes `file` before `remove_file`.
     let mut part_guard = PartGuard::new(part_path.clone());
+    let mut file = File::create(&part_path).map_err(|err| map_io_error(err, &part_path))?;
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
 
@@ -1226,5 +1257,152 @@ mod tests {
         let err = task.await.expect("join").expect_err("must cancel");
         assert!(matches!(err, AppError::Cancelled), "got {err:?}");
         s1.abort();
+    }
+
+    async fn spawn_stalled_body_server(
+        partial_body: Vec<u8>,
+        total_len: usize,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            read_http_request_head(&mut socket).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            if socket.write_all(header.as_bytes()).await.is_err() {
+                return;
+            }
+            if !partial_body.is_empty() && socket.write_all(&partial_body).await.is_err() {
+                return;
+            }
+            let _ = socket.flush().await;
+            let _ = sent_tx.send(());
+            let _ = release_rx.await;
+        });
+        (
+            format!("http://{addr}/stalled.zip"),
+            sent_rx,
+            release_tx,
+            handle,
+        )
+    }
+
+    #[tokio::test]
+    async fn download_mirrors_fails_over_on_read_timeout_and_cleans_part() {
+        let payload = b"good mirror payload after read timeout".to_vec();
+        let good_sha = sha256_hex(&payload);
+        let good_size = payload.len() as u64;
+
+        let (u_stall, _sent_rx, release_tx, s_stall) =
+            spawn_stalled_body_server(payload[..4].to_vec(), payload.len()).await;
+        let (u_ok, s_ok) = spawn_static_server("200 OK", payload.clone(), "").await;
+
+        let dir = TempDir::new().expect("temp dir");
+        let dest = dir.path().join("failover.zip");
+        let dl = Downloader::with_timeouts_for_tests(
+            "TestAgent/1.0",
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+        )
+        .expect("dl");
+        let (bytes, sha) = dl
+            .download_mirrors(
+                "m-stall",
+                &[u_stall, u_ok],
+                &dest,
+                good_size,
+                &good_sha,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .expect("must fail over to second mirror");
+        let _ = release_tx.send(());
+        let _ = s_stall.await;
+        s_ok.await.expect("join");
+        assert_eq!(bytes, good_size);
+        assert_eq!(sha, good_sha);
+        assert_eq!(fs::read(&dest).expect("read"), payload);
+        assert!(!part_path_for(&dest).exists());
+    }
+
+    #[tokio::test]
+    async fn download_single_read_timeout_aborts_writer_and_removes_part() {
+        let (u_stall, _sent_rx, release_tx, s_stall) =
+            spawn_stalled_body_server(b"partial".to_vec(), 1024).await;
+
+        let dir = TempDir::new().expect("temp dir");
+        let dest = dir.path().join("unverified.zip");
+        let dl = Downloader::with_timeouts_for_tests(
+            "TestAgent/1.0",
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+        )
+        .expect("dl");
+        let err = dl
+            .download(
+                "m-unverified",
+                &u_stall,
+                &dest,
+                None,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .expect_err("stalled unverified download must fail");
+        let _ = release_tx.send(());
+        let _ = s_stall.await;
+        assert!(matches!(err, AppError::Network(_)), "got {err:?}");
+        assert!(!dest.exists(), "truncated .part must never rename to dest");
+        assert!(
+            !part_path_for(&dest).exists(),
+            ".part must be removed after file handle closes"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_cancel_early_closes_file_before_part_guard_cleanup() {
+        let (u_stall, sent_rx, release_tx, s_stall) =
+            spawn_stalled_body_server(vec![0x5Au8; 4096], 65536).await;
+
+        let dir = TempDir::new().expect("temp dir");
+        let dest = dir.path().join("early-cancel.zip");
+        let dl = Downloader::with_timeouts_for_tests(
+            "TestAgent/1.0",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .expect("dl");
+        let token = CancellationToken::new();
+        let cancel_tok = token.clone();
+        let dest_for_task = dest.clone();
+        let task = tokio::spawn(async move {
+            dl.download("m-early", &u_stall, &dest_for_task, None, &token, |_| {})
+                .await
+        });
+        sent_rx.await.expect("first partial chunk sent");
+        // Let the writer create and write the initial chunk before cancelling.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        cancel_tok.cancel();
+        let err = task.await.expect("join").expect_err("must cancel");
+        let _ = release_tx.send(());
+        let _ = s_stall.await;
+        assert!(matches!(err, AppError::Cancelled), "got {err:?}");
+        assert!(!dest.exists());
+        assert!(
+            !part_path_for(&dest).exists(),
+            ".part must be removed cleanly on Windows"
+        );
     }
 }
