@@ -3,10 +3,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::Button as BaseButton,
-    component::{
-        Icon, h_flex,
-        menu::{ContextMenuExt as _, PopupMenuItem},
-    },
+    component::{Icon, h_flex},
     div, point,
     prelude::FluentBuilder as _,
     px, relative,
@@ -15,6 +12,7 @@ use rainstaller_core::{APP_VERSION, AppUpdateStatus, CatalogSource};
 
 use crate::{
     controls::{self, StateTone},
+    menus::{FlyoutItem, MenuEntry},
     state::{AppModel, UpdateDialogMode, normalize_version_tag, should_show_update_pill},
     theme,
     window::RainstallerWindow,
@@ -266,29 +264,33 @@ pub fn render_status_bar(
                     .flex_shrink_0(),
             )
             .child(pill.label)
-            .context_menu(move |menu, _, _| {
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
                 let open_view = ctx_open_view.clone();
                 let dismiss_view = ctx_dismiss_view.clone();
                 let version = dismiss_version.clone();
-                menu.item(
-                    PopupMenuItem::new("View")
-                        .icon(IconName::ArrowDownToLine)
-                        .on_click(move |_, _, cx| {
-                            open_view.update(cx, |this, cx| {
-                                this.open_update_dialog(UpdateDialogMode::Update, cx);
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new("Dismiss")
-                        .icon(IconName::Close)
-                        .on_click(move |_, _, cx| {
+                let items = vec![
+                    FlyoutItem::Action(
+                        MenuEntry::new("View")
+                            .icon(IconName::ArrowDownToLine)
+                            .on_click(move |_, cx| {
+                                open_view.update(cx, |this, cx| {
+                                    this.open_update_dialog(UpdateDialogMode::Update, cx);
+                                });
+                            }),
+                    ),
+                    FlyoutItem::Action(MenuEntry::new("Dismiss").icon(IconName::Close).on_click(
+                        move |_, cx| {
                             let version = version.clone();
                             dismiss_view.update(cx, |this, cx| {
                                 this.dismiss_update_version(version, cx);
                             });
-                        }),
-                )
+                        },
+                    )),
+                ];
+                ctx_open_view.update(cx, |this, cx| {
+                    this.open_context_menu(event.position, items, window, cx);
+                });
             })
             .into_any_element()
     } else {

@@ -4,12 +4,15 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point, Render,
-    ScrollStrategy, Styled as _, StyledImage as _, Subscription, Task, UniformListScrollHandle,
-    Window,
-    base::motion::{Transition, transition},
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, DismissEvent, DispatchPhase,
+    Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
+    Render, ScrollStrategy, Styled as _, StyledImage as _, Subscription, Task,
+    UniformListScrollHandle, Window,
+    base::{
+        GlobalState,
+        motion::{Transition, transition},
+    },
     canvas,
     component::{
         WindowExt as _,
@@ -32,7 +35,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge, caption,
     controls::Tone,
-    game_header, home, inspector, loadout_dialog, mod_list, mod_toolbar, settings, sidebar,
+    game_header, home, inspector, loadout_dialog, menus, mod_list, mod_toolbar, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutAction, GlobalShortcutInput, ModFilter, ModListDown, ModListInspect,
@@ -76,6 +79,7 @@ pub struct RainstallerWindow {
     pub active_dialog_id: Option<DialogId>,
     pub update_dialog_id: Option<DialogId>,
     pub import_loadout_dialog_id: Option<DialogId>,
+    active_context_menu: Option<menus::ActiveContextMenu>,
     toasts: ToastStore,
     toast_tick_task: Option<Task<()>>,
     loadout_apply_cancel: Option<CancellationToken>,
@@ -202,6 +206,11 @@ impl RainstallerWindow {
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.on_window_bounds_changed(window, cx);
         }));
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.close_context_menu(window, cx);
+            }
+        }));
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = close_view.update(cx, |this, cx| {
@@ -225,15 +234,27 @@ impl RainstallerWindow {
             }
         }));
         subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.observe_in(&app, window, |this, app, window, cx| {
-            let (pending_open, update_open, loadout_open) = {
+        let mut last_view_state = {
+            let model = app.read(cx);
+            (model.active_view, model.selected_game_id.clone())
+        };
+        subscriptions.push(cx.observe_in(&app, window, move |this, app, window, cx| {
+            let (pending_open, update_open, loadout_open, view_state) = {
                 let model = app.read(cx);
                 (
                     model.pending_dialog.is_some(),
                     model.update_dialog.is_some(),
                     model.import_loadout_dialog.is_some(),
+                    (model.active_view, model.selected_game_id.clone()),
                 )
             };
+            if view_state != last_view_state {
+                last_view_state = view_state;
+                this.close_context_menu(window, cx);
+            }
+            if pending_open || update_open || loadout_open {
+                this.close_context_menu(window, cx);
+            }
             let needs_pending_sync = pending_open != this.active_dialog_id.is_some();
             let needs_update_sync = update_open != this.update_dialog_id.is_some();
             let needs_loadout_sync = loadout_open != this.import_loadout_dialog_id.is_some();
@@ -582,6 +603,7 @@ impl RainstallerWindow {
             active_dialog_id: None,
             update_dialog_id: None,
             import_loadout_dialog_id: None,
+            active_context_menu: None,
             toasts: ToastStore::default(),
             toast_tick_task: None,
             loadout_apply_cancel: None,
@@ -744,7 +766,8 @@ impl RainstallerWindow {
         }
     }
 
-    fn on_window_bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_context_menu(window, cx);
         if !self.record_window_bounds(window) {
             return;
         }
@@ -808,13 +831,63 @@ impl RainstallerWindow {
             || self.loadout_code_input.focus_handle(cx).is_focused(window)
     }
 
+    pub fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        items: Vec<menus::FlyoutItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = menus::normalize_items(items);
+        if items.is_empty() {
+            self.close_context_menu(window, cx);
+            return;
+        }
+        let previous_focus = self
+            .active_context_menu
+            .take()
+            .and_then(|active| active.previous_focus)
+            .or_else(|| window.focused(cx))
+            .or_else(|| Some(self.focus_handle.clone()));
+        let menu = cx.new(|cx| menus::FlyoutMenu::new(items, cx));
+        let dismiss_sub =
+            cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_context_menu(window, cx);
+            });
+        let deferred_popover = GlobalState::register_deferred_popover(cx);
+        menu.focus_handle(cx).focus(window, cx);
+        self.active_context_menu = Some(menus::ActiveContextMenu {
+            menu,
+            click_position: position,
+            previous_focus,
+            _dismiss_sub: dismiss_sub,
+            _deferred_popover: deferred_popover,
+        });
+        cx.notify();
+    }
+
+    pub fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(active) = self.active_context_menu.take() else {
+            return false;
+        };
+        if active.menu.focus_handle(cx).contains_focused(window, cx) {
+            active
+                .previous_focus
+                .as_ref()
+                .unwrap_or(&self.focus_handle)
+                .focus(window, cx);
+        }
+        cx.notify();
+        true
+    }
+
     fn dispatch_global_shortcut(
         &mut self,
         input: GlobalShortcutInput,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog_open = self.is_dialog_open(window, cx);
+        let dialog_open = self.is_dialog_open(window, cx) || self.active_context_menu.is_some();
         let search_focused = self.is_text_input_focused(window, cx);
         let action = {
             let app = self.app.read(cx);
@@ -856,7 +929,7 @@ impl RainstallerWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog_open = self.is_dialog_open(window, cx);
+        let dialog_open = self.is_dialog_open(window, cx) || self.active_context_menu.is_some();
         let text_input_focused = self.is_text_input_focused(window, cx);
         if matches!(input, ModRowKeyInput::Space | ModRowKeyInput::Enter)
             && !self.focus_handle.is_focused(window)
@@ -3823,6 +3896,10 @@ impl Render for RainstallerWindow {
 
         let status_bar_el = status_bar::render_status_bar(cx.entity(), &self.app, window, cx);
         let toast_layer = toasts::render_toast_layer(&self.toasts, window, cx);
+        let context_menu_layer = self
+            .active_context_menu
+            .as_ref()
+            .map(|active| menus::render_context_menu_layer(active, window, cx));
 
         let content_host = v_flex()
             .flex_1()
@@ -3848,17 +3925,17 @@ impl Render for RainstallerWindow {
             .track_focus(&self.focus_handle)
             .key_context(APP_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &RefreshCatalog, window, cx| {
-                if !this.is_dialog_open(window, cx) {
+                if !this.is_dialog_open(window, cx) && this.active_context_menu.is_none() {
                     this.refresh_catalog(true, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                if !this.is_dialog_open(window, cx) {
+                if !this.is_dialog_open(window, cx) && this.active_context_menu.is_none() {
                     this.open_settings(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                if this.is_dialog_open(window, cx) {
+                if this.is_dialog_open(window, cx) || this.active_context_menu.is_some() {
                     return;
                 }
                 this.app.update(cx, |app, cx| {
@@ -3916,6 +3993,9 @@ impl Render for RainstallerWindow {
                 this.dispatch_mod_row_key(ModRowKeyInput::Enter, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                if this.close_context_menu(window, cx) {
+                    return;
+                }
                 if let Some(id) = this.active_dialog_id.take() {
                     window.close_dialog_by_id(id, cx);
                     this.app.update(cx, |app, cx| {
@@ -4015,7 +4095,7 @@ impl Render for RainstallerWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                if !this.is_dialog_open(window, cx) {
+                if !this.is_dialog_open(window, cx) && this.active_context_menu.is_none() {
                     this.toggle_sidebar(cx);
                 }
             }))
@@ -4039,5 +4119,6 @@ impl Render for RainstallerWindow {
                 d.child(div().absolute().inset_0().occlude().cursor_col_resize())
             })
             .when_some(toast_layer, |d, el| d.child(el))
+            .when_some(context_menu_layer, |d, el| d.child(el))
     }
 }

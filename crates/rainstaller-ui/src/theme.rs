@@ -920,7 +920,7 @@ fn apply_palette_to_theme(theme: &mut Theme, palette: &ShellPalette) {
     theme.mono_font_family = MONO_FONT.into();
     theme.font_size = px(13.0);
     theme.mono_font_size = px(12.0);
-    theme.radius = RADIUS_SURFACE;
+    theme.radius = RADIUS_CONTROL;
     theme.radius_lg = RADIUS_SURFACE;
 
     theme.colors.foreground = palette.ink;
@@ -1192,14 +1192,15 @@ mod tests {
     }
 
     #[test]
-    fn popup_menu_theme_tokens_lift_dark_tint_light_and_use_surface_radius() {
+    fn theme_tokens_use_control_radius_and_hover_accent_fill() {
         for is_dark in [true, false] {
             let palette =
                 ShellPalette::resolve(is_dark, BackdropMode::Mica, fallback_accent(is_dark));
             let mut theme = Theme::default();
             apply_palette_to_theme(&mut theme, &palette);
 
-            assert_eq!(theme.radius, RADIUS_SURFACE);
+            assert_eq!(theme.radius, RADIUS_CONTROL);
+            assert_eq!(theme.radius_lg, RADIUS_SURFACE);
             assert_eq!(theme.colors.accent, palette.hover);
             assert_eq!(theme.tokens.accent.color, palette.hover);
             assert_eq!(theme.colors.accent_foreground, palette.ink);

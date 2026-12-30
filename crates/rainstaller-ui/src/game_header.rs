@@ -5,11 +5,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::motion::transition,
-    component::{
-        ActiveTheme as _, Icon, h_flex,
-        menu::{PopupMenu, PopupMenuItem},
-        v_flex,
-    },
+    component::{ActiveTheme as _, Icon, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
@@ -18,6 +14,7 @@ use rainstaller_core::CatalogSource;
 
 use crate::{
     controls::{self, Tone},
+    menus::{FlyoutItem, MenuEntry},
     state::{self, AppModel, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -258,11 +255,10 @@ pub(crate) fn game_context_menu_entries(input: &GameContextMenuInput) -> Vec<Gam
 }
 
 pub(crate) fn build_game_context_menu(
-    mut menu: PopupMenu,
     view: Entity<RainstallerWindow>,
     game_id: String,
     cx: &App,
-) -> PopupMenu {
+) -> Vec<FlyoutItem> {
     let (input, active_path) = {
         let win = view.read(cx);
         let app = win.app.read(cx);
@@ -289,16 +285,17 @@ pub(crate) fn build_game_context_menu(
         (input, active_path)
     };
 
+    let mut items = Vec::new();
     for entry in game_context_menu_entries(&input) {
-        menu = match entry {
+        let item = match entry {
             GameContextMenuEntry::Play { disabled } => {
                 let v = view.clone();
                 let gid = game_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Play")
+                FlyoutItem::Action(
+                    MenuEntry::new("Play")
                         .icon(IconName::Play)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             v.update(cx, |this, cx| this.launch_game(gid, cx));
                         }),
@@ -307,11 +304,11 @@ pub(crate) fn build_game_context_menu(
             GameContextMenuEntry::UpdateAll { count, disabled } => {
                 let v = view.clone();
                 let gid = game_id.clone();
-                menu.item(
-                    PopupMenuItem::new(format!("Update all ({count})"))
+                FlyoutItem::Action(
+                    MenuEntry::new(format!("Update all ({count})"))
                         .icon(IconName::ArrowDownToLine)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             v.update(cx, |this, cx| this.update_all(gid, cx));
                         }),
@@ -320,25 +317,25 @@ pub(crate) fn build_game_context_menu(
             GameContextMenuEntry::CancelUpdate { disabled } => {
                 let v = view.clone();
                 let gid = game_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Cancel update")
+                FlyoutItem::Action(
+                    MenuEntry::new("Cancel update")
                         .icon(IconName::X)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             v.update(cx, |this, cx| this.cancel_update_all(gid, cx));
                         }),
                 )
             }
-            GameContextMenuEntry::Separator => menu.separator(),
+            GameContextMenuEntry::Separator => FlyoutItem::Separator,
             GameContextMenuEntry::OpenFolder { disabled } => {
                 let v = view.clone();
                 let path = active_path.clone();
-                menu.item(
-                    PopupMenuItem::new("Open game folder")
+                FlyoutItem::Action(
+                    MenuEntry::new("Open game folder")
                         .icon(IconName::ExternalLink)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             if let Some(path) = path.clone() {
                                 v.update(cx, |this, cx| this.open_folder(path, cx));
                             }
@@ -353,11 +350,11 @@ pub(crate) fn build_game_context_menu(
                 } else {
                     ("Choose game folder…", IconName::FolderOpen)
                 };
-                menu.item(
-                    PopupMenuItem::new(label)
+                FlyoutItem::Action(
+                    MenuEntry::new(label)
                         .icon(icon)
                         .disabled(disabled)
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |window, cx| {
                             let gid = gid.clone();
                             v.update(cx, |this, cx| this.pick_game_folder(gid, window, cx));
                         }),
@@ -366,11 +363,11 @@ pub(crate) fn build_game_context_menu(
             GameContextMenuEntry::CopyLoadout { disabled } => {
                 let v = view.clone();
                 let gid = game_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Copy loadout")
+                FlyoutItem::Action(
+                    MenuEntry::new("Copy loadout")
                         .icon(IconName::Share2)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             v.update(cx, |this, cx| this.copy_game_loadout(gid, cx));
                         }),
@@ -378,11 +375,11 @@ pub(crate) fn build_game_context_menu(
             }
             GameContextMenuEntry::ImportLoadout { disabled } => {
                 let v = view.clone();
-                menu.item(
-                    PopupMenuItem::new("Import loadout…")
+                FlyoutItem::Action(
+                    MenuEntry::new("Import loadout…")
                         .icon(IconName::Import)
                         .disabled(disabled)
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |window, cx| {
                             v.update(cx, |this, cx| this.open_import_loadout_dialog(window, cx));
                         }),
                 )
@@ -390,9 +387,9 @@ pub(crate) fn build_game_context_menu(
             GameContextMenuEntry::Vanilla { action, disabled } => {
                 let v = view.clone();
                 let gid = game_id.clone();
-                let mut item = PopupMenuItem::new(action.context_menu_label())
+                let mut item = MenuEntry::new(action.context_menu_label())
                     .disabled(disabled)
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, cx| {
                         let gid = gid.clone();
                         v.update(cx, |this, cx| match action {
                             VanillaAction::DisableAll => this.disable_all_mods(gid, cx),
@@ -402,11 +399,12 @@ pub(crate) fn build_game_context_menu(
                 if matches!(action, VanillaAction::Restore(_)) {
                     item = item.icon(IconName::RotateCcw);
                 }
-                menu.item(item)
+                FlyoutItem::Action(item)
             }
         };
+        items.push(item);
     }
-    menu
+    items
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -802,31 +800,33 @@ pub fn render_game_header(
                             trigger,
                             loadout_trigger_disabled,
                             Anchor::TopRight,
-                            move |menu, _, _| {
+                            move |_, _| {
                                 let copy_gid = copy_gid.clone();
                                 let copy_view = copy_view.clone();
                                 let import_view = import_view.clone();
-                                menu.item(
-                                    PopupMenuItem::new("Copy loadout")
-                                        .icon(IconName::Share2)
-                                        .disabled(copy_loadout_disabled)
-                                        .on_click(move |_, _, cx| {
-                                            let gid = copy_gid.clone();
-                                            copy_view.update(cx, |this, cx| {
-                                                this.copy_game_loadout(gid, cx);
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new("Import loadout")
-                                        .icon(IconName::Import)
-                                        .disabled(import_loadout_disabled)
-                                        .on_click(move |_, window, cx| {
-                                            import_view.update(cx, |this, cx| {
-                                                this.open_import_loadout_dialog(window, cx);
-                                            });
-                                        }),
-                                )
+                                vec![
+                                    FlyoutItem::Action(
+                                        MenuEntry::new("Copy loadout")
+                                            .icon(IconName::Share2)
+                                            .disabled(copy_loadout_disabled)
+                                            .on_click(move |_, cx| {
+                                                let gid = copy_gid.clone();
+                                                copy_view.update(cx, |this, cx| {
+                                                    this.copy_game_loadout(gid, cx);
+                                                });
+                                            }),
+                                    ),
+                                    FlyoutItem::Action(
+                                        MenuEntry::new("Import loadout")
+                                            .icon(IconName::Import)
+                                            .disabled(import_loadout_disabled)
+                                            .on_click(move |window, cx| {
+                                                import_view.update(cx, |this, cx| {
+                                                    this.open_import_loadout_dialog(window, cx);
+                                                });
+                                            }),
+                                    ),
+                                ]
                             },
                         ))
                     })
@@ -902,31 +902,32 @@ pub fn render_game_header(
                         trigger,
                         false,
                         Anchor::TopRight,
-                        move |mut menu, _, _| {
+                        move |_, _| {
+                            let mut items = Vec::with_capacity(overflow_entries.len());
                             for entry in &overflow_entries {
-                                menu = match *entry {
+                                let item = match *entry {
                                     OverflowMenuEntry::Refresh { disabled } => {
                                         let refresh_view = refresh_view.clone();
-                                        menu.item(
-                                            PopupMenuItem::new("Refresh")
+                                        FlyoutItem::Action(
+                                            MenuEntry::new("Refresh")
                                                 .icon(IconName::RefreshCw)
                                                 .disabled(disabled)
-                                                .on_click(move |_, _, cx| {
+                                                .on_click(move |_, cx| {
                                                     refresh_view.update(cx, |this, cx| {
                                                         this.refresh_catalog(true, cx);
                                                     });
                                                 }),
                                         )
                                     }
-                                    OverflowMenuEntry::Separator => menu.separator(),
+                                    OverflowMenuEntry::Separator => FlyoutItem::Separator,
                                     OverflowMenuEntry::CopyLoadout { disabled } => {
                                         let copy_gid = overflow_gid.clone();
                                         let copy_view = copy_loadout_view.clone();
-                                        menu.item(
-                                            PopupMenuItem::new("Copy loadout")
+                                        FlyoutItem::Action(
+                                            MenuEntry::new("Copy loadout")
                                                 .icon(IconName::Share2)
                                                 .disabled(disabled)
-                                                .on_click(move |_, _, cx| {
+                                                .on_click(move |_, cx| {
                                                     if let Some(gid) = copy_gid.clone() {
                                                         copy_view.update(cx, |this, cx| {
                                                             this.copy_game_loadout(gid, cx);
@@ -937,11 +938,11 @@ pub fn render_game_header(
                                     }
                                     OverflowMenuEntry::ImportLoadout { disabled } => {
                                         let import_view = import_loadout_view.clone();
-                                        menu.item(
-                                            PopupMenuItem::new("Import loadout")
+                                        FlyoutItem::Action(
+                                            MenuEntry::new("Import loadout")
                                                 .icon(IconName::Import)
                                                 .disabled(disabled)
-                                                .on_click(move |_, window, cx| {
+                                                .on_click(move |window, cx| {
                                                     import_view.update(cx, |this, cx| {
                                                         this.open_import_loadout_dialog(window, cx);
                                                     });
@@ -951,9 +952,9 @@ pub fn render_game_header(
                                     OverflowMenuEntry::Vanilla { action, disabled } => {
                                         let vanilla_gid = overflow_gid.clone();
                                         let vanilla_view = vanilla_view.clone();
-                                        let mut item = PopupMenuItem::new(action.label())
+                                        let mut item = MenuEntry::new(action.label())
                                             .disabled(disabled)
-                                            .on_click(move |_, _, cx| {
+                                            .on_click(move |_, cx| {
                                                 if let Some(gid) = vanilla_gid.clone() {
                                                     vanilla_view.update(
                                                         cx,
@@ -970,11 +971,12 @@ pub fn render_game_header(
                                         if matches!(action, VanillaAction::Restore(_)) {
                                             item = item.icon(IconName::RotateCcw);
                                         }
-                                        menu.item(item)
+                                        FlyoutItem::Action(item)
                                     }
                                 };
+                                items.push(item);
                             }
-                            menu
+                            items
                         },
                     ))
                 })

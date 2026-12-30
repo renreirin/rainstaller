@@ -7,12 +7,8 @@ use gpui_kit::{
     assets::IconName,
     base::motion::transition,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, Size, h_flex,
-        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
-        progress::Progress,
-        scroll::ScrollableElement as _,
-        skeleton::Skeleton,
-        v_flex,
+        ActiveTheme as _, Icon, Sizable as _, Size, h_flex, progress::Progress,
+        scroll::ScrollableElement as _, skeleton::Skeleton, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -22,6 +18,7 @@ use rainstaller_core::{APP_VERSION, ModStatus};
 
 use crate::{
     controls::{self, Tone},
+    menus::{FlyoutItem, MenuEntry},
     state::{self, AppModel, MergedModItem, ModFilter, ModOpState, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -334,12 +331,11 @@ pub(crate) fn mod_context_menu_entries(input: &ModContextMenuInput) -> Vec<ModCo
 }
 
 fn build_mod_context_menu(
-    mut menu: PopupMenu,
     view: Entity<RainstallerWindow>,
     game_id: String,
     mod_id: String,
     cx: &App,
-) -> PopupMenu {
+) -> Vec<FlyoutItem> {
     let input = {
         let win = view.read(cx);
         let app = win.app.read(cx);
@@ -349,7 +345,7 @@ fn build_mod_context_menu(
             .into_iter()
             .find(|m| m.id == mod_id)
         else {
-            return menu;
+            return Vec::new();
         };
         let op = ops.op_for_game(&game_id, &mod_id);
         ModContextMenuInput {
@@ -365,15 +361,16 @@ fn build_mod_context_menu(
         }
     };
 
+    let mut items = Vec::new();
     for entry in mod_context_menu_entries(&input) {
-        menu = match entry {
+        let item = match entry {
             ModContextMenuEntry::CancelDownload => {
                 let v = view.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Cancel download")
+                FlyoutItem::Action(
+                    MenuEntry::new("Cancel download")
                         .icon(IconName::X)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.cancel_mod_op(mid, cx));
                         }),
@@ -383,11 +380,11 @@ fn build_mod_context_menu(
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Install")
+                FlyoutItem::Action(
+                    MenuEntry::new("Install")
                         .icon(IconName::Download)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.install_mod(gid, mid, cx));
@@ -398,11 +395,11 @@ fn build_mod_context_menu(
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Enable")
+                FlyoutItem::Action(
+                    MenuEntry::new("Enable")
                         .icon(IconName::CircleCheck)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.toggle_mod(gid, mid, true, false, cx));
@@ -413,11 +410,11 @@ fn build_mod_context_menu(
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Disable")
+                FlyoutItem::Action(
+                    MenuEntry::new("Disable")
                         .icon(IconName::Minus)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.toggle_mod(gid, mid, false, false, cx));
@@ -428,11 +425,11 @@ fn build_mod_context_menu(
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Update")
+                FlyoutItem::Action(
+                    MenuEntry::new("Update")
                         .icon(IconName::ArrowDownToLine)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.update_mod(gid, mid, cx));
@@ -442,23 +439,23 @@ fn build_mod_context_menu(
             ModContextMenuEntry::Inspect => {
                 let v = view.clone();
                 let mid = mod_id.clone();
-                menu.item(PopupMenuItem::new("Inspect").icon(IconName::Info).on_click(
-                    move |_, _, cx| {
+                FlyoutItem::Action(MenuEntry::new("Inspect").icon(IconName::Info).on_click(
+                    move |_, cx| {
                         let mid = mid.clone();
                         v.update(cx, |this, cx| this.select_mod(mid, cx));
                     },
                 ))
             }
-            ModContextMenuEntry::Separator => menu.separator(),
+            ModContextMenuEntry::Separator => FlyoutItem::Separator,
             ModContextMenuEntry::Verify { disabled } => {
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Verify integrity")
+                FlyoutItem::Action(
+                    MenuEntry::new("Verify integrity")
                         .icon(IconName::ShieldCheck)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.verify_mod(gid, mid, cx));
@@ -469,11 +466,11 @@ fn build_mod_context_menu(
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Repair")
+                FlyoutItem::Action(
+                    MenuEntry::new("Repair")
                         .icon(IconName::Wrench)
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.repair_mod(gid, mid, cx));
@@ -484,12 +481,12 @@ fn build_mod_context_menu(
                 let v = view.clone();
                 let gid = game_id.clone();
                 let mid = mod_id.clone();
-                menu.item(
-                    PopupMenuItem::new("Uninstall…")
+                FlyoutItem::Action(
+                    MenuEntry::new("Uninstall…")
                         .icon(IconName::Trash)
                         .danger()
                         .disabled(disabled)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, cx| {
                             let gid = gid.clone();
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.request_uninstall_mod(gid, mid, cx));
@@ -497,8 +494,9 @@ fn build_mod_context_menu(
                 )
             }
         };
+        items.push(item);
     }
-    menu
+    items
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1402,8 +1400,13 @@ fn render_mod_row(
                     ),
             )
         })
-        .context_menu(move |menu, _, cx| {
-            build_mod_context_menu(menu, ctx_view.clone(), ctx_gid.clone(), ctx_mid.clone(), cx)
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            cx.stop_propagation();
+            let items =
+                build_mod_context_menu(ctx_view.clone(), ctx_gid.clone(), ctx_mid.clone(), cx);
+            ctx_view.update(cx, |this, cx| {
+                this.open_context_menu(event.position, items, window, cx);
+            });
         })
 }
 
