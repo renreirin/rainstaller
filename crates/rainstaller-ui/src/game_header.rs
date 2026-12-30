@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::motion::transition,
-    component::{ActiveTheme as _, Icon, h_flex, v_flex},
+    component::{ActiveTheme as _, Icon, h_flex, menu::PopupMenuItem, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
@@ -84,6 +84,73 @@ pub(crate) fn import_loadout_button_state(
     }
 }
 
+pub(crate) const HEADER_COMPACT_WIDTH: f32 = 840.0;
+
+pub(crate) fn is_compact_header(content_width: f32) -> bool {
+    content_width.is_finite() && content_width > 0.0 && content_width < HEADER_COMPACT_WIDTH
+}
+
+pub(crate) fn loadout_menu_trigger_state(
+    game_busy: bool,
+    is_launching: bool,
+) -> (bool, &'static str) {
+    if is_launching {
+        (true, "Wait for game launch to settle")
+    } else if game_busy {
+        (true, "Wait for active mod operation to finish")
+    } else {
+        (false, "Copy or import a co-op loadout")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverflowMenuEntry {
+    Refresh {
+        disabled: bool,
+    },
+    Separator,
+    CopyLoadout {
+        disabled: bool,
+    },
+    ImportLoadout {
+        disabled: bool,
+    },
+    Vanilla {
+        action: VanillaAction,
+        disabled: bool,
+    },
+}
+
+pub(crate) fn overflow_menu_entries(
+    has_game: bool,
+    catalog_loading: bool,
+    copy_loadout_disabled: bool,
+    import_loadout_disabled: bool,
+    vanilla_action: Option<VanillaAction>,
+    vanilla_disabled: bool,
+) -> Vec<OverflowMenuEntry> {
+    let mut entries = vec![OverflowMenuEntry::Refresh {
+        disabled: catalog_loading,
+    }];
+    if has_game {
+        entries.push(OverflowMenuEntry::Separator);
+        entries.push(OverflowMenuEntry::CopyLoadout {
+            disabled: copy_loadout_disabled,
+        });
+        entries.push(OverflowMenuEntry::ImportLoadout {
+            disabled: import_loadout_disabled,
+        });
+        if let Some(action) = vanilla_action {
+            entries.push(OverflowMenuEntry::Separator);
+            entries.push(OverflowMenuEntry::Vanilla {
+                action,
+                disabled: vanilla_disabled,
+            });
+        }
+    }
+    entries
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateAllButtonState {
     Hidden,
@@ -118,6 +185,7 @@ pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
+    content_width: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -252,10 +320,20 @@ pub fn render_game_header(
     let import_loadout_view = view.clone();
     let update_all_view = view.clone();
     let update_all_game_id = game_id.clone();
-    let (copy_loadout_disabled, copy_loadout_tip) =
+    let (copy_loadout_disabled, _) =
         copy_loadout_button_state(enabled_catalog_mods, game_busy, is_launching);
-    let (import_loadout_disabled, import_loadout_tip) =
-        import_loadout_button_state(game_busy, is_launching);
+    let (import_loadout_disabled, _) = import_loadout_button_state(game_busy, is_launching);
+    let (loadout_trigger_disabled, loadout_trigger_tip) =
+        loadout_menu_trigger_state(game_busy, is_launching);
+    let compact = is_compact_header(content_width);
+    let overflow_entries = overflow_menu_entries(
+        game_id.is_some(),
+        catalog_loading,
+        copy_loadout_disabled,
+        import_loadout_disabled,
+        vanilla_action.as_ref().map(|(_, a)| *a),
+        vanilla_disabled,
+    );
 
     let header_row = h_flex()
         .px(px(16.0))
@@ -419,109 +497,228 @@ pub fn render_game_header(
                 .gap(px(8.0))
                 .items_center()
                 .flex_shrink_0()
-                .child(
-                    controls::button(
-                        "refresh-catalog",
-                        "Refresh",
-                        Some(IconName::RefreshCw),
+                .when(!compact, |this| {
+                    let refresh_view = refresh_view.clone();
+                    let copy_loadout_view = copy_loadout_view.clone();
+                    let import_loadout_view = import_loadout_view.clone();
+                    let vanilla_view = vanilla_view.clone();
+                    let vanilla_action = vanilla_action.clone();
+                    this.child(
+                        controls::button(
+                            "refresh-catalog",
+                            "Refresh",
+                            Some(IconName::RefreshCw),
+                            Tone::Plain,
+                            catalog_loading,
+                            false,
+                            &p,
+                        )
+                        .tooltip(|window, cx| {
+                            controls::tooltip("Refresh catalog (Ctrl+R)", window, cx)
+                        })
+                        .on_click(move |_, _, cx| {
+                            refresh_view.update(cx, |this, cx| {
+                                this.refresh_catalog(true, cx);
+                            });
+                        }),
+                    )
+                    .when_some(game_id.clone(), |this, gid| {
+                        let copy_gid = gid.clone();
+                        let copy_view = copy_loadout_view.clone();
+                        let import_view = import_loadout_view.clone();
+                        let trigger = controls::menu_trigger(
+                            SharedString::from(format!("loadout-menu-trigger-{gid}")),
+                            "Loadout",
+                            None,
+                            Some(IconName::ChevronDown),
+                            Tone::Plain,
+                            false,
+                            loadout_trigger_disabled,
+                            &p,
+                        )
+                        .tooltip(move |window, cx| {
+                            controls::tooltip(loadout_trigger_tip, window, cx)
+                        });
+                        this.child(controls::menu_button(
+                            "header-loadout-menu",
+                            trigger,
+                            loadout_trigger_disabled,
+                            Anchor::TopRight,
+                            move |menu, _, _| {
+                                let copy_gid = copy_gid.clone();
+                                let copy_view = copy_view.clone();
+                                let import_view = import_view.clone();
+                                menu.item(
+                                    PopupMenuItem::new("Copy loadout")
+                                        .icon(IconName::Share2)
+                                        .disabled(copy_loadout_disabled)
+                                        .on_click(move |_, _, cx| {
+                                            let gid = copy_gid.clone();
+                                            copy_view.update(cx, |this, cx| {
+                                                this.copy_game_loadout(gid, cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Import loadout")
+                                        .icon(IconName::Import)
+                                        .disabled(import_loadout_disabled)
+                                        .on_click(move |_, window, cx| {
+                                            import_view.update(cx, |this, cx| {
+                                                this.open_import_loadout_dialog(window, cx);
+                                            });
+                                        }),
+                                )
+                            },
+                        ))
+                    })
+                    .when_some(vanilla_action, |this, (gid, action)| {
+                        let label = action.label();
+                        let icon = match action {
+                            VanillaAction::DisableAll => None,
+                            VanillaAction::Restore(_) => Some(IconName::RotateCcw),
+                        };
+                        let tip = if is_launching {
+                            "Wait for game launch to settle".to_string()
+                        } else if game_busy {
+                            "Wait for active mod operation to finish".to_string()
+                        } else {
+                            match action {
+                                VanillaAction::DisableAll => {
+                                    "Disable all enabled mods for a clean vanilla run".to_string()
+                                }
+                                VanillaAction::Restore(n) => {
+                                    let noun = if n == 1 { "mod" } else { "mods" };
+                                    format!("Re-enable {n} previously disabled {noun}")
+                                }
+                            }
+                        };
+                        let btn_id = match action {
+                            VanillaAction::DisableAll => format!("vanilla-disable-all-{gid}"),
+                            VanillaAction::Restore(_) => format!("vanilla-restore-{gid}"),
+                        };
+                        this.child(
+                            controls::button(
+                                SharedString::from(btn_id),
+                                label,
+                                icon,
+                                Tone::Plain,
+                                false,
+                                vanilla_disabled,
+                                &p,
+                            )
+                            .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+                            .on_click(move |_, _, cx| {
+                                let gid = gid.clone();
+                                vanilla_view.update(cx, |this, cx| match action {
+                                    VanillaAction::DisableAll => this.disable_all_mods(gid, cx),
+                                    VanillaAction::Restore(_) => {
+                                        this.restore_vanilla_snapshot(gid, cx)
+                                    }
+                                });
+                            }),
+                        )
+                    })
+                })
+                .when(compact, |this| {
+                    let overflow_entries = overflow_entries.clone();
+                    let overflow_gid = game_id.clone();
+                    let refresh_view = refresh_view.clone();
+                    let copy_loadout_view = copy_loadout_view.clone();
+                    let import_loadout_view = import_loadout_view.clone();
+                    let vanilla_view = vanilla_view.clone();
+                    let trigger = controls::menu_trigger(
+                        "header-overflow-trigger",
+                        "",
+                        Some(IconName::Ellipsis),
+                        None,
                         Tone::Plain,
-                        catalog_loading,
+                        false,
                         false,
                         &p,
                     )
-                    .tooltip(|window, cx| controls::tooltip("Refresh catalog (Ctrl+R)", window, cx))
-                    .on_click(move |_, _, cx| {
-                        refresh_view.update(cx, |this, cx| {
-                            this.refresh_catalog(true, cx);
-                        });
-                    }),
-                )
-                .when_some(game_id.clone(), |this, gid| {
-                    let copy_gid = gid.clone();
-                    this.child(
-                        controls::button(
-                            SharedString::from(format!("copy-loadout-{gid}")),
-                            "",
-                            Some(IconName::Share2),
-                            Tone::Plain,
-                            false,
-                            copy_loadout_disabled,
-                            &p,
-                        )
-                        .accessibility_label("Copy loadout")
-                        .tooltip(move |window, cx| controls::tooltip(copy_loadout_tip, window, cx))
-                        .on_click(move |_, _, cx| {
-                            let gid = copy_gid.clone();
-                            copy_loadout_view.update(cx, |this, cx| {
-                                this.copy_game_loadout(gid, cx);
-                            });
-                        }),
-                    )
-                    .child(
-                        controls::button(
-                            SharedString::from(format!("import-loadout-{gid}")),
-                            "",
-                            Some(IconName::Import),
-                            Tone::Plain,
-                            false,
-                            import_loadout_disabled,
-                            &p,
-                        )
-                        .accessibility_label("Import loadout")
-                        .tooltip(move |window, cx| {
-                            controls::tooltip(import_loadout_tip, window, cx)
-                        })
-                        .on_click(move |_, window, cx| {
-                            import_loadout_view.update(cx, |this, cx| {
-                                this.open_import_loadout_dialog(window, cx);
-                            });
-                        }),
-                    )
-                })
-                .when_some(vanilla_action, |this, (gid, action)| {
-                    let label = action.label();
-                    let icon = match action {
-                        VanillaAction::DisableAll => None,
-                        VanillaAction::Restore(_) => Some(IconName::RotateCcw),
-                    };
-                    let tip = if is_launching {
-                        "Wait for game launch to settle".to_string()
-                    } else if game_busy {
-                        "Wait for active mod operation to finish".to_string()
-                    } else {
-                        match action {
-                            VanillaAction::DisableAll => {
-                                "Disable all enabled mods for a clean vanilla run".to_string()
+                    .accessibility_label("More actions")
+                    .tooltip(|window, cx| controls::tooltip("More actions", window, cx));
+                    this.child(controls::menu_button(
+                        "header-overflow-menu",
+                        trigger,
+                        false,
+                        Anchor::TopRight,
+                        move |mut menu, _, _| {
+                            for entry in &overflow_entries {
+                                menu = match *entry {
+                                    OverflowMenuEntry::Refresh { disabled } => {
+                                        let refresh_view = refresh_view.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Refresh")
+                                                .icon(IconName::RefreshCw)
+                                                .disabled(disabled)
+                                                .on_click(move |_, _, cx| {
+                                                    refresh_view.update(cx, |this, cx| {
+                                                        this.refresh_catalog(true, cx);
+                                                    });
+                                                }),
+                                        )
+                                    }
+                                    OverflowMenuEntry::Separator => menu.separator(),
+                                    OverflowMenuEntry::CopyLoadout { disabled } => {
+                                        let copy_gid = overflow_gid.clone();
+                                        let copy_view = copy_loadout_view.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Copy loadout")
+                                                .icon(IconName::Share2)
+                                                .disabled(disabled)
+                                                .on_click(move |_, _, cx| {
+                                                    if let Some(gid) = copy_gid.clone() {
+                                                        copy_view.update(cx, |this, cx| {
+                                                            this.copy_game_loadout(gid, cx);
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    }
+                                    OverflowMenuEntry::ImportLoadout { disabled } => {
+                                        let import_view = import_loadout_view.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("Import loadout")
+                                                .icon(IconName::Import)
+                                                .disabled(disabled)
+                                                .on_click(move |_, window, cx| {
+                                                    import_view.update(cx, |this, cx| {
+                                                        this.open_import_loadout_dialog(window, cx);
+                                                    });
+                                                }),
+                                        )
+                                    }
+                                    OverflowMenuEntry::Vanilla { action, disabled } => {
+                                        let vanilla_gid = overflow_gid.clone();
+                                        let vanilla_view = vanilla_view.clone();
+                                        let mut item = PopupMenuItem::new(action.label())
+                                            .disabled(disabled)
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(gid) = vanilla_gid.clone() {
+                                                    vanilla_view.update(
+                                                        cx,
+                                                        |this, cx| match action {
+                                                            VanillaAction::DisableAll => {
+                                                                this.disable_all_mods(gid, cx)
+                                                            }
+                                                            VanillaAction::Restore(_) => this
+                                                                .restore_vanilla_snapshot(gid, cx),
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                        if matches!(action, VanillaAction::Restore(_)) {
+                                            item = item.icon(IconName::RotateCcw);
+                                        }
+                                        menu.item(item)
+                                    }
+                                };
                             }
-                            VanillaAction::Restore(n) => {
-                                let noun = if n == 1 { "mod" } else { "mods" };
-                                format!("Re-enable {n} previously disabled {noun}")
-                            }
-                        }
-                    };
-                    let btn_id = match action {
-                        VanillaAction::DisableAll => format!("vanilla-disable-all-{gid}"),
-                        VanillaAction::Restore(_) => format!("vanilla-restore-{gid}"),
-                    };
-                    this.child(
-                        controls::button(
-                            SharedString::from(btn_id),
-                            label,
-                            icon,
-                            Tone::Plain,
-                            false,
-                            vanilla_disabled,
-                            &p,
-                        )
-                        .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
-                        .on_click(move |_, _, cx| {
-                            let gid = gid.clone();
-                            vanilla_view.update(cx, |this, cx| match action {
-                                VanillaAction::DisableAll => this.disable_all_mods(gid, cx),
-                                VanillaAction::Restore(_) => this.restore_vanilla_snapshot(gid, cx),
-                            });
-                        }),
-                    )
+                            menu
+                        },
+                    ))
                 })
                 .when_some(play_game_id, |this, gid| {
                     this.child(
@@ -872,6 +1069,94 @@ mod tests {
         assert_eq!(
             update_all_button_state(0, true, true, true),
             UpdateAllButtonState::Cancelling
+        );
+    }
+
+    #[test]
+    fn header_compact_breakpoint_uses_840px_and_ignores_non_positive_widths() {
+        assert!(!is_compact_header(0.0));
+        assert!(!is_compact_header(-10.0));
+        assert!(!is_compact_header(f32::NAN));
+        assert!(is_compact_header(839.5));
+        assert!(!is_compact_header(840.0));
+        assert!(!is_compact_header(976.0));
+    }
+
+    #[test]
+    fn loadout_menu_trigger_disables_only_when_busy_or_launching() {
+        assert_eq!(
+            loadout_menu_trigger_state(false, false),
+            (false, "Copy or import a co-op loadout")
+        );
+        assert_eq!(
+            loadout_menu_trigger_state(true, false),
+            (true, "Wait for active mod operation to finish")
+        );
+        assert_eq!(
+            loadout_menu_trigger_state(false, true),
+            (true, "Wait for game launch to settle")
+        );
+        assert_eq!(
+            loadout_menu_trigger_state(true, true),
+            (true, "Wait for game launch to settle")
+        );
+    }
+
+    #[test]
+    fn overflow_menu_entries_preserve_order_separators_and_gating() {
+        let full = overflow_menu_entries(
+            true,
+            false,
+            false,
+            false,
+            Some(VanillaAction::DisableAll),
+            false,
+        );
+        assert_eq!(
+            full,
+            vec![
+                OverflowMenuEntry::Refresh { disabled: false },
+                OverflowMenuEntry::Separator,
+                OverflowMenuEntry::CopyLoadout { disabled: false },
+                OverflowMenuEntry::ImportLoadout { disabled: false },
+                OverflowMenuEntry::Separator,
+                OverflowMenuEntry::Vanilla {
+                    action: VanillaAction::DisableAll,
+                    disabled: false,
+                },
+            ]
+        );
+
+        let no_vanilla = overflow_menu_entries(true, true, true, true, None, true);
+        assert_eq!(
+            no_vanilla,
+            vec![
+                OverflowMenuEntry::Refresh { disabled: true },
+                OverflowMenuEntry::Separator,
+                OverflowMenuEntry::CopyLoadout { disabled: true },
+                OverflowMenuEntry::ImportLoadout { disabled: true },
+            ]
+        );
+
+        let restore = overflow_menu_entries(
+            true,
+            false,
+            true,
+            false,
+            Some(VanillaAction::Restore(4)),
+            true,
+        );
+        assert_eq!(
+            restore.last(),
+            Some(&OverflowMenuEntry::Vanilla {
+                action: VanillaAction::Restore(4),
+                disabled: true,
+            })
+        );
+
+        assert_eq!(
+            overflow_menu_entries(false, false, true, true, None, false),
+            vec![OverflowMenuEntry::Refresh { disabled: false }]
         );
     }
 }

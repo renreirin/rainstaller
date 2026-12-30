@@ -229,6 +229,7 @@ mod tests {
             IconName::ClipboardPaste,
             IconName::Close,
             IconName::Download,
+            IconName::Ellipsis,
             IconName::ExternalLink,
             IconName::FolderCheck,
             IconName::FolderOpen,

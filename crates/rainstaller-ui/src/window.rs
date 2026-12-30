@@ -988,6 +988,10 @@ impl RainstallerWindow {
         self.side_width.min(Self::sidebar_limit(window))
     }
 
+    fn content_width(&self, window: &Window) -> f32 {
+        (f32::from(window.viewport_size().width) - self.visible_sidebar_width(window)).max(0.0)
+    }
+
     fn resizing_sidebar(&self) -> bool {
         self.sidebar_drag.is_some()
     }
@@ -3647,8 +3651,15 @@ impl RainstallerWindow {
                 .unwrap_or_default();
             (counts, !app.search_query.trim().is_empty())
         };
-        let header_el =
-            game_header::render_game_header(view.clone(), &self.app, &self.ops, window, cx);
+        let content_width = self.content_width(window);
+        let header_el = game_header::render_game_header(
+            view.clone(),
+            &self.app,
+            &self.ops,
+            content_width,
+            window,
+            cx,
+        );
         let toolbar_el = mod_toolbar::render_mod_toolbar(
             view.clone(),
             &self.app,

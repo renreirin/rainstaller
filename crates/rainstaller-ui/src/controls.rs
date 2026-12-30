@@ -1,10 +1,10 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, AnyView, App, BoxShadow, Div, ElementId, Entity,
-    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, PathBuilder, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    Anchor, Animation, AnimationExt as _, AnyElement, AnyView, App, BoxShadow, Context,
+    DismissEvent, Div, ElementId, Entity, Focusable as _, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, RoleOverride, motion::transition},
     canvas,
@@ -12,6 +12,8 @@ use gpui_kit::{
         Icon,
         dialog::{Dialog, DialogEntrance},
         input::{Input, InputState},
+        menu::PopupMenu,
+        popover::Popover,
         tooltip::Tooltip,
     },
     div, hsla, point,
@@ -238,10 +240,12 @@ pub fn button(
         id.into(),
         label.into(),
         icon,
+        None,
         tone,
         false,
         loading,
         disabled,
+        true,
         p,
     )
 }
@@ -260,12 +264,125 @@ pub fn button_small(
         id.into(),
         label.into(),
         icon,
+        None,
         tone,
         true,
         loading,
         disabled,
+        true,
         p,
     )
+}
+
+/// Standard 32px Fluent 2 button configured as a `menu_button` trigger (propagates left mouse-down
+/// to the parent `Popover` and renders persistent pressed feedback while open).
+#[allow(clippy::too_many_arguments)]
+pub fn menu_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
+    tone: Tone,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    let press = p.press;
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        trailing_icon,
+        tone,
+        false,
+        loading,
+        disabled,
+        false,
+        p,
+    )
+    .styles(move |s| s.selected(move |st| st.bg(press)))
+}
+
+type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+#[derive(Default)]
+struct MenuButtonState {
+    menu: Option<Entity<PopupMenu>>,
+}
+
+#[derive(IntoElement)]
+struct MenuButtonPopover {
+    id: ElementId,
+    anchor: Anchor,
+    trigger: BaseButton,
+    builder: MenuBuilder,
+}
+
+impl RenderOnce for MenuButtonPopover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let builder = self.builder;
+        let menu_state =
+            window.use_keyed_state(self.id.clone(), cx, |_, _| MenuButtonState::default());
+
+        Popover::new(SharedString::from(format!("popover:{:?}", self.id)))
+            .appearance(false)
+            .overlay_closable(false)
+            .trigger(self.trigger)
+            .anchor(self.anchor)
+            .content(
+                move |_, window, cx| match menu_state.read(cx).menu.clone() {
+                    Some(menu) => menu,
+                    None => {
+                        let builder = builder.clone();
+                        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                            builder(menu, window, cx)
+                        });
+                        menu_state.update(cx, |state, _| {
+                            state.menu = Some(menu.clone());
+                        });
+                        menu.focus_handle(cx).focus(window, cx);
+
+                        let popover_state = cx.entity().downgrade();
+                        let weak_menu_state = menu_state.downgrade();
+                        window
+                            .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+                                if let Some(popover_state) = popover_state.upgrade() {
+                                    popover_state.update(cx, |state, cx| {
+                                        state.dismiss(window, cx);
+                                    });
+                                }
+                                let _ = weak_menu_state.update(cx, |state, _| {
+                                    state.menu = None;
+                                });
+                            })
+                            .detach();
+
+                        menu
+                    }
+                },
+            )
+    }
+}
+
+/// Fluent 2 menu trigger wrapped in an anchored `PopupMenu` popover.
+/// Bypasses `Popover` when `disabled` is true so disabled triggers cannot open on mouse-down.
+pub fn menu_button(
+    id: impl Into<ElementId>,
+    trigger: BaseButton,
+    disabled: bool,
+    anchor: Anchor,
+    build_menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> AnyElement {
+    if disabled {
+        return trigger.into_any_element();
+    }
+    MenuButtonPopover {
+        id: id.into(),
+        anchor,
+        trigger,
+        builder: Rc::new(build_menu),
+    }
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -273,10 +390,12 @@ fn button_face(
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
     tone: Tone,
     small: bool,
     loading: bool,
     disabled: bool,
+    stop_mouse_down: bool,
     p: &ShellPalette,
 ) -> BaseButton {
     let p = *p;
@@ -287,7 +406,7 @@ fn button_face(
         Tone::Danger => (p.danger, p.on_danger, clear),
         Tone::Ghost => (clear, p.ink, clear),
     };
-    let icon_only = label.is_empty() && (icon.is_some() || loading);
+    let icon_only = label.is_empty() && trailing_icon.is_none() && (icon.is_some() || loading);
     let height = if small { px(24.0) } else { px(32.0) };
     let glyph_px = if small { 12.0 } else { 14.0 };
     let inert = disabled || loading;
@@ -346,7 +465,13 @@ fn button_face(
             })
         })
         .when(!label.is_empty(), |b| b.child(label))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when_some(trailing_icon, |b, name| {
+            let trailing_fg = if tone == Tone::Plain { p.muted } else { fg };
+            b.child(Icon::new(name).size(px(12.0)).text_color(trailing_fg))
+        })
+        .when(stop_mouse_down, |b| {
+            b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
 }
 
 /// 40×20px Fluent 2 toggle switch with growing/stretching thumb.
