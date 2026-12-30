@@ -2,6 +2,7 @@
 
 mod action_dialog;
 mod bridge;
+mod caption;
 mod controls;
 mod game_header;
 mod home;
@@ -256,6 +257,10 @@ mod tests {
             IconName::Trash,
             IconName::TriangleAlert,
             IconName::WifiOff,
+            IconName::WindowClose,
+            IconName::WindowMaximize,
+            IconName::WindowMinimize,
+            IconName::WindowRestore,
             IconName::Wrench,
         ];
         for icon in used {

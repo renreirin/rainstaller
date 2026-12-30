@@ -5,7 +5,10 @@ use gpui_kit::{
     App, Context, Div, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, IntoElement, Pixels,
     Refineable as _, Render, Rgba, Stateful, StyleRefinement, Styled as _, Window,
     WindowBackgroundAppearance,
-    base::{Easing, Root, RootPlugin, Spring, Transition},
+    base::{
+        Easing, Root, RootPlugin, ScrollbarMode, ScrollbarMotion, ScrollbarStyles, ScrollbarTheme,
+        Spring, Transition,
+    },
     component::{Theme, ThemeMode},
     div, px, relative, rems, rgb, white,
 };
@@ -137,17 +140,41 @@ pub fn tabular() -> FontFeatures {
         .clone()
 }
 
-/// Interface fallback families matching Argus so CJK/symbols never pick an unintended font.
+const SCROLLBAR_TRACK_WIDTH: f32 = 10.0;
+const SCROLLBAR_MIN_THUMB: f32 = 17.0;
+
+const INTERFACE_FONT_FALLBACKS: &[&str] = &[
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Yu Gothic UI",
+    "Meiryo UI",
+    "Meiryo",
+    "Malgun Gothic",
+    "Microsoft JhengHei UI",
+    "Microsoft JhengHei",
+    "Segoe UI Symbol",
+    "Arial",
+    "Tahoma",
+    "Leelawadee UI",
+    "Nirmala UI",
+    "Myanmar Text",
+    "Microsoft Himalaya",
+    "Ebrima",
+    "MV Boli",
+    "Segoe UI Historic",
+];
+
+/// Interface fallback families covering Latin, CJK, symbols, and regional Windows scripts.
 pub fn font_fallbacks() -> FontFallbacks {
     static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
     FALLBACKS
         .get_or_init(|| {
-            FontFallbacks::from_fonts(vec![
-                "Segoe UI".into(),
-                "Microsoft YaHei UI".into(),
-                "Yu Gothic UI".into(),
-                "Segoe UI Symbol".into(),
-            ])
+            FontFallbacks::from_fonts(
+                INTERFACE_FONT_FALLBACKS
+                    .iter()
+                    .map(|family| (*family).to_string())
+                    .collect(),
+            )
         })
         .clone()
 }
@@ -176,6 +203,12 @@ pub fn ease_out(t: f32) -> f32 {
     bezier(0.1, 0.9, 0.2, 1.0, t)
 }
 
+/// Cubic ease-out curve for surfaces sliding into place without fading.
+#[allow(dead_code)] // Shared Fluent 2 entrance curve for slide-in surfaces.
+pub fn ease_enter(t: f32) -> f32 {
+    bezier(0.33, 1.0, 0.68, 1.0, t)
+}
+
 /// Fluent curve for things moving between two places (pill, nav indicator, switch thumb).
 pub fn ease_move(t: f32) -> f32 {
     bezier(0.33, 0.0, 0.1, 1.0, t)
@@ -186,14 +219,20 @@ pub fn fluent(ms: u64, curve: fn(f32) -> f32) -> Transition {
     Transition::new(Duration::from_millis(ms)).ease(curve)
 }
 
-/// Argus medium transition (`167ms` ease-out) for fades, switches, and quick feedback.
+/// Fluent medium transition (`167ms` ease-out) for fades, switches, and quick feedback.
 pub fn transition_med() -> Transition {
     fluent(MOTION_MED_MS, ease_out)
 }
 
-/// Argus slow transition (`250ms` ease-move) for sliding pills, nav indicators, and panes.
-pub fn transition_slow() -> Transition {
-    fluent(MOTION_SLOW_MS, ease_move)
+/// Fluent slow transition (`250ms` ease-move) for sliding pills, nav indicators, and panes;
+/// collapses to zero duration when reduced motion is active.
+pub fn transition_slow(cx: &App) -> Transition {
+    Transition::new(if cx.reduce_motion() {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(MOTION_SLOW_MS)
+    })
+    .ease(ease_move)
 }
 
 /// Premultiplied sRGB interpolation including alpha (verbatim from Argus).
@@ -791,10 +830,80 @@ fn configure_motion_tokens(theme: &mut Theme) {
     theme.motion.distance_short = rems(0.25);
 }
 
-/// Apply Argus's Fluent motion policy and reduced-motion flag.
+fn scrollbar_thumb_color(is_dark: bool, active: bool) -> Hsla {
+    match (is_dark, active) {
+        (true, false) => rgbf(255, 255, 255, 0.20),
+        (true, true) => rgbf(255, 255, 255, 0.34),
+        (false, false) => rgbf(0, 0, 0, 0.22),
+        (false, true) => rgbf(0, 0, 0, 0.38),
+    }
+}
+
+/// Build the Fluent 2 scrollbar theme: 10px transparent track, 4px resting thumb
+/// that widens immediately to 6px on hover/drag with a 17px minimum length.
+fn build_scrollbar_theme(is_dark: bool) -> ScrollbarTheme {
+    let normal = scrollbar_thumb_color(is_dark, false);
+    let active = scrollbar_thumb_color(is_dark, true);
+    let none = Hsla::transparent_black();
+    ScrollbarTheme::new()
+        .with_mode(ScrollbarMode::Always)
+        .with_motion(
+            ScrollbarMotion::default()
+                .with_enter(Duration::ZERO)
+                .with_exit(Duration::ZERO)
+                .with_expand(Duration::ZERO),
+        )
+        .with_styles(
+            ScrollbarStyles::default()
+                .track(move |t| {
+                    t.bg(none)
+                        .border_color(none)
+                        .width(px(SCROLLBAR_TRACK_WIDTH))
+                })
+                .track_hover(move |t| {
+                    t.bg(none)
+                        .border_color(none)
+                        .width(px(SCROLLBAR_TRACK_WIDTH))
+                })
+                .track_active(move |t| {
+                    t.bg(none)
+                        .border_color(none)
+                        .width(px(SCROLLBAR_TRACK_WIDTH))
+                })
+                .thumb(move |t| {
+                    t.bg(normal)
+                        .width(px(4.0))
+                        .inset(px(3.0))
+                        .radius(px(2.0))
+                        .min_length(px(SCROLLBAR_MIN_THUMB))
+                })
+                .thumb_hover(move |t| {
+                    t.bg(active)
+                        .width(px(6.0))
+                        .inset(px(2.0))
+                        .radius(px(3.0))
+                        .min_length(px(SCROLLBAR_MIN_THUMB))
+                })
+                .thumb_active(move |t| {
+                    t.bg(active)
+                        .width(px(6.0))
+                        .inset(px(2.0))
+                        .radius(px(3.0))
+                        .min_length(px(SCROLLBAR_MIN_THUMB))
+                }),
+        )
+}
+
+/// Apply the Fluent 2 scrollbar theme to GPUI Kit's base theme (must run after `Theme::sync_base`).
+fn style_library_scrollbars(is_dark: bool, cx: &mut App) {
+    gpui_kit::base::Theme::global_mut(cx).scrollbar = build_scrollbar_theme(is_dark);
+}
+
+/// Apply Fluent 2 motion policy and reduced-motion flag, preserving custom scrollbars.
 pub fn apply_motion_policy(animations_enabled: bool, cx: &mut App) {
     cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
     Theme::update(cx, configure_motion_tokens);
+    style_library_scrollbars(shell_palette(cx).is_dark, cx);
 }
 
 /// Apply resolved theme preference, backdrop, Windows accent, and Argus Fluent tokens to GPUI Kit.
@@ -885,8 +994,8 @@ pub fn apply_fluent_theme(
         theme.colors.sidebar = palette.chrome_bg;
         theme.colors.sidebar_border = Hsla::transparent_black();
 
-        theme.colors.tab_bar = palette.layer;
-        theme.colors.tab_bar_segmented = palette.layer;
+        theme.colors.tab_bar = palette.control_face;
+        theme.colors.tab_bar_segmented = palette.window_bg.blend(palette.control_face);
         theme.colors.tab = Hsla::transparent_black();
         theme.colors.tab_active = palette.control_checked;
         theme.colors.tab_foreground = palette.muted;
@@ -909,6 +1018,7 @@ pub fn apply_fluent_theme(
     });
 
     Theme::sync_base(cx);
+    style_library_scrollbars(is_dark, cx);
     cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
     cx.set_global(palette);
     palette
@@ -969,7 +1079,7 @@ mod tests {
 
     #[test]
     fn easing_curves_hit_endpoints_and_increase_monotonically() {
-        for curve in [ease_out, ease_move] {
+        for curve in [ease_out, ease_enter, ease_move] {
             assert!(curve(0.0).abs() < 1e-3);
             assert!((curve(1.0) - 1.0).abs() < 1e-3);
             let mut prev = -0.001;
@@ -979,6 +1089,33 @@ mod tests {
                 prev = val;
             }
         }
+    }
+
+    #[test]
+    fn scrollbar_theme_uses_fluent_dimensions_and_instant_motion() {
+        for is_dark in [true, false] {
+            let sb = build_scrollbar_theme(is_dark);
+            assert_eq!(sb.mode(), ScrollbarMode::Always);
+            assert_eq!(sb.motion().enter(), Duration::ZERO);
+            assert_eq!(sb.motion().exit(), Duration::ZERO);
+            assert_eq!(sb.motion().expand(), Duration::ZERO);
+        }
+        assert!((scrollbar_thumb_color(false, false).a - 0.22).abs() < 1e-3);
+        assert!((scrollbar_thumb_color(false, true).a - 0.38).abs() < 1e-3);
+        assert!((scrollbar_thumb_color(true, false).a - 0.20).abs() < 1e-3);
+        assert!((scrollbar_thumb_color(true, true).a - 0.34).abs() < 1e-3);
+    }
+
+    #[test]
+    fn font_fallback_list_covers_cjk_and_regional_scripts() {
+        assert!(INTERFACE_FONT_FALLBACKS.contains(&"Meiryo"));
+        assert!(INTERFACE_FONT_FALLBACKS.contains(&"Malgun Gothic"));
+        assert!(INTERFACE_FONT_FALLBACKS.contains(&"Microsoft JhengHei UI"));
+        assert!(INTERFACE_FONT_FALLBACKS.contains(&"Nirmala UI"));
+        assert!(INTERFACE_FONT_FALLBACKS.contains(&"Segoe UI Historic"));
+        let unique: std::collections::HashSet<&str> =
+            INTERFACE_FONT_FALLBACKS.iter().copied().collect();
+        assert_eq!(unique.len(), INTERFACE_FONT_FALLBACKS.len());
     }
 
     #[test]

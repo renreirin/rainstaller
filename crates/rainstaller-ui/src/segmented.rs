@@ -101,7 +101,7 @@ where
     let count = labels.len();
     let on_select = Rc::new(on_select);
     let p = theme::shell_palette(cx);
-    let slow = theme::transition_slow();
+    let slow = theme::transition_slow(cx);
 
     let state = window
         .use_keyed_state(SharedString::from(format!("seg-state-{id}")), cx, |_, _| {

@@ -2,11 +2,11 @@ use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable as _, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    Focusable as _, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
     PathPromptOptions, Render, ScrollStrategy, Styled as _, StyledImage as _, Subscription, Task,
     UniformListScrollHandle, Window,
     component::{
-        Sizable as _, TitleBar, WindowExt as _,
+        Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogId,
         h_flex,
@@ -26,8 +26,8 @@ use rainstaller_core::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    APP_ICON_ASSET_PATH, action_dialog, bridge, game_header, home, inspector, loadout_dialog,
-    mod_list, mod_toolbar, settings, sidebar,
+    APP_ICON_ASSET_PATH, action_dialog, bridge, caption, game_header, home, inspector,
+    loadout_dialog, mod_list, mod_toolbar, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutAction, GlobalShortcutInput, ModFilter, ModListDown, ModListInspect,
@@ -3438,34 +3438,36 @@ impl RainstallerWindow {
         }
     }
 
-    fn render_title_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::shell_palette(cx);
-
-        TitleBar::new()
-            .h(px(40.0))
+        let brand = div()
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
             .pl(px(14.0))
-            .bg(Hsla::transparent_black())
-            .border_color(Hsla::transparent_black())
+            .pr(px(4.0))
             .child(
-                h_flex().w_full().items_center().pr_3().child(
-                    h_flex()
-                        .gap_2p5()
-                        .items_center()
-                        .child(
-                            img(APP_ICON_ASSET_PATH)
-                                .size(px(20.0))
-                                .flex_shrink_0()
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .text_color(p.ink)
-                                .child("Rainstaller"),
-                        ),
-                ),
-            )
+                h_flex()
+                    .gap_2p5()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        img(APP_ICON_ASSET_PATH)
+                            .size(px(20.0))
+                            .flex_shrink_0()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.ink)
+                            .child("Rainstaller"),
+                    ),
+            );
+
+        caption::title_row(brand, window, cx)
     }
 
     fn render_game_workspace(
@@ -3604,7 +3606,7 @@ impl Render for RainstallerWindow {
                 .into_any_element(),
         };
 
-        let status_bar_el = status_bar::render_status_bar(cx.entity(), &self.app, cx);
+        let status_bar_el = status_bar::render_status_bar(cx.entity(), &self.app, window, cx);
 
         let content_host = v_flex()
             .flex_1()
