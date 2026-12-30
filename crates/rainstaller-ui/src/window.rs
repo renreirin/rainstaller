@@ -69,6 +69,7 @@ pub struct RainstallerWindow {
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
     pub inspector_files_open: bool,
+    inspector_overlay: Option<bool>,
     side_nav: sidebar::SideNav,
     side_width: f32,
     sidebar_drag: Option<(Point<Pixels>, f32)>,
@@ -574,6 +575,7 @@ impl RainstallerWindow {
             list_scroll,
             focus_handle,
             inspector_files_open: false,
+            inspector_overlay: None,
             side_nav,
             side_width,
             sidebar_drag: None,
@@ -864,12 +866,17 @@ impl RainstallerWindow {
         }
         let action = {
             let app = self.app.read(cx);
+            let overlay_blocking = state::mod_row_keys_blocked(
+                dialog_open,
+                app.inspector_open && app.has_selected_mod(),
+                self.is_inspector_overlay(window),
+            );
             let visible_ids = app.visible_mod_ids_for_active_game();
             state::resolve_mod_row_key(
                 input,
                 app.active_view,
                 text_input_focused,
-                dialog_open,
+                overlay_blocking,
                 app.keyboard_nav_active,
                 &visible_ids,
                 app.focused_mod_id.as_deref(),
@@ -986,6 +993,16 @@ impl RainstallerWindow {
 
     fn visible_sidebar_width(&self, window: &Window) -> f32 {
         self.side_width.min(Self::sidebar_limit(window))
+    }
+
+    fn content_width(&self, window: &Window) -> f32 {
+        (f32::from(window.viewport_size().width) - self.visible_sidebar_width(window)).max(0.0)
+    }
+
+    fn is_inspector_overlay(&self, window: &Window) -> bool {
+        self.inspector_overlay.unwrap_or_else(|| {
+            inspector::resolve_inspector_overlay_mode(None, self.content_width(window))
+        })
     }
 
     fn resizing_sidebar(&self) -> bool {
@@ -1225,13 +1242,18 @@ impl RainstallerWindow {
         self.open_inspector_for_mod(mod_id, false, cx);
     }
 
-    pub fn close_inspector(&mut self, cx: &mut Context<Self>) {
+    pub fn close_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut closed = false;
         self.app.update(cx, |app, cx| {
             if app.inspector_open {
                 app.inspector_open = false;
+                closed = true;
                 cx.notify();
             }
         });
+        if closed && !self.is_dialog_open(window, cx) && !self.is_text_input_focused(window, cx) {
+            self.focus_handle.focus(window, cx);
+        }
     }
 
     pub fn toggle_inspector_files(&mut self, cx: &mut Context<Self>) {
@@ -3647,8 +3669,15 @@ impl RainstallerWindow {
                 .unwrap_or_default();
             (counts, !app.search_query.trim().is_empty())
         };
-        let header_el =
-            game_header::render_game_header(view.clone(), &self.app, &self.ops, window, cx);
+        let content_width = self.content_width(window);
+        let header_el = game_header::render_game_header(
+            view.clone(),
+            &self.app,
+            &self.ops,
+            content_width,
+            window,
+            cx,
+        );
         let toolbar_el = mod_toolbar::render_mod_toolbar(
             view.clone(),
             &self.app,
@@ -3670,6 +3699,7 @@ impl RainstallerWindow {
             &self.app,
             &self.ops,
             self.inspector_files_open,
+            self.is_inspector_overlay(window),
             window,
             cx,
         );
@@ -3707,6 +3737,7 @@ impl RainstallerWindow {
                     })
                     .child(
                         h_flex()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
@@ -3756,6 +3787,11 @@ impl RainstallerWindow {
 impl Render for RainstallerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sample_side_width(window, cx);
+        let content_width = self.content_width(window);
+        self.inspector_overlay = Some(inspector::resolve_inspector_overlay_mode(
+            self.inspector_overlay,
+            content_width,
+        ));
         let palette = theme::shell_palette(cx);
         let view = cx.entity();
         let active_view = self.app.read(cx).active_view;
@@ -3940,10 +3976,7 @@ impl Render for RainstallerWindow {
                     return;
                 }
                 if active_view == WorkspaceView::Game && inspector_open {
-                    this.app.update(cx, |app, cx| {
-                        app.inspector_open = false;
-                        cx.notify();
-                    });
+                    this.close_inspector(window, cx);
                     return;
                 }
                 if active_view == WorkspaceView::Settings {

@@ -196,16 +196,24 @@ pub fn sync_focused_mod(visible_ids: &[String], current: Option<&str>) -> Option
     visible_ids.iter().find(|v| v.as_str() == id).cloned()
 }
 
+pub fn mod_row_keys_blocked(
+    dialog_open: bool,
+    inspector_open: bool,
+    inspector_overlay: bool,
+) -> bool {
+    dialog_open || (inspector_open && inspector_overlay)
+}
+
 pub fn resolve_mod_row_key(
     input: ModRowKeyInput,
     active_view: WorkspaceView,
     text_input_focused: bool,
-    dialog_open: bool,
+    overlay_blocking: bool,
     keyboard_nav_active: bool,
     visible_ids: &[String],
     current_focused: Option<&str>,
 ) -> Option<ModRowKeyAction> {
-    if active_view != WorkspaceView::Game || text_input_focused || dialog_open {
+    if active_view != WorkspaceView::Game || text_input_focused || overlay_blocking {
         return None;
     }
     match input {
@@ -3212,5 +3220,53 @@ mod tests {
         assert!(!model.is_dialog_open());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_row_keys_blocked_gates_overlay_inspector_but_not_docked_inspector() {
+        let ids = vec!["a".to_string(), "b".to_string()];
+
+        let docked_blocked = mod_row_keys_blocked(false, true, false);
+        assert!(!docked_blocked);
+        assert_eq!(
+            resolve_mod_row_key(
+                ModRowKeyInput::Down,
+                WorkspaceView::Game,
+                false,
+                docked_blocked,
+                true,
+                &ids,
+                Some("a"),
+            ),
+            Some(ModRowKeyAction::MoveFocus {
+                mod_id: "b".to_string(),
+                index: 1,
+            })
+        );
+
+        let overlay_blocked = mod_row_keys_blocked(false, true, true);
+        assert!(overlay_blocked);
+        for input in [
+            ModRowKeyInput::Up,
+            ModRowKeyInput::Down,
+            ModRowKeyInput::Space,
+            ModRowKeyInput::Enter,
+        ] {
+            assert_eq!(
+                resolve_mod_row_key(
+                    input,
+                    WorkspaceView::Game,
+                    false,
+                    overlay_blocked,
+                    true,
+                    &ids,
+                    Some("a"),
+                ),
+                None
+            );
+        }
+
+        assert!(!mod_row_keys_blocked(false, false, true));
+        assert!(mod_row_keys_blocked(true, false, false));
     }
 }

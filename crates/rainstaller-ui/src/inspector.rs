@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Presence, motion::transition},
     component::{
@@ -24,15 +24,30 @@ use crate::{
 };
 
 pub const INSPECTOR_WIDTH: Pixels = px(360.0);
+pub const INSPECTOR_OVERLAY_CENTER: f32 = 860.0;
+pub const INSPECTOR_OVERLAY_ENTER: f32 = 848.0;
+pub const INSPECTOR_OVERLAY_EXIT: f32 = 872.0;
+
+pub fn resolve_inspector_overlay_mode(current: Option<bool>, content_width: f32) -> bool {
+    if !content_width.is_finite() || content_width <= 0.0 {
+        return current.unwrap_or(false);
+    }
+    match current {
+        None => content_width < INSPECTOR_OVERLAY_CENTER,
+        Some(false) => content_width < INSPECTOR_OVERLAY_ENTER,
+        Some(true) => content_width < INSPECTOR_OVERLAY_EXIT,
+    }
+}
 
 pub fn render_inspector(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
     files_open: bool,
+    overlay: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Option<impl IntoElement + use<>> {
+) -> Option<AnyElement> {
     let (want_open, has_selected) = {
         let app = app_entity.read(cx);
         let has_selected = app.has_selected_mod();
@@ -151,6 +166,7 @@ pub fn render_inspector(
     };
 
     let close_view = view.clone();
+    let scrim_view = view.clone();
     let switch_view = view.clone();
     let switch_gid = item.game_id.clone();
     let switch_mid = item.id.clone();
@@ -269,9 +285,9 @@ pub fn render_inspector(
                     )
                     .accessibility_label("Close inspector")
                     .tooltip(|window, cx| controls::tooltip("Close inspector (Esc)", window, cx))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         close_view.update(cx, |this, cx| {
-                            this.close_inspector(cx);
+                            this.close_inspector(window, cx);
                         });
                     }),
                 ),
@@ -1059,42 +1075,88 @@ pub fn render_inspector(
             )
     });
 
-    Some(
-        div()
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .w(INSPECTOR_WIDTH * progress)
-            .opacity(progress)
-            .child(
-                v_flex()
-                    .w(INSPECTOR_WIDTH)
-                    .flex_shrink_0()
-                    .h_full()
-                    .min_h_0()
-                    .border_l_1()
-                    .border_color(p.stroke)
-                    .child(header)
-                    .child(
-                        v_flex()
-                            .id("inspector-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .px(px(16.0))
-                            .pb(px(16.0))
-                            .gap(px(8.0))
-                            .overflow_y_scrollbar()
-                            .child(status_card)
-                            .when_some(conflicts_banner, |this, el| this.child(el))
-                            .child(about_card)
-                            .when_some(deps_card, |this, el| this.child(el))
-                            .when_some(recommends_card, |this, el| this.child(el))
-                            .when_some(files_card, |this, el| this.child(el))
-                            .when_some(maintenance_card, |this, el| this.child(el)),
-                    ),
-            ),
-    )
+    let scroll_body = v_flex()
+        .id("inspector-scroll")
+        .flex_1()
+        .min_h_0()
+        .px(px(16.0))
+        .pb(px(16.0))
+        .gap(px(8.0))
+        .overflow_y_scrollbar()
+        .child(status_card)
+        .when_some(conflicts_banner, |this, el| this.child(el))
+        .child(about_card)
+        .when_some(deps_card, |this, el| this.child(el))
+        .when_some(recommends_card, |this, el| this.child(el))
+        .when_some(files_card, |this, el| this.child(el))
+        .when_some(maintenance_card, |this, el| this.child(el));
+
+    if overlay {
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("inspector-scrim")
+                        .absolute()
+                        .inset_0()
+                        .bg(p.scrim.opacity(progress))
+                        .when(want_open, |d| {
+                            d.occlude()
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    scrim_view.update(cx, |this, cx| {
+                                        this.close_inspector(window, cx);
+                                    });
+                                })
+                        }),
+                )
+                .child(
+                    v_flex()
+                        .id("inspector-overlay-pane")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(INSPECTOR_WIDTH * (progress - 1.0))
+                        .w(INSPECTOR_WIDTH)
+                        .min_h_0()
+                        .bg(p.flyout)
+                        .border_l_1()
+                        .border_color(p.stroke_strong)
+                        .shadow(controls::overlay_inspector_shadow(p.is_dark, progress))
+                        .when(want_open, |d| {
+                            d.occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        })
+                        .child(header)
+                        .child(scroll_body),
+                )
+                .into_any_element(),
+        )
+    } else {
+        Some(
+            div()
+                .h_full()
+                .min_h_0()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .w(INSPECTOR_WIDTH * progress)
+                .opacity(progress)
+                .child(
+                    v_flex()
+                        .w(INSPECTOR_WIDTH)
+                        .flex_shrink_0()
+                        .h_full()
+                        .min_h_0()
+                        .border_l_1()
+                        .border_color(p.stroke)
+                        .child(header)
+                        .child(scroll_body),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 fn render_issue_list(
@@ -1121,4 +1183,30 @@ fn render_issue_list(
                 .text_color(heading_color)
                 .child(path.clone())
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_mode_hysteresis_handles_initial_deadband_and_invalid_widths() {
+        assert!(resolve_inspector_overlay_mode(None, 859.9));
+        assert!(!resolve_inspector_overlay_mode(None, 860.0));
+
+        assert!(resolve_inspector_overlay_mode(Some(false), 847.9));
+        assert!(!resolve_inspector_overlay_mode(Some(false), 848.0));
+        assert!(!resolve_inspector_overlay_mode(Some(false), 860.0));
+        assert!(!resolve_inspector_overlay_mode(Some(false), 871.9));
+
+        assert!(resolve_inspector_overlay_mode(Some(true), 848.0));
+        assert!(resolve_inspector_overlay_mode(Some(true), 860.0));
+        assert!(resolve_inspector_overlay_mode(Some(true), 871.9));
+        assert!(!resolve_inspector_overlay_mode(Some(true), 872.0));
+
+        assert!(!resolve_inspector_overlay_mode(None, 0.0));
+        assert!(resolve_inspector_overlay_mode(Some(true), 0.0));
+        assert!(!resolve_inspector_overlay_mode(Some(false), f32::NAN));
+        assert!(resolve_inspector_overlay_mode(Some(true), -50.0));
+    }
 }
