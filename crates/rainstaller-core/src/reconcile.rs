@@ -101,7 +101,15 @@ impl DeployEngine {
                     let disabled_dir = disabled_mod_dir(gd, &m.id);
                     let mut ok = true;
                     for f in &m.files {
-                        if f.preserved_on_disable {
+                        if f.preserve && f.preserved_on_disable {
+                            let Ok(dst_path) = join_rel_path(gd, &f.rel_path) else {
+                                ok = false;
+                                break;
+                            };
+                            if !fs::metadata(&dst_path).is_ok_and(|meta| meta.is_file()) {
+                                ok = false;
+                                break;
+                            }
                             continue;
                         }
                         let Ok(payload_path) = join_rel_path(&disabled_dir, &f.rel_path) else {
@@ -242,24 +250,30 @@ impl DeployEngine {
                         Err(_) => add_corrupted(&f.rel_path),
                     }
                 } else if f.preserve && f.preserved_on_disable {
-                    if let Some(gd) = game_dir.as_deref() {
-                        let dst_path = join_rel_path(gd, &f.rel_path)?;
-                        if let Ok(meta) = fs::metadata(&dst_path)
-                            && meta.is_file()
-                        {
-                            if meta.len() != f.size {
-                                res.modified_configs.push(f.rel_path.clone());
-                            } else {
-                                match Self::hash_file(&dst_path, &tok) {
-                                    Ok((cur_sha, _)) => {
-                                        if !cur_sha.eq_ignore_ascii_case(&f.sha256) {
-                                            res.modified_configs.push(f.rel_path.clone());
-                                        }
-                                    }
-                                    Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                                    Err(_) => {}
+                    let Some(gd) = game_dir.as_deref() else {
+                        res.missing.push(f.rel_path.clone());
+                        continue;
+                    };
+                    let dst_path = join_rel_path(gd, &f.rel_path)?;
+                    let Ok(meta) = fs::metadata(&dst_path) else {
+                        res.missing.push(f.rel_path.clone());
+                        continue;
+                    };
+                    if !meta.is_file() {
+                        res.missing.push(f.rel_path.clone());
+                        continue;
+                    }
+                    if meta.len() != f.size {
+                        res.modified_configs.push(f.rel_path.clone());
+                    } else {
+                        match Self::hash_file(&dst_path, &tok) {
+                            Ok((cur_sha, _)) => {
+                                if !cur_sha.eq_ignore_ascii_case(&f.sha256) {
+                                    res.modified_configs.push(f.rel_path.clone());
                                 }
                             }
+                            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                            Err(_) => {}
                         }
                     }
                 } else {
@@ -341,59 +355,71 @@ impl DeployEngine {
 
         let game_dir_inspect = game_dir.clone();
         let m_inspect = m.clone();
-        let needs_repair: Vec<DeployedFile> = run_blocking_cancellable(&op_token, move |tok| {
-            let mut damaged = Vec::new();
-            let disabled_dir = disabled_mod_dir(&game_dir_inspect, &m_inspect.id);
+        let (needs_repair, cleared_preserved): (Vec<DeployedFile>, HashSet<String>) =
+            run_blocking_cancellable(&op_token, move |tok| {
+                let mut damaged = Vec::new();
+                let mut cleared = HashSet::new();
+                let disabled_dir = disabled_mod_dir(&game_dir_inspect, &m_inspect.id);
 
-            for f in &m_inspect.files {
-                if tok.is_cancelled() {
-                    return Err(AppError::Cancelled);
-                }
-                let dst = if m_inspect.enabled {
-                    join_rel_path(&game_dir_inspect, &f.rel_path)?
-                } else {
-                    if f.preserved_on_disable {
+                for f in &m_inspect.files {
+                    if tok.is_cancelled() {
+                        return Err(AppError::Cancelled);
+                    }
+                    if !m_inspect.enabled && f.preserve && f.preserved_on_disable {
+                        let dst = join_rel_path(&game_dir_inspect, &f.rel_path)?;
+                        let exists = match fs::metadata(&dst) {
+                            Ok(meta) => meta.is_file(),
+                            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                            Err(err) => return Err(map_io_error(err, &dst)),
+                        };
+                        if !exists {
+                            damaged.push(f.clone());
+                            cleared.insert(normalize_path_key(&f.rel_path));
+                        }
                         continue;
                     }
-                    join_rel_path(&disabled_dir, &f.rel_path)?
-                };
+                    let dst = if m_inspect.enabled {
+                        join_rel_path(&game_dir_inspect, &f.rel_path)?
+                    } else {
+                        join_rel_path(&disabled_dir, &f.rel_path)?
+                    };
 
-                let meta = match fs::metadata(&dst) {
-                    Ok(meta) if meta.is_file() => Some(meta),
-                    Ok(_) => None,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-                    Err(err) => return Err(map_io_error(err, &dst)),
-                };
+                    let meta = match fs::metadata(&dst) {
+                        Ok(meta) if meta.is_file() => Some(meta),
+                        Ok(_) => None,
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                        Err(err) => return Err(map_io_error(err, &dst)),
+                    };
 
-                if m_inspect.enabled && f.preserve && meta.is_some() {
-                    // Never overwrite an existing preserved config file during repair.
-                    continue;
-                }
-
-                let Some(meta) = meta else {
-                    damaged.push(f.clone());
-                    continue;
-                };
-
-                if meta.len() != f.size {
-                    damaged.push(f.clone());
-                    continue;
-                }
-
-                match Self::hash_file(&dst, &tok) {
-                    Ok((cur_sha, _)) => {
-                        if !cur_sha.eq_ignore_ascii_case(&f.sha256) {
-                            damaged.push(f.clone());
-                        }
+                    if m_inspect.enabled && f.preserve && meta.is_some() {
+                        // Never overwrite an existing preserved config file during repair.
+                        continue;
                     }
-                    Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                    Err(_) => damaged.push(f.clone()),
-                }
-            }
 
-            Ok(damaged)
-        })
-        .await?;
+                    let Some(meta) = meta else {
+                        damaged.push(f.clone());
+                        continue;
+                    };
+
+                    if meta.len() != f.size {
+                        damaged.push(f.clone());
+                        continue;
+                    }
+
+                    match Self::hash_file(&dst, &tok) {
+                        Ok((cur_sha, _)) => {
+                            if !cur_sha.eq_ignore_ascii_case(&f.sha256) {
+                                damaged.push(f.clone());
+                            }
+                        }
+                        Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                        Err(_) => damaged.push(f.clone()),
+                    }
+                }
+
+                Ok((damaged, cleared))
+            })
+            .await?;
 
         if !needs_repair.is_empty() {
             let cat = cat.ok_or_else(|| AppError::NotFound {
@@ -520,6 +546,13 @@ impl DeployEngine {
             .update(move |cur| {
                 let cur_gs = cur.ensure_game(&game_id_owned);
                 if let Some(cur_mod) = cur_gs.mods.get_mut(&mod_id_owned) {
+                    if !cleared_preserved.is_empty() {
+                        for f in &mut cur_mod.files {
+                            if cleared_preserved.contains(&normalize_path_key(&f.rel_path)) {
+                                f.preserved_on_disable = false;
+                            }
+                        }
+                    }
                     cur_mod.status = ModStatus::Ok;
                     cur_mod.updated_at = now;
                 }
@@ -842,7 +875,7 @@ mod tests {
             .await
             .expect("disable");
 
-        // Preserved config stays in game dir; modifying/deleting it must not fail disabled mod.
+        // Preserved config stays in game dir; editing it while disabled must not fail reconcile.
         fs::write(&cfg_path, b"user-edited-again").expect("re-edit cfg");
         let gs = h
             .engine
@@ -1166,5 +1199,165 @@ mod tests {
             .expect("reconcile with non-empty tmp");
         assert!(tmp_dir.exists(), "non-empty tmp dir must remain");
         assert_eq!(fs::read(&keep).expect("read keep"), b"in-progress");
+    }
+
+    #[tokio::test]
+    async fn intact_preserved_config_on_disabled_mod_stays_ok_and_preserves_edits() {
+        let h = setup_harness().await;
+        let zip = make_zip(&[
+            ("plugins/alpha.dll", b"dll-bytes-v1"),
+            ("config/alpha.cfg", b"default-config"),
+        ]);
+        let server = start_server(vec![("/alpha.zip".into(), zip.clone())]).await;
+        let cat = sample_catalog(format!("http://{}/alpha.zip", server.addr), "1.0.0", &zip);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("install");
+        let cfg_path = h.game_dir.join("BepInEx/config/alpha.cfg");
+        fs::write(&cfg_path, b"user-edited").expect("edit cfg");
+        h.engine
+            .disable_mod(GAME_ID, "alpha", false, CancellationToken::new())
+            .await
+            .expect("disable");
+
+        fs::write(&cfg_path, b"user-edited-while-disabled").expect("edit cfg while disabled");
+
+        let gs = h.engine.reconcile_game(GAME_ID).await.expect("reconcile");
+        assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
+
+        let vr = h
+            .engine
+            .verify_mod_integrity(GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("verify");
+        assert!(vr.ok);
+        assert!(vr.missing.is_empty());
+        assert!(!vr.missing_payload);
+        assert_eq!(vr.modified_configs, vec!["BepInEx/config/alpha.cfg"]);
+
+        h.engine
+            .enable_mod(None, GAME_ID, "alpha", false, CancellationToken::new())
+            .await
+            .expect("enable");
+        assert_eq!(
+            fs::read(&cfg_path).expect("read cfg"),
+            b"user-edited-while-disabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleted_while_disabled_preserved_config_detected_and_repaired_option_a() {
+        let h = setup_harness().await;
+        let zip = make_zip(&[
+            ("plugins/alpha.dll", b"dll-bytes-v1"),
+            ("config/deleted.cfg", b"stock-deleted"),
+            ("config/intact.cfg", b"stock-intact"),
+        ]);
+        let server = start_server(vec![("/alpha.zip".into(), zip.clone())]).await;
+        let cat = sample_catalog(format!("http://{}/alpha.zip", server.addr), "1.0.0", &zip);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("install");
+        let deleted_cfg = h.game_dir.join("BepInEx/config/deleted.cfg");
+        let intact_cfg = h.game_dir.join("BepInEx/config/intact.cfg");
+        fs::write(&deleted_cfg, b"user-deleted").expect("edit deleted.cfg");
+        fs::write(&intact_cfg, b"user-intact").expect("edit intact.cfg");
+
+        h.engine
+            .disable_mod(GAME_ID, "alpha", false, CancellationToken::new())
+            .await
+            .expect("disable");
+
+        // Delete one preserved config while disabled; leave sibling intact.
+        fs::remove_file(&deleted_cfg).expect("delete preserved config");
+
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile after delete");
+        assert_eq!(gs.mods["alpha"].status, ModStatus::MissingPayload);
+
+        let vr = h
+            .engine
+            .verify_mod_integrity(GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("verify after delete");
+        assert!(!vr.ok);
+        assert!(!vr.missing_payload);
+        assert_eq!(vr.missing, vec!["BepInEx/config/deleted.cfg"]);
+        assert!(vr.corrupted.is_empty());
+        assert_eq!(vr.modified_configs, vec!["BepInEx/config/intact.cfg"]);
+
+        // Option A repair restores deleted.cfg into .rainstaller/disabled/alpha/ only.
+        h.engine
+            .repair_mod(Some(&cat), GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("repair disabled mod");
+
+        let disabled_deleted =
+            disabled_mod_dir(&h.game_dir, "alpha").join("BepInEx/config/deleted.cfg");
+        let disabled_intact =
+            disabled_mod_dir(&h.game_dir, "alpha").join("BepInEx/config/intact.cfg");
+        assert_eq!(
+            fs::read(&disabled_deleted).expect("read restored disabled cfg"),
+            b"stock-deleted"
+        );
+        assert!(
+            !deleted_cfg.exists(),
+            "repair of disabled mod must not write restored config into game dir"
+        );
+        assert!(!disabled_intact.exists());
+        assert_eq!(fs::read(&intact_cfg).expect("read intact"), b"user-intact");
+
+        let st = h.state_store.load().await.expect("load state");
+        let alpha = &st.games[GAME_ID].mods["alpha"];
+        assert_eq!(alpha.status, ModStatus::Ok);
+        let f_del = alpha
+            .files
+            .iter()
+            .find(|f| f.rel_path == "BepInEx/config/deleted.cfg")
+            .expect("deleted.cfg file record");
+        let f_intact = alpha
+            .files
+            .iter()
+            .find(|f| f.rel_path == "BepInEx/config/intact.cfg")
+            .expect("intact.cfg file record");
+        assert!(!f_del.preserved_on_disable);
+        assert!(f_intact.preserved_on_disable);
+        assert_tmp_empty(&h.game_dir);
+
+        // Post-repair reconcile & verify are clean, and enable deploys stock deleted.cfg + keeps intact.cfg.
+        let gs = h
+            .engine
+            .reconcile_game(GAME_ID)
+            .await
+            .expect("reconcile post-repair");
+        assert_eq!(gs.mods["alpha"].status, ModStatus::Ok);
+        let vr = h
+            .engine
+            .verify_mod_integrity(GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .expect("verify post-repair");
+        assert!(vr.ok);
+        assert!(vr.missing.is_empty());
+        assert_eq!(vr.modified_configs, vec!["BepInEx/config/intact.cfg"]);
+
+        h.engine
+            .enable_mod(None, GAME_ID, "alpha", false, CancellationToken::new())
+            .await
+            .expect("enable post-repair");
+        assert_eq!(
+            fs::read(&deleted_cfg).expect("read enabled deleted.cfg"),
+            b"stock-deleted"
+        );
+        assert_eq!(
+            fs::read(&intact_cfg).expect("read enabled intact.cfg"),
+            b"user-intact"
+        );
     }
 }

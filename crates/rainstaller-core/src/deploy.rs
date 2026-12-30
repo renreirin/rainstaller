@@ -639,12 +639,15 @@ impl DeployEngine {
             validate_mod_id_segment(&ex.id)?;
             let disabled_dir = disabled_mod_dir(game_dir, &ex.id);
             let ex_files = ex.files.clone();
+            let gd_check = game_dir.to_path_buf();
             let dd_check = disabled_dir.clone();
-            if run_blocking_cancellable(op_token, move |tok| {
-                has_all_disabled_files(&dd_check, &ex_files, &tok)
-            })
-            .await?
-            {
+            if matches!(
+                run_blocking_cancellable(op_token, move |tok| {
+                    check_disabled_files(&gd_check, &dd_check, &ex_files, &tok)
+                })
+                .await?,
+                DisabledFileCheck::Complete
+            ) {
                 let specs = ex
                     .files
                     .iter()
@@ -703,6 +706,19 @@ impl DeployEngine {
                 preserve: sf.preserve,
             })
             .collect();
+        let prev_files = existing
+            .as_ref()
+            .map(|ex| {
+                ex.files
+                    .iter()
+                    .map(|f| (normalize_path_key(&f.rel_path), f.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_reenable = existing.is_some();
+        if is_reenable {
+            reenabled_ids.push(cm.id.clone());
+        }
         Ok(Some(PlannedMod {
             id: cm.id.clone(),
             name: cm.name.clone(),
@@ -711,8 +727,8 @@ impl DeployEngine {
             requires: cm.requires.clone(),
             conflicts: cm.conflicts.clone(),
             files: specs,
-            prev_files: HashMap::new(),
-            is_reenable: false,
+            prev_files,
+            is_reenable,
             existing,
             source: ModSource::Stage(extract_dir),
         }))
@@ -978,7 +994,7 @@ impl DeployEngine {
                 let dr = disabled_root(&gd);
                 for id in reenabled_ids {
                     let mod_dir = dr.join(id);
-                    prune_empty_subtree(&mod_dir);
+                    let _ = fs::remove_dir_all(&mod_dir);
                 }
                 let _ = fs::remove_dir(&dr);
             })
@@ -1466,16 +1482,30 @@ impl DeployEngine {
             })?;
             let disabled_dir = disabled_mod_dir(game_dir, id);
             let files_check = m.files.clone();
+            let gd_check = game_dir.to_path_buf();
             let dd_check = disabled_dir.clone();
-            let has_all = run_blocking_cancellable(op_token, move |tok| {
-                has_all_disabled_files(&dd_check, &files_check, &tok)
+            match run_blocking_cancellable(op_token, move |tok| {
+                check_disabled_files(&gd_check, &dd_check, &files_check, &tok)
             })
-            .await?;
-            if !has_all {
-                return Err(AppError::NotFound {
-                    resource: "payload".into(),
-                    message: format!("disabled payload missing for mod {id:?}"),
-                });
+            .await?
+            {
+                DisabledFileCheck::Complete => {}
+                DisabledFileCheck::MissingPreservedConfig(rel) => {
+                    return Err(AppError::NotFound {
+                        resource: "payload".into(),
+                        message: format!(
+                            "preserved config {rel:?} for disabled mod {id:?} is missing from the game folder; run Repair to restore it"
+                        ),
+                    });
+                }
+                DisabledFileCheck::MissingPayload => {
+                    return Err(AppError::NotFound {
+                        resource: "payload".into(),
+                        message: format!(
+                            "disabled payload missing for mod {id:?}; run Repair to restore missing files"
+                        ),
+                    });
+                }
             }
             let specs = m
                 .files
@@ -1728,7 +1758,7 @@ impl DeployEngine {
                 .iter()
                 .map(|f| (normalize_path_key(&f.rel_path), f.clone()))
                 .collect();
-            let new_files: Vec<DeployedFile> = staged
+            let mut new_files: Vec<DeployedFile> = staged
                 .into_iter()
                 .map(|sf| {
                     let key = normalize_path_key(&sf.rel_path);
@@ -1750,10 +1780,22 @@ impl DeployEngine {
             let mod_disabled_dir = disabled_mod_dir(&game_dir, mod_id);
             let old_disabled_stash = stage.path().join("old-disabled");
             let new_disabled_stash = stage.path().join("new-disabled");
+            let game_dir_swap = game_dir.clone();
 
             let swap_res = run_blocking_cancellable(&op_token, move |tok| {
                 if tok.is_cancelled() {
                     return Err(AppError::Cancelled);
+                }
+                for f in &mut new_files {
+                    if tok.is_cancelled() {
+                        return Err(AppError::Cancelled);
+                    }
+                    if f.preserve && f.preserved_on_disable {
+                        let dst = join_rel_path(&game_dir_swap, &f.rel_path)?;
+                        if !is_regular_file(&dst)? {
+                            f.preserved_on_disable = false;
+                        }
+                    }
                 }
                 let mut txn = DeployTxn::new();
                 let had_old = mod_disabled_dir.exists();
@@ -1781,11 +1823,11 @@ impl DeployEngine {
                     txn.rollback();
                     return Err(AppError::Cancelled);
                 }
-                Ok(txn)
+                Ok((txn, new_files))
             })
             .await;
 
-            let txn = match swap_res {
+            let (txn, new_files) = match swap_res {
                 Ok(t) => t,
                 Err(err) => {
                     let _ = stage.cleanup_async().await;
@@ -2253,7 +2295,7 @@ impl DeployEngine {
                 let dr = disabled_root(&gd_cleanup);
                 for id in reenabled_ids {
                     let mod_dir = dr.join(id);
-                    prune_empty_subtree(&mod_dir);
+                    let _ = fs::remove_dir_all(&mod_dir);
                 }
                 let _ = fs::remove_dir(&dr);
             }
@@ -3517,27 +3559,40 @@ fn alloc_snap_path(snap_dir: &Path) -> Result<PathBuf> {
     Ok(snap_dir.join(format!("snap-{seq}.bin")))
 }
 
-fn has_all_disabled_files(
+enum DisabledFileCheck {
+    Complete,
+    MissingPayload,
+    MissingPreservedConfig(String),
+}
+
+fn check_disabled_files(
+    game_dir: &Path,
     disabled_dir: &Path,
     files: &[DeployedFile],
     token: &CancellationToken,
-) -> Result<bool> {
-    if !disabled_dir.is_dir() {
-        return Ok(false);
+) -> Result<DisabledFileCheck> {
+    if files.is_empty() && !disabled_dir.is_dir() {
+        return Ok(DisabledFileCheck::MissingPayload);
     }
     for f in files {
         if token.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        if f.preserved_on_disable {
+        if f.preserve && f.preserved_on_disable {
+            let p = join_rel_path(game_dir, &f.rel_path)?;
+            if !is_regular_file(&p)? {
+                return Ok(DisabledFileCheck::MissingPreservedConfig(
+                    f.rel_path.clone(),
+                ));
+            }
             continue;
         }
         let p = join_rel_path(disabled_dir, &f.rel_path)?;
         if !is_regular_file(&p)? {
-            return Ok(false);
+            return Ok(DisabledFileCheck::MissingPayload);
         }
     }
-    Ok(true)
+    Ok(DisabledFileCheck::Complete)
 }
 
 fn is_user_modified(cur_sha: &str, deployed_sha: &str, backup: Option<&BackupEntry>) -> bool {
@@ -3616,9 +3671,22 @@ fn deploy_mod_files_blocking(
 
         let src_meta = fs::metadata(&src_path).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
+                let missing_preserved = move_from_disabled
+                    && is_reenable
+                    && !dst_exists
+                    && f.preserve
+                    && prev_files.get(&key).is_some_and(|p| p.preserved_on_disable);
+                let message = if missing_preserved {
+                    format!(
+                        "preserved config {:?} is missing from the game folder; run Repair to restore it",
+                        f.rel_path
+                    )
+                } else {
+                    format!("staged file missing: {:?}", f.rel_path)
+                };
                 AppError::NotFound {
                     resource: "payload".into(),
-                    message: format!("staged file missing: {:?}", f.rel_path),
+                    message,
                 }
             } else {
                 map_io_error(err, &src_path)
@@ -9002,6 +9070,320 @@ mod tests {
             fs::read(h.game_path.join("BepInEx/plugins/m2.dll")).unwrap(),
             b"m2-v1"
         );
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn enable_and_restore_vanilla_fail_pre_mutation_when_preserved_config_missing() {
+        let h = setup_harness().await;
+        let zip = make_zip(&[
+            ("BepInEx/plugins/alpha.dll", b"alpha-v1"),
+            ("BepInEx/config/alpha.cfg", b"stock-cfg"),
+        ]);
+        let srv = start_server(vec![("/alpha.zip".into(), zip.clone())]).await;
+        let cat = make_catalog(vec![make_archive_mod(
+            "alpha",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/alpha.zip", srv.addr),
+            &zip,
+            vec!["BepInEx/config/*.cfg"],
+        )]);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "alpha", CancellationToken::new())
+            .await
+            .unwrap();
+        let cfg_path = h.game_path.join("BepInEx/config/alpha.cfg");
+        fs::write(&cfg_path, b"user-edited").unwrap();
+
+        h.engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_file(&cfg_path).unwrap();
+
+        let err = h
+            .engine
+            .enable_mod(None, GAME_ID, "alpha", false, CancellationToken::new())
+            .await
+            .expect_err("enable must fail pre-mutation when preserved config missing");
+        match err {
+            AppError::NotFound { resource, message } => {
+                assert_eq!(resource, "payload");
+                assert!(
+                    message.contains("Repair"),
+                    "error should direct user to Repair, got: {message}"
+                );
+                assert!(
+                    message.contains("alpha.cfg"),
+                    "error should name missing preserved config, got: {message}"
+                );
+            }
+            other => panic!("expected AppError::NotFound(payload), got {other:?}"),
+        }
+
+        // Verify zero disk/state mutation.
+        assert!(!h.game_path.join("BepInEx/plugins/alpha.dll").exists());
+        assert!(!cfg_path.exists());
+        let st = h.state_store.load().await.unwrap();
+        let alpha = &st.games[GAME_ID].mods["alpha"];
+        assert!(!alpha.enabled);
+        assert!(
+            alpha
+                .files
+                .iter()
+                .find(|f| f.rel_path == "BepInEx/config/alpha.cfg")
+                .unwrap()
+                .preserved_on_disable
+        );
+        assert_eq!(st.games[GAME_ID].vanilla_snapshot, vec!["alpha"]);
+        assert_tmp_clean(&h.game_path);
+
+        // restore_vanilla_snapshot also fails pre-mutation and preserves vanilla_snapshot.
+        let err = h
+            .engine
+            .restore_vanilla_snapshot(None, GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("restore_vanilla_snapshot must fail");
+        match err {
+            AppError::NotFound { resource, message } => {
+                assert_eq!(resource, "payload");
+                assert!(message.contains("Repair"), "got: {message}");
+            }
+            other => panic!("expected AppError::NotFound(payload), got {other:?}"),
+        }
+        let st_after = h.state_store.load().await.unwrap();
+        assert_eq!(st_after.games[GAME_ID].vanilla_snapshot, vec!["alpha"]);
+        assert!(!st_after.games[GAME_ID].mods["alpha"].enabled);
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn update_disabled_mod_clears_stale_preserved_on_disable_when_missing() {
+        let h = setup_harness().await;
+        let v1 = make_zip(&[
+            ("BepInEx/plugins/p.dll", b"p-v1"),
+            ("BepInEx/config/deleted.cfg", b"v1-deleted"),
+            ("BepInEx/config/intact.cfg", b"v1-intact"),
+        ]);
+        let v2 = make_zip(&[
+            ("BepInEx/plugins/p.dll", b"p-v2"),
+            ("BepInEx/config/deleted.cfg", b"v2-deleted"),
+            ("BepInEx/config/intact.cfg", b"v2-intact"),
+        ]);
+        let srv = start_server(vec![
+            ("/v1.zip".into(), v1.clone()),
+            ("/v2.zip".into(), v2.clone()),
+        ])
+        .await;
+        let cat_v1 = make_catalog(vec![make_archive_mod(
+            "p",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/v1.zip", srv.addr),
+            &v1,
+            vec!["BepInEx/config/*.cfg"],
+        )]);
+        let cat_v2 = make_catalog(vec![make_archive_mod(
+            "p",
+            "2.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/v2.zip", srv.addr),
+            &v2,
+            vec!["BepInEx/config/*.cfg"],
+        )]);
+
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "p", CancellationToken::new())
+            .await
+            .unwrap();
+        let deleted_cfg = h.game_path.join("BepInEx/config/deleted.cfg");
+        let intact_cfg = h.game_path.join("BepInEx/config/intact.cfg");
+        fs::write(&deleted_cfg, b"user-deleted").unwrap();
+        fs::write(&intact_cfg, b"user-intact").unwrap();
+
+        h.engine
+            .disable_mod(GAME_ID, "p", false, CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_file(&deleted_cfg).unwrap();
+
+        h.engine
+            .update_mod(&cat_v2, GAME_ID, "p", CancellationToken::new())
+            .await
+            .unwrap();
+
+        let st = h.state_store.load().await.unwrap();
+        let p = &st.games[GAME_ID].mods["p"];
+        assert!(!p.enabled);
+        assert_eq!(p.version, "2.0.0");
+        assert!(
+            !p.files
+                .iter()
+                .find(|f| f.rel_path == "BepInEx/config/deleted.cfg")
+                .unwrap()
+                .preserved_on_disable
+        );
+        assert!(
+            p.files
+                .iter()
+                .find(|f| f.rel_path == "BepInEx/config/intact.cfg")
+                .unwrap()
+                .preserved_on_disable
+        );
+
+        let gs = h.engine.reconcile_game(GAME_ID).await.unwrap();
+        assert_eq!(gs.mods["p"].status, ModStatus::Ok);
+
+        h.engine
+            .enable_mod(None, GAME_ID, "p", false, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/p.dll")).unwrap(),
+            b"p-v2"
+        );
+        assert_eq!(fs::read(&deleted_cfg).unwrap(), b"v2-deleted");
+        assert_eq!(fs::read(&intact_cfg).unwrap(), b"user-intact");
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn uninstall_disabled_mod_with_missing_preserved_config_succeeds() {
+        for remove_modified_configs in [false, true] {
+            let h = setup_harness().await;
+            let zip = make_zip(&[
+                ("BepInEx/plugins/p.dll", b"p-v1"),
+                ("BepInEx/config/p.cfg", b"stock-cfg"),
+            ]);
+            let srv = start_server(vec![("/p.zip".into(), zip.clone())]).await;
+            let cat = make_catalog(vec![make_archive_mod(
+                "p",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/p.zip", srv.addr),
+                &zip,
+                vec!["BepInEx/config/*.cfg"],
+            )]);
+
+            h.engine
+                .install_mod(&cat, GAME_ID, "p", CancellationToken::new())
+                .await
+                .unwrap();
+            let cfg_path = h.game_path.join("BepInEx/config/p.cfg");
+            fs::write(&cfg_path, b"user-cfg").unwrap();
+            h.engine
+                .disable_mod(GAME_ID, "p", false, CancellationToken::new())
+                .await
+                .unwrap();
+            fs::remove_file(&cfg_path).unwrap();
+
+            h.engine
+                .uninstall_mod(
+                    GAME_ID,
+                    "p",
+                    false,
+                    remove_modified_configs,
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("uninstall disabled mod with missing preserved config must succeed");
+
+            let st = h.state_store.load().await.unwrap();
+            assert!(!st.games[GAME_ID].mods.contains_key("p"));
+            assert!(!disabled_mod_dir(&h.game_path, "p").exists());
+            assert_tmp_clean(&h.game_path);
+        }
+    }
+
+    #[tokio::test]
+    async fn stage_mod_for_enable_redownloads_disabled_dep_with_missing_preserved_config() {
+        let h = setup_harness().await;
+        let dep_zip = make_zip(&[
+            ("BepInEx/plugins/dep.dll", b"dep-v1"),
+            ("BepInEx/config/deleted.cfg", b"stock-deleted"),
+            ("BepInEx/config/intact.cfg", b"stock-intact"),
+        ]);
+        let child_zip = make_zip(&[("BepInEx/plugins/child.dll", b"child-v1")]);
+        let srv = start_server(vec![
+            ("/dep.zip".into(), dep_zip.clone()),
+            ("/child.zip".into(), child_zip.clone()),
+        ])
+        .await;
+        let cat = make_catalog(vec![
+            make_archive_mod(
+                "dep",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/dep.zip", srv.addr),
+                &dep_zip,
+                vec!["BepInEx/config/*.cfg"],
+            ),
+            make_archive_mod(
+                "child",
+                "1.0.0",
+                Some("plugin"),
+                vec!["dep"],
+                format!("http://{}/child.zip", srv.addr),
+                &child_zip,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .install_mod(&cat, GAME_ID, "dep", CancellationToken::new())
+            .await
+            .unwrap();
+        let deleted_cfg = h.game_path.join("BepInEx/config/deleted.cfg");
+        let intact_cfg = h.game_path.join("BepInEx/config/intact.cfg");
+        fs::write(&deleted_cfg, b"user-deleted").unwrap();
+        fs::write(&intact_cfg, b"user-intact").unwrap();
+
+        h.engine
+            .disable_mod(GAME_ID, "dep", false, CancellationToken::new())
+            .await
+            .unwrap();
+        fs::remove_file(&deleted_cfg).unwrap();
+
+        // Installing child requires dep; stage_mod_for_enable sees missing preserved config and falls back to re-download.
+        h.engine
+            .install_mod(&cat, GAME_ID, "child", CancellationToken::new())
+            .await
+            .expect("install child must recover disabled dep via re-download fallback");
+
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/dep.dll")).unwrap(),
+            b"dep-v1"
+        );
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/child.dll")).unwrap(),
+            b"child-v1"
+        );
+        assert_eq!(fs::read(&deleted_cfg).unwrap(), b"stock-deleted");
+        assert_eq!(
+            fs::read(&intact_cfg).unwrap(),
+            b"user-intact",
+            "re-download fallback must preserve intact sibling preserved config"
+        );
+        assert!(
+            !disabled_mod_dir(&h.game_path, "dep").exists(),
+            "stale disabled payload dir should be cleaned after re-download enable"
+        );
+        let st = h.state_store.load().await.unwrap();
+        assert!(st.games[GAME_ID].mods["dep"].enabled);
+        assert!(
+            st.games[GAME_ID].mods["dep"]
+                .files
+                .iter()
+                .all(|f| !f.preserved_on_disable)
+        );
+        assert!(st.games[GAME_ID].backups.is_empty());
         assert_tmp_clean(&h.game_path);
     }
 }
