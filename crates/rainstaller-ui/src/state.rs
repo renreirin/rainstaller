@@ -571,7 +571,6 @@ pub struct AppModel {
     pub pending_dialog: Option<PendingDialog>,
     pub update_dialog: Option<UpdateDialogMode>,
     pub import_loadout_dialog: Option<ImportLoadoutState>,
-    pub updating_all: bool,
     pub app_update_status: AppUpdateStatus,
     pub announced_update_version: Option<String>,
     pub current_release_notes: Option<AppliedUpdate>,
@@ -607,7 +606,6 @@ impl AppModel {
             pending_dialog: None,
             update_dialog: None,
             import_loadout_dialog: None,
-            updating_all: false,
             app_update_status: AppUpdateStatus::default(),
             announced_update_version: None,
             current_release_notes: None,
@@ -705,10 +703,7 @@ impl AppModel {
 
     pub fn can_play_game(&self, game_id: &str, ops: &OpsModel) -> bool {
         let folder = self.folder_info(game_id);
-        folder.active_path().is_some()
-            && folder.is_verified()
-            && !ops.has_active_game_op(game_id)
-            && !ops.is_launching(game_id)
+        folder.active_path().is_some() && folder.is_verified() && !ops.is_game_locked(game_id)
     }
 
     pub fn active_game(&self) -> Option<&Game> {
@@ -967,6 +962,13 @@ impl AppModel {
         self.verify_results
             .get(&Self::verify_result_key(game_id, mod_id))
     }
+
+    pub fn clear_verify_results_for_game(&mut self, game_id: &str) -> bool {
+        let prefix = format!("{game_id}::");
+        let before = self.verify_results.len();
+        self.verify_results.retain(|k, _| !k.starts_with(&prefix));
+        self.verify_results.len() != before
+    }
 }
 
 fn role_rank(role: Option<&str>) -> u8 {
@@ -1099,6 +1101,7 @@ pub struct OpsModel {
     tokens: BTreeMap<String, (CancellationToken, String)>,
     active_game_ops: BTreeMap<String, usize>,
     launching_games: BTreeSet<String>,
+    update_all_tokens: BTreeMap<String, CancellationToken>,
 }
 
 impl OpsModel {
@@ -1270,6 +1273,48 @@ impl OpsModel {
 
     pub fn has_active_game_op(&self, game_id: &str) -> bool {
         self.active_game_ops.contains_key(game_id)
+    }
+
+    pub fn is_game_locked(&self, game_id: &str) -> bool {
+        self.has_active_game_op(game_id) || self.is_launching(game_id)
+    }
+
+    pub fn begin_update_all(&mut self, game_id: &str) -> CancellationToken {
+        let token = CancellationToken::new();
+        if let Some(prev) = self
+            .update_all_tokens
+            .insert(game_id.to_string(), token.clone())
+        {
+            prev.cancel();
+            self.decrement_game_op(game_id);
+        }
+        self.begin_game_op(game_id);
+        token
+    }
+
+    pub fn cancel_update_all(&self, game_id: &str) -> bool {
+        if let Some(token) = self.update_all_tokens.get(game_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn finish_update_all(&mut self, game_id: &str) {
+        if self.update_all_tokens.remove(game_id).is_some() {
+            self.finish_game_op(game_id);
+        }
+    }
+
+    pub fn is_updating_all(&self, game_id: &str) -> bool {
+        self.update_all_tokens.contains_key(game_id)
+    }
+
+    pub fn is_cancelling_update_all(&self, game_id: &str) -> bool {
+        self.update_all_tokens
+            .get(game_id)
+            .is_some_and(CancellationToken::is_cancelled)
     }
 
     pub fn start_launching(&mut self, game_id: &str) {
@@ -1884,6 +1929,86 @@ mod tests {
         ops.finish_launching("gtfo");
         assert!(!ops.is_launching("gtfo"));
         assert!(model.can_play_game("gtfo", &ops));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ops_model_is_game_locked_covers_ops_update_all_and_launch() {
+        let mut ops = OpsModel::new();
+        assert!(!ops.is_game_locked("gtfo"));
+        assert!(!ops.is_game_locked("ror2"));
+
+        let _tok = ops.begin_op("gtfo".into(), "m1".into(), "downloading", "Working");
+        assert!(ops.is_game_locked("gtfo"));
+        assert!(!ops.is_game_locked("ror2"));
+        ops.finish_op("m1");
+        assert!(!ops.is_game_locked("gtfo"));
+
+        ops.begin_game_op("gtfo");
+        assert!(ops.is_game_locked("gtfo"));
+        assert!(!ops.is_game_locked("ror2"));
+        ops.finish_game_op("gtfo");
+        assert!(!ops.is_game_locked("gtfo"));
+
+        let _ua = ops.begin_update_all("gtfo");
+        assert!(ops.is_game_locked("gtfo"));
+        assert!(!ops.is_game_locked("ror2"));
+        ops.finish_update_all("gtfo");
+        assert!(!ops.is_game_locked("gtfo"));
+
+        ops.start_launching("gtfo");
+        assert!(ops.is_game_locked("gtfo"));
+        assert!(!ops.is_game_locked("ror2"));
+        ops.finish_launching("gtfo");
+        assert!(!ops.is_game_locked("gtfo"));
+    }
+
+    #[test]
+    fn ops_model_update_all_cancel_state_is_game_scoped() {
+        let mut ops = OpsModel::new();
+        let tok = ops.begin_update_all("gtfo");
+        assert!(ops.is_updating_all("gtfo"));
+        assert!(!ops.is_updating_all("ror2"));
+        assert!(!ops.is_cancelling_update_all("gtfo"));
+        assert!(!ops.cancel_update_all("ror2"));
+
+        assert!(ops.cancel_update_all("gtfo"));
+        assert!(tok.is_cancelled());
+        assert!(ops.is_cancelling_update_all("gtfo"));
+        assert!(!ops.is_cancelling_update_all("ror2"));
+
+        ops.finish_update_all("gtfo");
+        assert!(!ops.is_updating_all("gtfo"));
+        assert!(!ops.is_cancelling_update_all("gtfo"));
+        assert!(!ops.is_game_locked("gtfo"));
+    }
+
+    #[test]
+    fn app_model_clear_verify_results_for_game_only_clears_target_game() {
+        let (mut model, dir) = sample_model();
+        let ok_res = VerifyResult {
+            ok: true,
+            missing: vec![],
+            corrupted: vec![],
+            modified_configs: vec![],
+            missing_payload: false,
+        };
+        model
+            .verify_results
+            .insert(AppModel::verify_result_key("gtfo", "m1"), ok_res.clone());
+        model
+            .verify_results
+            .insert(AppModel::verify_result_key("gtfo", "m2"), ok_res.clone());
+        model
+            .verify_results
+            .insert(AppModel::verify_result_key("ror2", "m1"), ok_res);
+
+        assert!(model.clear_verify_results_for_game("gtfo"));
+        assert!(model.verify_result("gtfo", "m1").is_none());
+        assert!(model.verify_result("gtfo", "m2").is_none());
+        assert!(model.verify_result("ror2", "m1").is_some());
+        assert!(!model.clear_verify_results_for_game("gtfo"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
