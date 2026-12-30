@@ -6,7 +6,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, ElementExt as _, Tab, Tabs, motion::transition},
-    component::{Icon, h_flex, scroll::ScrollableElement as _, v_flex},
+    component::{Icon, h_flex, menu::ContextMenuExt as _, scroll::ScrollableElement as _, v_flex},
     div, point,
     prelude::FluentBuilder as _,
     px, relative,
@@ -15,6 +15,7 @@ use rainstaller_core::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_M
 
 use crate::{
     controls::{self, StateTone},
+    game_header,
     state::{AppModel, GameCounts, OpsModel, WorkspaceView},
     theme,
     window::RainstallerWindow,
@@ -307,11 +308,14 @@ pub fn render_sidebar(
             };
             let is_active = game.is_active;
             let nav_view = view.clone();
+            let ctx_view = view.clone();
+            let ctx_gid = game_id.clone();
+            let ctx_id = SharedString::from(format!("nav-game-ctx-{game_id}"));
             let item_key: SharedString = format!("game:{game_id}").into();
             let item_geom = geom.clone();
             let aria_name = game_name.clone();
 
-            Tab::new(SharedString::from(format!("nav-game-{game_id}")))
+            let tab = Tab::new(SharedString::from(format!("nav-game-{game_id}")))
                 .selected(is_active)
                 .set_position(index + 2, total_tabs)
                 .accessibility_label(aria_name)
@@ -433,6 +437,20 @@ pub fn render_sidebar(
                                         }),
                                 )
                             }),
+                    )
+                });
+
+            // Tab defers `.id(self.id)` until render(), so give ContextMenu a unique wrapper ID.
+            div()
+                .id(ctx_id)
+                .w_full()
+                .child(tab)
+                .context_menu(move |menu, _, cx| {
+                    game_header::build_game_context_menu(
+                        menu,
+                        ctx_view.clone(),
+                        ctx_gid.clone(),
+                        cx,
                     )
                 })
         })

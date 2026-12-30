@@ -7,14 +7,18 @@ use gpui_kit::{
     assets::IconName,
     base::motion::transition,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, Size, h_flex, progress::Progress,
-        scroll::ScrollableElement as _, skeleton::Skeleton, v_flex,
+        ActiveTheme as _, Icon, Sizable as _, Size, h_flex,
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        progress::Progress,
+        scroll::ScrollableElement as _,
+        skeleton::Skeleton,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     px, uniform_list,
 };
-use rainstaller_core::ModStatus;
+use rainstaller_core::{APP_VERSION, ModStatus};
 
 use crate::{
     controls::{self, Tone},
@@ -31,6 +35,8 @@ struct RowSnapshot {
     item: MergedModItem,
     op: Option<ModOpState>,
     game_locked: bool,
+    game_launching: bool,
+    conflict_names: Vec<String>,
     selected: bool,
     keyboard_focused: bool,
     is_last: bool,
@@ -47,6 +53,133 @@ pub(crate) fn pill(label: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> impl I
         .font_weight(theme::LABEL_WEIGHT)
         .text_color(fg)
         .child(label.into())
+}
+
+pub(crate) fn pill_with_tooltip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    tip: String,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+        .child(pill(label, bg, fg))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModPillKind {
+    Drifted,
+    MissingPayload,
+    Unlisted,
+    Unsupported,
+    RequiresAppUpdate,
+    Conflicts,
+}
+
+pub(crate) fn mod_pill_tooltip(
+    kind: ModPillKind,
+    item: &MergedModItem,
+    conflict_names: &[String],
+) -> String {
+    match kind {
+        ModPillKind::Drifted => {
+            "Deployed files on disk differ from the tracked install. Repair or reinstall to reconcile."
+                .to_string()
+        }
+        ModPillKind::MissingPayload => {
+            "Saved files for this disabled mod are missing from .rainstaller/disabled/. Repair or uninstall to resolve."
+                .to_string()
+        }
+        ModPillKind::Unlisted => {
+            "No longer listed in the current catalog. Installed locally; you can still toggle or uninstall it."
+                .to_string()
+        }
+        ModPillKind::Unsupported => {
+            "This mod's install method is not supported by this version of Rainstaller.".to_string()
+        }
+        ModPillKind::RequiresAppUpdate => match item
+            .min_app_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some(min) => format!(
+                "Requires Rainstaller v{} or newer (current: v{}).",
+                state::normalize_version_tag(min),
+                state::normalize_version_tag(APP_VERSION)
+            ),
+            None => "Requires a newer version of Rainstaller.".to_string(),
+        },
+        ModPillKind::Conflicts => {
+            let names = if conflict_names.is_empty() {
+                item.active_conflicts.join(", ")
+            } else {
+                conflict_names.join(", ")
+            };
+            if conflict_names.len().max(item.active_conflicts.len()) == 1 {
+                format!("Conflicts with enabled mod: {names}. Disable it first.")
+            } else {
+                format!("Conflicts with enabled mods: {names}. Disable them first.")
+            }
+        }
+    }
+}
+
+pub(crate) fn disabled_action_tooltip(
+    mod_busy: bool,
+    game_launching: bool,
+    game_locked: bool,
+    item: &MergedModItem,
+    conflict_names: &[String],
+    check_blocked: bool,
+) -> Option<String> {
+    if game_launching {
+        return Some("Wait for game launch to settle".to_string());
+    }
+    if mod_busy {
+        return Some("Wait for current mod operation to finish".to_string());
+    }
+    if game_locked {
+        return Some("Wait for active mod operation to finish".to_string());
+    }
+    if !check_blocked {
+        return None;
+    }
+    if item.requires_app_update {
+        return Some(
+            match item
+                .min_app_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                Some(min) => format!(
+                    "Requires Rainstaller v{} or newer",
+                    state::normalize_version_tag(min)
+                ),
+                None => "Requires a newer version of Rainstaller".to_string(),
+            },
+        );
+    }
+    if item.unsupported_strategy {
+        return Some("Install method is not supported by this version of Rainstaller".to_string());
+    }
+    if !item.active_conflicts.is_empty() {
+        let names = if conflict_names.is_empty() {
+            item.active_conflicts.join(", ")
+        } else {
+            conflict_names.join(", ")
+        };
+        let count = conflict_names.len().max(item.active_conflicts.len());
+        return Some(if count == 1 {
+            format!("Conflicts with {names} — disable it first")
+        } else {
+            format!("Conflicts with {names} — disable conflicting mods first")
+        });
+    }
+    None
 }
 
 pub(crate) fn mono_pill(
@@ -126,6 +259,248 @@ pub(crate) fn row_controls_disabled(
     (action_disabled, action_disabled || (blocked && !enabled))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModContextMenuInput {
+    pub installed: bool,
+    pub enabled: bool,
+    pub has_update: bool,
+    pub blocked: bool,
+    pub mod_busy: bool,
+    pub mod_downloading: bool,
+    pub game_locked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModContextMenuEntry {
+    CancelDownload,
+    Install { disabled: bool },
+    Enable { disabled: bool },
+    Disable { disabled: bool },
+    Update { disabled: bool },
+    Inspect,
+    Separator,
+    Verify { disabled: bool },
+    Repair { disabled: bool },
+    Uninstall { disabled: bool },
+}
+
+pub(crate) fn mod_context_menu_entries(input: &ModContextMenuInput) -> Vec<ModContextMenuEntry> {
+    let downloading = input.mod_busy && input.mod_downloading;
+    let action_disabled = input.mod_busy || input.game_locked;
+
+    if !input.installed {
+        let primary = if downloading {
+            ModContextMenuEntry::CancelDownload
+        } else {
+            ModContextMenuEntry::Install {
+                disabled: action_disabled || input.blocked,
+            }
+        };
+        return vec![primary, ModContextMenuEntry::Inspect];
+    }
+
+    let mut entries = Vec::with_capacity(8);
+    if downloading {
+        entries.push(ModContextMenuEntry::CancelDownload);
+    } else {
+        if input.enabled {
+            entries.push(ModContextMenuEntry::Disable {
+                disabled: action_disabled,
+            });
+        } else {
+            entries.push(ModContextMenuEntry::Enable {
+                disabled: action_disabled || input.blocked,
+            });
+        }
+        if input.has_update {
+            entries.push(ModContextMenuEntry::Update {
+                disabled: action_disabled || input.blocked,
+            });
+        }
+    }
+    entries.push(ModContextMenuEntry::Inspect);
+    entries.push(ModContextMenuEntry::Separator);
+    entries.push(ModContextMenuEntry::Verify {
+        disabled: action_disabled,
+    });
+    entries.push(ModContextMenuEntry::Repair {
+        disabled: action_disabled,
+    });
+    entries.push(ModContextMenuEntry::Separator);
+    entries.push(ModContextMenuEntry::Uninstall {
+        disabled: action_disabled,
+    });
+    entries
+}
+
+fn build_mod_context_menu(
+    mut menu: PopupMenu,
+    view: Entity<RainstallerWindow>,
+    game_id: String,
+    mod_id: String,
+    cx: &App,
+) -> PopupMenu {
+    let input = {
+        let win = view.read(cx);
+        let app = win.app.read(cx);
+        let ops = win.ops.read(cx);
+        let Some(item) = app
+            .merged_mods(&game_id)
+            .into_iter()
+            .find(|m| m.id == mod_id)
+        else {
+            return menu;
+        };
+        let op = ops.op_for_game(&game_id, &mod_id);
+        ModContextMenuInput {
+            installed: item.installed.is_some(),
+            enabled: item.enabled,
+            has_update: item.has_update,
+            blocked: is_blocked(&item),
+            mod_busy: op.is_some(),
+            mod_downloading: op.is_some_and(|op| {
+                op.progress.is_some() || op.stage.eq_ignore_ascii_case("downloading")
+            }),
+            game_locked: ops.is_game_locked(&game_id),
+        }
+    };
+
+    for entry in mod_context_menu_entries(&input) {
+        menu = match entry {
+            ModContextMenuEntry::CancelDownload => {
+                let v = view.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Cancel download")
+                        .icon(IconName::X)
+                        .on_click(move |_, _, cx| {
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.cancel_mod_op(mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Install { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Install")
+                        .icon(IconName::Download)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.install_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Enable { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Enable")
+                        .icon(IconName::CircleCheck)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.toggle_mod(gid, mid, true, false, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Disable { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Disable")
+                        .icon(IconName::Minus)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.toggle_mod(gid, mid, false, false, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Update { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Update")
+                        .icon(IconName::ArrowDownToLine)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.update_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Inspect => {
+                let v = view.clone();
+                let mid = mod_id.clone();
+                menu.item(PopupMenuItem::new("Inspect").icon(IconName::Info).on_click(
+                    move |_, _, cx| {
+                        let mid = mid.clone();
+                        v.update(cx, |this, cx| this.select_mod(mid, cx));
+                    },
+                ))
+            }
+            ModContextMenuEntry::Separator => menu.separator(),
+            ModContextMenuEntry::Verify { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Verify integrity")
+                        .icon(IconName::ShieldCheck)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.verify_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Repair { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Repair")
+                        .icon(IconName::Wrench)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.repair_mod(gid, mid, cx));
+                        }),
+                )
+            }
+            ModContextMenuEntry::Uninstall { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mid = mod_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Uninstall…")
+                        .icon(IconName::Trash)
+                        .danger()
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            let mid = mid.clone();
+                            v.update(cx, |this, cx| this.request_uninstall_mod(gid, mid, cx));
+                        }),
+                )
+            }
+        };
+    }
+    menu
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_contextual_action(
     view: Entity<RainstallerWindow>,
@@ -133,6 +508,8 @@ pub(crate) fn render_contextual_action(
     is_busy: bool,
     is_downloading: bool,
     game_locked: bool,
+    game_launching: bool,
+    conflict_names: &[String],
     id_prefix: &str,
     primary_cta: bool,
     p: &theme::ShellPalette,
@@ -178,6 +555,14 @@ pub(crate) fn render_contextual_action(
         } else {
             Tone::Plain
         };
+        let tip = disabled_action_tooltip(
+            is_busy,
+            game_launching,
+            game_locked,
+            item,
+            conflict_names,
+            true,
+        );
         return Some(
             make(
                 format!("{id_prefix}-install-{mod_id}"),
@@ -185,6 +570,9 @@ pub(crate) fn render_contextual_action(
                 tone,
                 is_blocked(item) || action_disabled,
             )
+            .when_some(tip, |b, tip| {
+                b.tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+            })
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
                 let mod_id = mod_id.clone();
@@ -203,6 +591,14 @@ pub(crate) fn render_contextual_action(
         } else {
             Tone::Plain
         };
+        let tip = disabled_action_tooltip(
+            is_busy,
+            game_launching,
+            game_locked,
+            item,
+            conflict_names,
+            false,
+        );
         return Some(
             make(
                 format!("{id_prefix}-update-{mod_id}"),
@@ -210,6 +606,9 @@ pub(crate) fn render_contextual_action(
                 tone,
                 action_disabled,
             )
+            .when_some(tip, |b, tip| {
+                b.tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+            })
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
                 let mod_id = mod_id.clone();
@@ -223,6 +622,14 @@ pub(crate) fn render_contextual_action(
 
     if matches!(item.status, ModStatus::Drifted | ModStatus::MissingPayload) {
         let repair_view = view;
+        let tip = disabled_action_tooltip(
+            is_busy,
+            game_launching,
+            game_locked,
+            item,
+            conflict_names,
+            false,
+        );
         return Some(
             make(
                 format!("{id_prefix}-repair-{mod_id}"),
@@ -230,6 +637,9 @@ pub(crate) fn render_contextual_action(
                 Tone::Plain,
                 action_disabled,
             )
+            .when_some(tip, |b, tip| {
+                b.tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
+            })
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
                 let mod_id = mod_id.clone();
@@ -289,12 +699,23 @@ pub fn render_mod_list(
                 .map(|(ix, item)| {
                     let op = ops.op_for_game(&item.game_id, &item.id).cloned();
                     let game_locked = ops.is_game_locked(&item.game_id);
+                    let game_launching = ops.is_launching(&item.game_id);
+                    let conflict_names = if item.active_conflicts.is_empty() {
+                        Vec::new()
+                    } else {
+                        item.active_conflicts
+                            .iter()
+                            .map(|id| app.mod_display_name(&item.game_id, id))
+                            .collect()
+                    };
                     let selected = selected_id == Some(item.id.as_str());
                     let keyboard_focused = focused_id == Some(item.id.as_str());
                     RowSnapshot {
                         item,
                         op,
                         game_locked,
+                        game_launching,
+                        conflict_names,
                         selected,
                         keyboard_focused,
                         is_last: ix + 1 == total,
@@ -672,18 +1093,31 @@ fn render_mod_row(
     let row_mod_id = item.id.clone();
     let (_, switch_disabled) =
         row_controls_disabled(is_busy, snap.game_locked, is_blocked(item), item.enabled);
+    let switch_tip = disabled_action_tooltip(
+        is_busy,
+        snap.game_launching,
+        snap.game_locked,
+        item,
+        &snap.conflict_names,
+        !item.enabled,
+    );
     let action_btn = render_contextual_action(
         view.clone(),
         item,
         is_busy,
         is_downloading,
         snap.game_locked,
+        snap.game_launching,
+        &snap.conflict_names,
         "row",
         false,
         &p,
     );
     let switch_game_id = item.game_id.clone();
     let switch_mod_id = item.id.clone();
+    let ctx_view = view.clone();
+    let ctx_gid = item.game_id.clone();
+    let ctx_mid = item.id.clone();
     let controls_view = view.clone();
     let switch_view = view;
     let selected_bg = p.selected_bg;
@@ -797,62 +1231,84 @@ fn render_mod_row(
                                     ))
                                 })
                                 .when(is_installed && item.status == ModStatus::Drifted, |this| {
-                                    this.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "drifted-pill-{}",
-                                                item.id
-                                            )))
-                                            .tooltip(|window, cx| {
-                                                controls::tooltip(
-                                                    "Deployed files on disk differ from the tracked install. Repair or reinstall to reconcile.",
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .child(pill(
-                                                "Drifted",
-                                                p.badge_warning_bg,
-                                                p.badge_warning_fg,
-                                            )),
-                                    )
+                                    this.child(pill_with_tooltip(
+                                        format!("row-drifted-pill-{}", item.id),
+                                        "Drifted",
+                                        p.badge_warning_bg,
+                                        p.badge_warning_fg,
+                                        mod_pill_tooltip(
+                                            ModPillKind::Drifted,
+                                            item,
+                                            &snap.conflict_names,
+                                        ),
+                                    ))
                                 })
                                 .when(
                                     is_installed && item.status == ModStatus::MissingPayload,
                                     |this| {
-                                        this.child(pill(
+                                        this.child(pill_with_tooltip(
+                                            format!("row-missing-pill-{}", item.id),
                                             "Missing files",
                                             p.badge_danger_bg,
                                             p.badge_danger_fg,
+                                            mod_pill_tooltip(
+                                                ModPillKind::MissingPayload,
+                                                item,
+                                                &snap.conflict_names,
+                                            ),
                                         ))
                                     },
                                 )
                                 .when(item.unlisted, |this| {
-                                    this.child(pill(
+                                    this.child(pill_with_tooltip(
+                                        format!("row-unlisted-pill-{}", item.id),
                                         "Unlisted",
                                         p.badge_warning_bg,
                                         p.badge_warning_fg,
+                                        mod_pill_tooltip(
+                                            ModPillKind::Unlisted,
+                                            item,
+                                            &snap.conflict_names,
+                                        ),
                                     ))
                                 })
                                 .when(item.unsupported_strategy, |this| {
-                                    this.child(pill(
+                                    this.child(pill_with_tooltip(
+                                        format!("row-unsupported-pill-{}", item.id),
                                         "Unsupported",
                                         p.badge_warning_bg,
                                         p.badge_warning_fg,
+                                        mod_pill_tooltip(
+                                            ModPillKind::Unsupported,
+                                            item,
+                                            &snap.conflict_names,
+                                        ),
                                     ))
                                 })
                                 .when(item.requires_app_update, |this| {
-                                    this.child(pill(
+                                    this.child(pill_with_tooltip(
+                                        format!("row-app-update-pill-{}", item.id),
                                         "Update app",
                                         p.badge_warning_bg,
                                         p.badge_warning_fg,
+                                        mod_pill_tooltip(
+                                            ModPillKind::RequiresAppUpdate,
+                                            item,
+                                            &snap.conflict_names,
+                                        ),
                                     ))
                                 })
                                 .when(!item.active_conflicts.is_empty(), |this| {
-                                    this.child(pill(
+                                    this.child(pill_with_tooltip(
+                                        format!("row-conflicts-pill-{}", item.id),
                                         "Conflicts",
                                         p.badge_danger_bg,
                                         p.badge_danger_fg,
+                                        mod_pill_tooltip(
+                                            ModPillKind::Conflicts,
+                                            item,
+                                            &snap.conflict_names,
+                                        ),
                                     ))
                                 }),
                         )
@@ -895,21 +1351,31 @@ fn render_mod_row(
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .when_some(action_btn, |this, btn| this.child(btn))
                             .when(is_installed, |this| {
-                                this.child(controls::switch(
-                                    SharedString::from(format!("sw-{}", item.id)),
-                                    format!("Toggle {}", item.name),
-                                    item.enabled,
-                                    switch_disabled,
-                                    move |enable, _, cx| {
-                                        let game_id = switch_game_id.clone();
-                                        let mod_id = switch_mod_id.clone();
-                                        switch_view.update(cx, |this, cx| {
-                                            this.toggle_mod(game_id, mod_id, enable, false, cx);
-                                        });
-                                    },
-                                    window,
-                                    cx,
-                                ))
+                                this.child(
+                                    controls::switch(
+                                        SharedString::from(format!("sw-{}", item.id)),
+                                        format!("Toggle {}", item.name),
+                                        item.enabled,
+                                        switch_disabled,
+                                        move |enable, _, cx| {
+                                            let game_id = switch_game_id.clone();
+                                            let mod_id = switch_mod_id.clone();
+                                            switch_view.update(cx, |this, cx| {
+                                                this.toggle_mod(game_id, mod_id, enable, false, cx);
+                                            });
+                                        },
+                                        window,
+                                        cx,
+                                    )
+                                    .when_some(
+                                        switch_tip,
+                                        |s, tip| {
+                                            s.tooltip(move |window, cx| {
+                                                controls::tooltip(tip.clone(), window, cx)
+                                            })
+                                        },
+                                    ),
+                                )
                             }),
                     )
                 })
@@ -935,6 +1401,9 @@ fn render_mod_row(
                             .loading(!has_progress),
                     ),
             )
+        })
+        .context_menu(move |menu, _, cx| {
+            build_mod_context_menu(menu, ctx_view.clone(), ctx_gid.clone(), ctx_mid.clone(), cx)
         })
 }
 
@@ -968,5 +1437,332 @@ mod tests {
             (false, false)
         );
         assert_eq!(row_controls_disabled(false, true, true, true), (true, true));
+    }
+
+    #[test]
+    fn mod_context_menu_entries_not_installed_handles_idle_blocked_locked_and_downloading() {
+        let idle = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            idle,
+            vec![
+                ModContextMenuEntry::Install { disabled: false },
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+
+        let blocked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: true,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            blocked,
+            vec![
+                ModContextMenuEntry::Install { disabled: true },
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+
+        let locked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: true,
+        });
+        assert_eq!(
+            locked,
+            vec![
+                ModContextMenuEntry::Install { disabled: true },
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+
+        let downloading = mod_context_menu_entries(&ModContextMenuInput {
+            installed: false,
+            enabled: false,
+            has_update: false,
+            blocked: false,
+            mod_busy: true,
+            mod_downloading: true,
+            game_locked: true,
+        });
+        assert_eq!(
+            downloading,
+            vec![
+                ModContextMenuEntry::CancelDownload,
+                ModContextMenuEntry::Inspect,
+            ]
+        );
+    }
+
+    #[test]
+    fn mod_context_menu_entries_installed_exposes_repair_with_update_and_disabled_states() {
+        let enabled_with_update = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: true,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            enabled_with_update,
+            vec![
+                ModContextMenuEntry::Disable { disabled: false },
+                ModContextMenuEntry::Update { disabled: false },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: false },
+                ModContextMenuEntry::Repair { disabled: false },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: false },
+            ]
+        );
+
+        let disabled_blocked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: false,
+            has_update: true,
+            blocked: true,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            disabled_blocked,
+            vec![
+                ModContextMenuEntry::Enable { disabled: true },
+                ModContextMenuEntry::Update { disabled: true },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: false },
+                ModContextMenuEntry::Repair { disabled: false },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: false },
+            ]
+        );
+
+        let enabled_blocked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: false,
+            blocked: true,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: false,
+        });
+        assert_eq!(
+            enabled_blocked,
+            vec![
+                ModContextMenuEntry::Disable { disabled: false },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: false },
+                ModContextMenuEntry::Repair { disabled: false },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: false },
+            ]
+        );
+
+        let locked = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: true,
+            blocked: false,
+            mod_busy: false,
+            mod_downloading: false,
+            game_locked: true,
+        });
+        assert_eq!(
+            locked,
+            vec![
+                ModContextMenuEntry::Disable { disabled: true },
+                ModContextMenuEntry::Update { disabled: true },
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: true },
+                ModContextMenuEntry::Repair { disabled: true },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: true },
+            ]
+        );
+
+        let downloading = mod_context_menu_entries(&ModContextMenuInput {
+            installed: true,
+            enabled: true,
+            has_update: true,
+            blocked: false,
+            mod_busy: true,
+            mod_downloading: true,
+            game_locked: true,
+        });
+        assert_eq!(
+            downloading,
+            vec![
+                ModContextMenuEntry::CancelDownload,
+                ModContextMenuEntry::Inspect,
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Verify { disabled: true },
+                ModContextMenuEntry::Repair { disabled: true },
+                ModContextMenuEntry::Separator,
+                ModContextMenuEntry::Uninstall { disabled: true },
+            ]
+        );
+    }
+
+    fn test_mod_item() -> MergedModItem {
+        MergedModItem {
+            id: "mod-a".into(),
+            game_id: "gtfo".into(),
+            name: "Mod A".into(),
+            summary: String::new(),
+            description: None,
+            author: None,
+            version: "1.0.0".into(),
+            installed_version: None,
+            role: None,
+            tags: Vec::new(),
+            requires: Vec::new(),
+            min_app_version: None,
+            requires_app_update: false,
+            recommends: Vec::new(),
+            active_conflicts: Vec::new(),
+            download_size: None,
+            installed: None,
+            enabled: false,
+            status: ModStatus::Ok,
+            has_update: false,
+            unlisted: false,
+            unsupported_strategy: false,
+        }
+    }
+
+    #[test]
+    fn mod_pill_tooltip_covers_all_blocked_and_status_pills() {
+        let mut item = test_mod_item();
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::Drifted, &item, &[]),
+            "Deployed files on disk differ from the tracked install. Repair or reinstall to reconcile."
+        );
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::MissingPayload, &item, &[]),
+            "Saved files for this disabled mod are missing from .rainstaller/disabled/. Repair or uninstall to resolve."
+        );
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::Unlisted, &item, &[]),
+            "No longer listed in the current catalog. Installed locally; you can still toggle or uninstall it."
+        );
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::Unsupported, &item, &[]),
+            "This mod's install method is not supported by this version of Rainstaller."
+        );
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::RequiresAppUpdate, &item, &[]),
+            "Requires a newer version of Rainstaller."
+        );
+        item.min_app_version = Some("0.2.0".into());
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::RequiresAppUpdate, &item, &[]),
+            format!(
+                "Requires Rainstaller v0.2.0 or newer (current: v{}).",
+                state::normalize_version_tag(rainstaller_core::APP_VERSION)
+            )
+        );
+        assert_eq!(
+            mod_pill_tooltip(ModPillKind::Conflicts, &item, &["Alpha".into()]),
+            "Conflicts with enabled mod: Alpha. Disable it first."
+        );
+        assert_eq!(
+            mod_pill_tooltip(
+                ModPillKind::Conflicts,
+                &item,
+                &["Alpha".into(), "Beta".into()]
+            ),
+            "Conflicts with enabled mods: Alpha, Beta. Disable them first."
+        );
+    }
+
+    #[test]
+    fn disabled_action_tooltip_priority_and_none_when_enabled() {
+        let mut item = test_mod_item();
+        assert_eq!(
+            disabled_action_tooltip(false, false, false, &item, &[], true),
+            None
+        );
+
+        item.requires_app_update = true;
+        item.min_app_version = Some("0.2.0".into());
+        item.unsupported_strategy = true;
+        item.active_conflicts = vec!["alpha".into()];
+        let conflicts = vec!["Alpha".to_string()];
+
+        // Priority: launching > mod_busy > game_locked > requires_app_update > unsupported > conflicts.
+        assert_eq!(
+            disabled_action_tooltip(true, true, true, &item, &conflicts, true).as_deref(),
+            Some("Wait for game launch to settle")
+        );
+        assert_eq!(
+            disabled_action_tooltip(true, false, true, &item, &conflicts, true).as_deref(),
+            Some("Wait for current mod operation to finish")
+        );
+        assert_eq!(
+            disabled_action_tooltip(false, false, true, &item, &conflicts, true).as_deref(),
+            Some("Wait for active mod operation to finish")
+        );
+        assert_eq!(
+            disabled_action_tooltip(false, false, false, &item, &conflicts, true).as_deref(),
+            Some("Requires Rainstaller v0.2.0 or newer")
+        );
+
+        item.requires_app_update = false;
+        assert_eq!(
+            disabled_action_tooltip(false, false, false, &item, &conflicts, true).as_deref(),
+            Some("Install method is not supported by this version of Rainstaller")
+        );
+
+        item.unsupported_strategy = false;
+        assert_eq!(
+            disabled_action_tooltip(false, false, false, &item, &conflicts, true).as_deref(),
+            Some("Conflicts with Alpha — disable it first")
+        );
+        assert_eq!(
+            disabled_action_tooltip(
+                false,
+                false,
+                false,
+                &item,
+                &["Alpha".into(), "Beta".into()],
+                true
+            )
+            .as_deref(),
+            Some("Conflicts with Alpha, Beta — disable conflicting mods first")
+        );
+
+        // When check_blocked is false (e.g. enabled mod's disable switch or Maintenance),
+        // blocked flags do not produce a disabled tooltip.
+        assert_eq!(
+            disabled_action_tooltip(false, false, false, &item, &conflicts, false),
+            None
+        );
+        assert_eq!(
+            disabled_action_tooltip(false, false, true, &item, &conflicts, false).as_deref(),
+            Some("Wait for active mod operation to finish")
+        );
     }
 }

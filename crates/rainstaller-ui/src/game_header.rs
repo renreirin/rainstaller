@@ -5,7 +5,11 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::motion::transition,
-    component::{ActiveTheme as _, Icon, h_flex, menu::PopupMenuItem, v_flex},
+    component::{
+        ActiveTheme as _, Icon, h_flex,
+        menu::{PopupMenu, PopupMenuItem},
+        v_flex,
+    },
     div,
     prelude::FluentBuilder as _,
     px,
@@ -30,6 +34,14 @@ impl VanillaAction {
         match self {
             Self::DisableAll => "Disable all".to_string(),
             Self::Restore(count) => format!("Restore ({count})"),
+        }
+    }
+
+    pub(crate) fn context_menu_label(self) -> String {
+        match self {
+            Self::DisableAll => "Disable all mods".to_string(),
+            Self::Restore(1) => "Restore 1 mod".to_string(),
+            Self::Restore(count) => format!("Restore {count} mods"),
         }
     }
 }
@@ -149,6 +161,252 @@ pub(crate) fn overflow_menu_entries(
         }
     }
     entries
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GameContextMenuInput {
+    pub can_play: bool,
+    pub updates: usize,
+    pub updating_all: bool,
+    pub cancelling_update_all: bool,
+    pub has_folder_path: bool,
+    pub folder_verified: bool,
+    pub game_busy: bool,
+    pub is_launching: bool,
+    pub game_locked: bool,
+    pub enabled_catalog_mods: usize,
+    pub vanilla_action: Option<VanillaAction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GameContextMenuEntry {
+    Play {
+        disabled: bool,
+    },
+    UpdateAll {
+        count: usize,
+        disabled: bool,
+    },
+    CancelUpdate {
+        disabled: bool,
+    },
+    Separator,
+    OpenFolder {
+        disabled: bool,
+    },
+    ChangeFolder {
+        has_path: bool,
+        disabled: bool,
+    },
+    CopyLoadout {
+        disabled: bool,
+    },
+    ImportLoadout {
+        disabled: bool,
+    },
+    Vanilla {
+        action: VanillaAction,
+        disabled: bool,
+    },
+}
+
+pub(crate) fn game_context_menu_entries(input: &GameContextMenuInput) -> Vec<GameContextMenuEntry> {
+    let mut entries = vec![GameContextMenuEntry::Play {
+        disabled: !input.can_play,
+    }];
+
+    if input.updating_all {
+        entries.push(GameContextMenuEntry::CancelUpdate {
+            disabled: input.cancelling_update_all,
+        });
+    } else if input.updates > 0 {
+        entries.push(GameContextMenuEntry::UpdateAll {
+            count: input.updates,
+            disabled: input.game_locked,
+        });
+    }
+
+    entries.push(GameContextMenuEntry::Separator);
+    entries.push(GameContextMenuEntry::OpenFolder {
+        disabled: !input.folder_verified,
+    });
+    entries.push(GameContextMenuEntry::ChangeFolder {
+        has_path: input.has_folder_path,
+        disabled: input.game_locked,
+    });
+
+    entries.push(GameContextMenuEntry::Separator);
+    let (copy_disabled, _) = copy_loadout_button_state(
+        input.enabled_catalog_mods,
+        input.game_busy,
+        input.is_launching,
+    );
+    let (import_disabled, _) = import_loadout_button_state(input.game_busy, input.is_launching);
+    entries.push(GameContextMenuEntry::CopyLoadout {
+        disabled: copy_disabled,
+    });
+    entries.push(GameContextMenuEntry::ImportLoadout {
+        disabled: import_disabled,
+    });
+    if let Some(action) = input.vanilla_action {
+        entries.push(GameContextMenuEntry::Vanilla {
+            action,
+            disabled: input.game_locked,
+        });
+    }
+    entries
+}
+
+pub(crate) fn build_game_context_menu(
+    mut menu: PopupMenu,
+    view: Entity<RainstallerWindow>,
+    game_id: String,
+    cx: &App,
+) -> PopupMenu {
+    let (input, active_path) = {
+        let win = view.read(cx);
+        let app = win.app.read(cx);
+        let ops = win.ops.read(cx);
+        let folder = app.folder_info(&game_id);
+        let active_path = folder.active_path().map(Path::to_path_buf);
+        let folder_verified = active_path.is_some() && folder.is_verified();
+        let counts = app.counts_for_game(&game_id);
+        let enabled_catalog_mods = app.enabled_catalog_mod_count(&game_id);
+        let snapshot_count = app.vanilla_snapshot_count(&game_id);
+        let input = GameContextMenuInput {
+            can_play: app.can_play_game(&game_id, ops),
+            updates: counts.updates,
+            updating_all: ops.is_updating_all(&game_id),
+            cancelling_update_all: ops.is_cancelling_update_all(&game_id),
+            has_folder_path: active_path.is_some(),
+            folder_verified,
+            game_busy: ops.has_active_game_op(&game_id),
+            is_launching: ops.is_launching(&game_id),
+            game_locked: ops.is_game_locked(&game_id),
+            enabled_catalog_mods,
+            vanilla_action: vanilla_button_action(counts.enabled, snapshot_count),
+        };
+        (input, active_path)
+    };
+
+    for entry in game_context_menu_entries(&input) {
+        menu = match entry {
+            GameContextMenuEntry::Play { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Play")
+                        .icon(IconName::Play)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| this.launch_game(gid, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::UpdateAll { count, disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                menu.item(
+                    PopupMenuItem::new(format!("Update all ({count})"))
+                        .icon(IconName::ArrowDownToLine)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| this.update_all(gid, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::CancelUpdate { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Cancel update")
+                        .icon(IconName::X)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| this.cancel_update_all(gid, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::Separator => menu.separator(),
+            GameContextMenuEntry::OpenFolder { disabled } => {
+                let v = view.clone();
+                let path = active_path.clone();
+                menu.item(
+                    PopupMenuItem::new("Open game folder")
+                        .icon(IconName::ExternalLink)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            if let Some(path) = path.clone() {
+                                v.update(cx, |this, cx| this.open_folder(path, cx));
+                            }
+                        }),
+                )
+            }
+            GameContextMenuEntry::ChangeFolder { has_path, disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let (label, icon) = if has_path {
+                    ("Change game folder…", IconName::Pencil)
+                } else {
+                    ("Choose game folder…", IconName::FolderOpen)
+                };
+                menu.item(
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| this.pick_game_folder(gid, window, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::CopyLoadout { disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                menu.item(
+                    PopupMenuItem::new("Copy loadout")
+                        .icon(IconName::Share2)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| this.copy_game_loadout(gid, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::ImportLoadout { disabled } => {
+                let v = view.clone();
+                menu.item(
+                    PopupMenuItem::new("Import loadout…")
+                        .icon(IconName::Import)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            v.update(cx, |this, cx| this.open_import_loadout_dialog(window, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::Vanilla { action, disabled } => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                let mut item = PopupMenuItem::new(action.context_menu_label())
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        let gid = gid.clone();
+                        v.update(cx, |this, cx| match action {
+                            VanillaAction::DisableAll => this.disable_all_mods(gid, cx),
+                            VanillaAction::Restore(_) => this.restore_vanilla_snapshot(gid, cx),
+                        });
+                    });
+                if matches!(action, VanillaAction::Restore(_)) {
+                    item = item.icon(IconName::RotateCcw);
+                }
+                menu.item(item)
+            }
+        };
+    }
+    menu
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1157,6 +1415,145 @@ mod tests {
         assert_eq!(
             overflow_menu_entries(false, false, true, true, None, false),
             vec![OverflowMenuEntry::Refresh { disabled: false }]
+        );
+    }
+
+    #[test]
+    fn game_context_menu_entries_matches_play_update_folder_loadout_and_vanilla_gating() {
+        let full = game_context_menu_entries(&GameContextMenuInput {
+            can_play: true,
+            updates: 2,
+            updating_all: false,
+            cancelling_update_all: false,
+            has_folder_path: true,
+            folder_verified: true,
+            game_busy: false,
+            is_launching: false,
+            game_locked: false,
+            enabled_catalog_mods: 1,
+            vanilla_action: Some(VanillaAction::DisableAll),
+        });
+        assert_eq!(
+            full,
+            vec![
+                GameContextMenuEntry::Play { disabled: false },
+                GameContextMenuEntry::UpdateAll {
+                    count: 2,
+                    disabled: false,
+                },
+                GameContextMenuEntry::Separator,
+                GameContextMenuEntry::OpenFolder { disabled: false },
+                GameContextMenuEntry::ChangeFolder {
+                    has_path: true,
+                    disabled: false,
+                },
+                GameContextMenuEntry::Separator,
+                GameContextMenuEntry::CopyLoadout { disabled: false },
+                GameContextMenuEntry::ImportLoadout { disabled: false },
+                GameContextMenuEntry::Vanilla {
+                    action: VanillaAction::DisableAll,
+                    disabled: false,
+                },
+            ]
+        );
+
+        let updating = game_context_menu_entries(&GameContextMenuInput {
+            can_play: false,
+            updates: 2,
+            updating_all: true,
+            cancelling_update_all: false,
+            has_folder_path: true,
+            folder_verified: true,
+            game_busy: true,
+            is_launching: false,
+            game_locked: true,
+            enabled_catalog_mods: 1,
+            vanilla_action: Some(VanillaAction::DisableAll),
+        });
+        assert_eq!(
+            updating,
+            vec![
+                GameContextMenuEntry::Play { disabled: true },
+                GameContextMenuEntry::CancelUpdate { disabled: false },
+                GameContextMenuEntry::Separator,
+                GameContextMenuEntry::OpenFolder { disabled: false },
+                GameContextMenuEntry::ChangeFolder {
+                    has_path: true,
+                    disabled: true,
+                },
+                GameContextMenuEntry::Separator,
+                GameContextMenuEntry::CopyLoadout { disabled: true },
+                GameContextMenuEntry::ImportLoadout { disabled: true },
+                GameContextMenuEntry::Vanilla {
+                    action: VanillaAction::DisableAll,
+                    disabled: true,
+                },
+            ]
+        );
+
+        let cancelling = game_context_menu_entries(&GameContextMenuInput {
+            can_play: false,
+            updates: 0,
+            updating_all: true,
+            cancelling_update_all: true,
+            has_folder_path: true,
+            folder_verified: true,
+            game_busy: true,
+            is_launching: false,
+            game_locked: true,
+            enabled_catalog_mods: 0,
+            vanilla_action: None,
+        });
+        assert!(cancelling.contains(&GameContextMenuEntry::CancelUpdate { disabled: true }));
+
+        let unverified = game_context_menu_entries(&GameContextMenuInput {
+            can_play: false,
+            updates: 0,
+            updating_all: false,
+            cancelling_update_all: false,
+            has_folder_path: false,
+            folder_verified: false,
+            game_busy: false,
+            is_launching: false,
+            game_locked: false,
+            enabled_catalog_mods: 0,
+            vanilla_action: None,
+        });
+        assert_eq!(
+            unverified,
+            vec![
+                GameContextMenuEntry::Play { disabled: true },
+                GameContextMenuEntry::Separator,
+                GameContextMenuEntry::OpenFolder { disabled: true },
+                GameContextMenuEntry::ChangeFolder {
+                    has_path: false,
+                    disabled: false,
+                },
+                GameContextMenuEntry::Separator,
+                GameContextMenuEntry::CopyLoadout { disabled: true },
+                GameContextMenuEntry::ImportLoadout { disabled: false },
+            ]
+        );
+
+        let restore = game_context_menu_entries(&GameContextMenuInput {
+            can_play: true,
+            updates: 0,
+            updating_all: false,
+            cancelling_update_all: false,
+            has_folder_path: true,
+            folder_verified: true,
+            game_busy: false,
+            is_launching: false,
+            game_locked: false,
+            enabled_catalog_mods: 0,
+            vanilla_action: Some(VanillaAction::Restore(3)),
+        });
+        assert_eq!(
+            restore.last(),
+            Some(&GameContextMenuEntry::Vanilla {
+                action: VanillaAction::Restore(3),
+                disabled: false,
+            })
         );
     }
 }
