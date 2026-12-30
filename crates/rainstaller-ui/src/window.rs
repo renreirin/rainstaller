@@ -892,7 +892,7 @@ impl RainstallerWindow {
                     let ops = self.ops.read(cx);
                     let gid = app.active_game().map(|g| g.id.clone());
                     gid.and_then(|gid| {
-                        if ops.has_active_game_op(&gid) || ops.is_launching(&gid) {
+                        if ops.is_game_locked(&gid) {
                             return None;
                         }
                         app.filtered_mods(&gid)
@@ -1372,6 +1372,9 @@ impl RainstallerWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1398,6 +1401,9 @@ impl RainstallerWindow {
         target_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let Some(path) = target_path else {
             self.reset_game_folder(game_id, cx);
             return;
@@ -1470,6 +1476,9 @@ impl RainstallerWindow {
     }
 
     pub fn reset_game_folder(&mut self, game_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let gid = game_id.clone();
         let rx = bridge::spawn_tokio(async move {
@@ -1766,9 +1775,7 @@ impl RainstallerWindow {
     }
 
     pub fn disable_all_mods(&mut self, game_id: String, cx: &mut Context<Self>) {
-        if self.ops.read(cx).has_active_game_op(&game_id)
-            || self.ops.read(cx).is_launching(&game_id)
-        {
+        if self.ops.read(cx).is_game_locked(&game_id) {
             return;
         }
         let engine = self.engine(cx);
@@ -1845,9 +1852,7 @@ impl RainstallerWindow {
     }
 
     pub fn restore_vanilla_snapshot(&mut self, game_id: String, cx: &mut Context<Self>) {
-        if self.ops.read(cx).has_active_game_op(&game_id)
-            || self.ops.read(cx).is_launching(&game_id)
-        {
+        if self.ops.read(cx).is_game_locked(&game_id) {
             return;
         }
         let engine = self.engine(cx);
@@ -1901,6 +1906,9 @@ impl RainstallerWindow {
     }
 
     pub fn install_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
             let tok = ops.begin_op(game_id.clone(), mod_id.clone(), "downloading", "Starting…");
@@ -1968,6 +1976,9 @@ impl RainstallerWindow {
         cascade: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let stage = if enable { "enabling" } else { "disabling" };
         let token = self.ops.update(cx, |ops, cx| {
@@ -2048,6 +2059,9 @@ impl RainstallerWindow {
     }
 
     pub fn update_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
             let tok = ops.begin_op(game_id.clone(), mod_id.clone(), "updating", "Updating…");
@@ -2103,38 +2117,31 @@ impl RainstallerWindow {
     }
 
     pub fn update_all(&mut self, game_id: String, cx: &mut Context<Self>) {
-        if self.app.read(cx).updating_all
-            || self.ops.read(cx).has_active_game_op(&game_id)
-            || self.ops.read(cx).is_launching(&game_id)
-        {
+        if self.ops.read(cx).is_game_locked(&game_id) {
             return;
         }
         let engine = self.engine(cx);
-        self.app.update(cx, |app, cx| {
-            app.updating_all = true;
+        let token = self.ops.update(cx, |ops, cx| {
+            let tok = ops.begin_update_all(&game_id);
             cx.notify();
-        });
-        self.ops.update(cx, |ops, cx| {
-            ops.begin_game_op(&game_id);
-            cx.notify();
+            tok
         });
         let gid = game_id.clone();
-        let rx =
-            bridge::spawn_tokio(
-                async move { engine.update_all(&gid, CancellationToken::new()).await },
-            );
+        let rx = bridge::spawn_tokio(async move { engine.update_all(&gid, token).await });
 
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
                 let _ = this.update(cx, |this, cx| {
                     this.ops.update(cx, |ops, cx| {
-                        ops.finish_game_op(&game_id);
+                        ops.finish_update_all(&game_id);
                         cx.notify();
                     });
                     this.app.update(cx, |app, cx| {
-                        app.updating_all = false;
-                        cx.notify();
+                        if app.clear_verify_results_for_game(&game_id) {
+                            cx.notify();
+                        }
                     });
+                    this.reload_game_state(game_id, cx);
                     this.push_toast(
                         Toast::error("Update All task terminated unexpectedly.")
                             .title("Update All failed"),
@@ -2145,30 +2152,24 @@ impl RainstallerWindow {
             };
             let _ = this.update(cx, |this, cx| {
                 this.ops.update(cx, |ops, cx| {
-                    ops.finish_game_op(&game_id);
+                    ops.finish_update_all(&game_id);
                     cx.notify();
                 });
                 this.app.update(cx, |app, cx| {
-                    app.updating_all = false;
-                    cx.notify();
+                    if app.clear_verify_results_for_game(&game_id) {
+                        cx.notify();
+                    }
                 });
                 match res {
                     Ok(summary) => {
-                        if !summary.updated.is_empty() {
-                            this.app.update(cx, |app, cx| {
-                                let mut removed = false;
-                                for id in &summary.updated {
-                                    let key = AppModel::verify_result_key(&game_id, id);
-                                    if app.verify_results.remove(&key).is_some() {
-                                        removed = true;
-                                    }
-                                }
-                                if removed {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        if summary.failed.is_empty() {
+                        if summary.cancelled {
+                            let msg = match summary.updated.len() {
+                                0 => "Update All cancelled.".to_string(),
+                                1 => "Updated 1 mod before cancelling.".to_string(),
+                                n => format!("Updated {n} mods before cancelling."),
+                            };
+                            this.push_toast(Toast::info(msg), cx);
+                        } else if summary.failed.is_empty() {
                             let count = summary.updated.len();
                             if count > 0 {
                                 let msg = if count == 1 {
@@ -2196,6 +2197,7 @@ impl RainstallerWindow {
                         this.reload_game_state(game_id, cx);
                     }
                     Err(err) => {
+                        this.reload_game_state(game_id.clone(), cx);
                         this.handle_app_error(&game_id, None, err, ErrorIntent::General, cx);
                     }
                 }
@@ -2204,12 +2206,23 @@ impl RainstallerWindow {
         .detach();
     }
 
+    pub fn cancel_update_all(&mut self, game_id: String, cx: &mut Context<Self>) {
+        self.ops.update(cx, |ops, cx| {
+            if ops.cancel_update_all(&game_id) {
+                cx.notify();
+            }
+        });
+    }
+
     pub fn request_uninstall_mod(
         &mut self,
         game_id: String,
         mod_id: String,
         cx: &mut Context<Self>,
     ) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let gid = game_id.clone();
         let mid = mod_id.clone();
@@ -2255,6 +2268,9 @@ impl RainstallerWindow {
         remove_modified_configs: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
             let tok = ops.begin_op(
@@ -2338,6 +2354,9 @@ impl RainstallerWindow {
     }
 
     pub fn verify_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
             let tok = ops.begin_op(game_id.clone(), mod_id.clone(), "verifying", "Verifying…");
@@ -2403,6 +2422,9 @@ impl RainstallerWindow {
     }
 
     pub fn repair_mod(&mut self, game_id: String, mod_id: String, cx: &mut Context<Self>) {
+        if self.ops.read(cx).is_game_locked(&game_id) {
+            return;
+        }
         let engine = self.engine(cx);
         let token = self.ops.update(cx, |ops, cx| {
             let tok = ops.begin_op(game_id.clone(), mod_id.clone(), "repairing", "Repairing…");

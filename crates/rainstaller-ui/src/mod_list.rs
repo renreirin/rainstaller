@@ -30,6 +30,7 @@ const SKELETON_ROW_COUNT: usize = 6;
 struct RowSnapshot {
     item: MergedModItem,
     op: Option<ModOpState>,
+    game_locked: bool,
     selected: bool,
     keyboard_focused: bool,
     is_last: bool,
@@ -115,11 +116,23 @@ pub(crate) fn is_blocked(item: &MergedModItem) -> bool {
     item.unsupported_strategy || item.requires_app_update || !item.active_conflicts.is_empty()
 }
 
+pub(crate) fn row_controls_disabled(
+    mod_busy: bool,
+    game_locked: bool,
+    blocked: bool,
+    enabled: bool,
+) -> (bool, bool) {
+    let action_disabled = mod_busy || game_locked;
+    (action_disabled, action_disabled || (blocked && !enabled))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_contextual_action(
     view: Entity<RainstallerWindow>,
     item: &MergedModItem,
     is_busy: bool,
     is_downloading: bool,
+    game_locked: bool,
     id_prefix: &str,
     primary_cta: bool,
     p: &theme::ShellPalette,
@@ -149,6 +162,7 @@ pub(crate) fn render_contextual_action(
         );
     }
 
+    let action_disabled = is_busy || game_locked;
     let make = |id: String, label: &'static str, tone: Tone, disabled: bool| {
         if primary_cta {
             controls::button(id, label, None, tone, false, disabled, p)
@@ -169,7 +183,7 @@ pub(crate) fn render_contextual_action(
                 format!("{id_prefix}-install-{mod_id}"),
                 "Install",
                 tone,
-                is_blocked(item) || is_busy,
+                is_blocked(item) || action_disabled,
             )
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
@@ -194,7 +208,7 @@ pub(crate) fn render_contextual_action(
                 format!("{id_prefix}-update-{mod_id}"),
                 "Update",
                 tone,
-                is_busy,
+                action_disabled,
             )
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
@@ -214,7 +228,7 @@ pub(crate) fn render_contextual_action(
                 format!("{id_prefix}-repair-{mod_id}"),
                 "Repair",
                 Tone::Plain,
-                is_busy,
+                action_disabled,
             )
             .on_click(move |_, _, cx| {
                 let game_id = game_id.clone();
@@ -274,11 +288,13 @@ pub fn render_mod_list(
                 .enumerate()
                 .map(|(ix, item)| {
                     let op = ops.op_for_game(&item.game_id, &item.id).cloned();
+                    let game_locked = ops.is_game_locked(&item.game_id);
                     let selected = selected_id == Some(item.id.as_str());
                     let keyboard_focused = focused_id == Some(item.id.as_str());
                     RowSnapshot {
                         item,
                         op,
+                        game_locked,
                         selected,
                         keyboard_focused,
                         is_last: ix + 1 == total,
@@ -654,11 +670,14 @@ fn render_mod_row(
 
     let row_view = view.clone();
     let row_mod_id = item.id.clone();
+    let (_, switch_disabled) =
+        row_controls_disabled(is_busy, snap.game_locked, is_blocked(item), item.enabled);
     let action_btn = render_contextual_action(
         view.clone(),
         item,
         is_busy,
         is_downloading,
+        snap.game_locked,
         "row",
         false,
         &p,
@@ -880,7 +899,7 @@ fn render_mod_row(
                                     SharedString::from(format!("sw-{}", item.id)),
                                     format!("Toggle {}", item.name),
                                     item.enabled,
-                                    is_busy || (is_blocked(item) && !item.enabled),
+                                    switch_disabled,
                                     move |enable, _, cx| {
                                         let game_id = switch_game_id.clone();
                                         let mod_id = switch_mod_id.clone();
@@ -917,4 +936,37 @@ fn render_mod_row(
                     ),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_controls_lock_under_game_locked_while_keeping_cancel_active() {
+        assert_eq!(
+            row_controls_disabled(false, false, false, false),
+            (false, false)
+        );
+        // Game locked by another mod's op disables both CTA and switch.
+        assert_eq!(
+            row_controls_disabled(false, true, false, true),
+            (true, true)
+        );
+        // Active mod itself busy disables both CTA and switch (Cancel branch handled separately).
+        assert_eq!(
+            row_controls_disabled(true, false, false, true),
+            (true, true)
+        );
+        // Blocked while disabled disables switch; blocked while enabled allows disabling unless locked.
+        assert_eq!(
+            row_controls_disabled(false, false, true, false),
+            (false, true)
+        );
+        assert_eq!(
+            row_controls_disabled(false, false, true, true),
+            (false, false)
+        );
+        assert_eq!(row_controls_disabled(false, true, true, true), (true, true));
+    }
 }

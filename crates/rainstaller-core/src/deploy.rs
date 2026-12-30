@@ -94,6 +94,8 @@ pub struct UpdateAllResult {
     pub updated: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failed: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Result returned by [`DeployEngine::apply_loadout`].
@@ -610,6 +612,112 @@ impl DeployEngine {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_mod_for_enable(
+        &self,
+        game_id: &str,
+        game_dir: &Path,
+        gs: &GameState,
+        cm: &Mod,
+        stage_prefix: &str,
+        op_token: &CancellationToken,
+        stages: &mut Vec<StageDir>,
+        ignore_mod_ids: &mut HashSet<String>,
+        reenabled_ids: &mut Vec<String>,
+    ) -> Result<Option<PlannedMod>> {
+        if op_token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        validate_mod_id_segment(&cm.id)?;
+
+        let existing = gs.mods.get(&cm.id).cloned();
+        if existing.as_ref().is_some_and(|m| m.enabled) {
+            return Ok(None);
+        }
+
+        if let Some(ref ex) = existing {
+            validate_mod_id_segment(&ex.id)?;
+            let disabled_dir = disabled_mod_dir(game_dir, &ex.id);
+            let ex_files = ex.files.clone();
+            let dd_check = disabled_dir.clone();
+            if run_blocking_cancellable(op_token, move |tok| {
+                has_all_disabled_files(&dd_check, &ex_files, &tok)
+            })
+            .await?
+            {
+                let specs = ex
+                    .files
+                    .iter()
+                    .map(|f| FileSpec {
+                        rel_path: f.rel_path.clone(),
+                        sha256: f.sha256.clone(),
+                        size: f.size,
+                        preserve: f.preserve,
+                    })
+                    .collect();
+                let prev_files = ex
+                    .files
+                    .iter()
+                    .map(|f| (normalize_path_key(&f.rel_path), f.clone()))
+                    .collect();
+                ignore_mod_ids.insert(cm.id.clone());
+                reenabled_ids.push(cm.id.clone());
+                return Ok(Some(PlannedMod {
+                    id: cm.id.clone(),
+                    name: ex.name.clone(),
+                    version: ex.version.clone(),
+                    role: ex.role.clone(),
+                    requires: ex.requires.clone(),
+                    conflicts: cm.conflicts.clone(),
+                    files: specs,
+                    prev_files,
+                    is_reenable: true,
+                    existing: Some(ex.clone()),
+                    source: ModSource::Disabled(disabled_dir),
+                }));
+            }
+        }
+
+        let stage_op_id = self.next_stage_op_id(stage_prefix, &cm.id);
+        let stage =
+            StageDir::create_cancellable(game_dir.to_path_buf(), stage_op_id, op_token).await?;
+        let extract_dir = stage.path().join("extract").join(&cm.id);
+        let staged = match self
+            .download_and_extract(game_id, cm, stage.path(), &extract_dir, op_token)
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => {
+                let _ = stage.cleanup_async().await;
+                return Err(err);
+            }
+        };
+        stages.push(stage);
+
+        let specs = staged
+            .into_iter()
+            .map(|sf| FileSpec {
+                rel_path: sf.rel_path,
+                sha256: sf.sha256,
+                size: sf.size,
+                preserve: sf.preserve,
+            })
+            .collect();
+        Ok(Some(PlannedMod {
+            id: cm.id.clone(),
+            name: cm.name.clone(),
+            version: cm.version.clone(),
+            role: cm.role.clone().unwrap_or_default(),
+            requires: cm.requires.clone(),
+            conflicts: cm.conflicts.clone(),
+            files: specs,
+            prev_files: HashMap::new(),
+            is_reenable: false,
+            existing,
+            source: ModSource::Stage(extract_dir),
+        }))
+    }
+
     /// Assumes caller holds `_op_rw` (`try_acquire_op`) and `_game_guard` (`game_lock`).
     async fn install_mod_locked(
         &self,
@@ -674,120 +782,30 @@ impl DeployEngine {
         let mut reenabled_ids: Vec<String> = Vec::new();
 
         for cm in topo_mods {
-            if op_token.is_cancelled() {
-                cleanup_stages(stages).await;
-                return Err(AppError::Cancelled);
-            }
-            if let Err(err) = validate_mod_id_segment(&cm.id) {
-                cleanup_stages(stages).await;
-                self.emit_op(game_id, &cm.id, "error", 0.0, err.to_string());
-                return Err(err);
-            }
-
-            let existing = gs.mods.get(&cm.id).cloned();
-            if existing.as_ref().is_some_and(|m| m.enabled) {
-                continue;
-            }
-
-            if let Some(ref ex) = existing {
-                validate_mod_id_segment(&ex.id)?;
-                let disabled_dir = disabled_mod_dir(&game_dir, &ex.id);
-                let ex_files = ex.files.clone();
-                let dd_check = disabled_dir.clone();
-                let has_all = run_blocking_cancellable(&op_token, move |tok| {
-                    has_all_disabled_files(&dd_check, &ex_files, &tok)
-                })
-                .await;
-                match has_all {
-                    Ok(true) => {
-                        let specs = ex
-                            .files
-                            .iter()
-                            .map(|f| FileSpec {
-                                rel_path: f.rel_path.clone(),
-                                sha256: f.sha256.clone(),
-                                size: f.size,
-                                preserve: f.preserve,
-                            })
-                            .collect();
-                        let prev_files = ex
-                            .files
-                            .iter()
-                            .map(|f| (normalize_path_key(&f.rel_path), f.clone()))
-                            .collect();
-                        ignore_mod_ids.insert(cm.id.clone());
-                        reenabled_ids.push(cm.id.clone());
-                        plan.push(PlannedMod {
-                            id: cm.id.clone(),
-                            name: ex.name.clone(),
-                            version: ex.version.clone(),
-                            role: ex.role.clone(),
-                            requires: ex.requires.clone(),
-                            conflicts: cm.conflicts.clone(),
-                            files: specs,
-                            prev_files,
-                            is_reenable: true,
-                            existing: Some(ex.clone()),
-                            source: ModSource::Disabled(disabled_dir),
-                        });
-                        continue;
-                    }
-                    Ok(false) => {}
-                    Err(err) => {
-                        cleanup_stages(stages).await;
-                        return Err(err);
-                    }
-                }
-            }
-
-            let stage_op_id = self.next_stage_op_id("install", &cm.id);
-            let stage = match StageDir::create_cancellable(game_dir.clone(), stage_op_id, &op_token)
+            match self
+                .stage_mod_for_enable(
+                    game_id,
+                    &game_dir,
+                    &gs,
+                    &cm,
+                    "install",
+                    &op_token,
+                    &mut stages,
+                    &mut ignore_mod_ids,
+                    &mut reenabled_ids,
+                )
                 .await
             {
-                Ok(s) => s,
+                Ok(Some(planned)) => plan.push(planned),
+                Ok(None) => {}
                 Err(err) => {
                     cleanup_stages(stages).await;
-                    self.emit_op(game_id, &cm.id, "error", 0.0, err.to_string());
+                    if !matches!(err, AppError::Cancelled) {
+                        self.emit_op(game_id, &cm.id, "error", 0.0, err.to_string());
+                    }
                     return Err(err);
                 }
-            };
-            let extract_dir = stage.path().join("extract").join(&cm.id);
-            let staged = match self
-                .download_and_extract(game_id, &cm, stage.path(), &extract_dir, &op_token)
-                .await
-            {
-                Ok(files) => files,
-                Err(err) => {
-                    let _ = stage.cleanup_async().await;
-                    cleanup_stages(stages).await;
-                    self.emit_op(game_id, &cm.id, "error", 0.0, err.to_string());
-                    return Err(err);
-                }
-            };
-            stages.push(stage);
-
-            let specs = staged
-                .into_iter()
-                .map(|sf| FileSpec {
-                    rel_path: sf.rel_path,
-                    sha256: sf.sha256,
-                    size: sf.size,
-                    preserve: sf.preserve,
-                })
-                .collect();
-            plan.push(PlannedMod {
-                id: cm.id.clone(),
-                name: cm.name.clone(),
-                version: cm.version.clone(),
-                role: cm.role.clone().unwrap_or_default(),
-                requires: cm.requires.clone(),
-                conflicts: cm.conflicts.clone(),
-                files: specs,
-                prev_files: HashMap::new(),
-                is_reenable: false,
-                existing,
-                source: ModSource::Stage(extract_dir),
-            });
+            }
         }
 
         if plan.is_empty() {
@@ -1680,42 +1698,31 @@ impl DeployEngine {
                 details: None,
             });
         }
-        if existing.enabled {
-            check_mod_conflicts(
-                Some(cat),
-                &gs,
-                game_id,
-                mod_id,
-                std::slice::from_ref(&cm.id),
-                ignore_stale_installed,
-            )?;
-        }
 
         let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
-
-        // Stage the new version completely inside <GameDir>/.rainstaller/tmp/ before touching live files.
-        let stage = StageDir::create_cancellable(
-            game_dir.clone(),
-            self.next_stage_op_id("update", mod_id),
-            &op_token,
-        )
-        .await?;
-        let extract_dir = stage.path().join("extract").join(mod_id);
-        let staged = match self
-            .download_and_extract(game_id, &cm, stage.path(), &extract_dir, &op_token)
-            .await
-        {
-            Ok(files) => files,
-            Err(err) => {
-                let _ = stage.cleanup_async().await;
-                self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
-                return Err(err);
-            }
-        };
-
         let now = now_rfc3339();
 
         if !existing.enabled {
+            // Disabled mod: stage new archive + update manifest only (do not auto-install/enable new deps).
+            let stage = StageDir::create_cancellable(
+                game_dir.clone(),
+                self.next_stage_op_id("update", mod_id),
+                &op_token,
+            )
+            .await?;
+            let extract_dir = stage.path().join("extract").join(mod_id);
+            let staged = match self
+                .download_and_extract(game_id, &cm, stage.path(), &extract_dir, &op_token)
+                .await
+            {
+                Ok(files) => files,
+                Err(err) => {
+                    let _ = stage.cleanup_async().await;
+                    self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+                    return Err(err);
+                }
+            };
+
             let prev_by_key: HashMap<String, DeployedFile> = existing
                 .files
                 .iter()
@@ -1834,12 +1841,97 @@ impl DeployEngine {
             return Ok(());
         }
 
-        // Enabled mod update.
-        let new_specs: Vec<FileSpec> = staged
+        // Enabled mod update: resolve newly required missing/disabled deps and validate conflicts atomically.
+        let topo_mods = build_install_plan(cat, game_id, mod_id)?;
+        let dep_mods = &topo_mods[..topo_mods.len().saturating_sub(1)];
+        let mut enabling_ids: Vec<String> = dep_mods
             .iter()
+            .filter(|dep| !gs.mods.get(&dep.id).is_some_and(|m| m.enabled))
+            .map(|dep| dep.id.clone())
+            .collect();
+        enabling_ids.push(cm.id.clone());
+        let mut ignore_stale: HashSet<&str> = ignore_stale_installed
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default();
+        ignore_stale.insert(mod_id);
+        check_mod_conflicts(
+            Some(cat),
+            &gs,
+            game_id,
+            mod_id,
+            &enabling_ids,
+            Some(&ignore_stale),
+        )?;
+
+        let mut stages: Vec<StageDir> = Vec::new();
+        let mut combined_plan: Vec<PlannedMod> = Vec::new();
+        let mut ignore_mod_ids: HashSet<String> = HashSet::new();
+        ignore_mod_ids.insert(mod_id.to_string());
+        let mut reenabled_ids: Vec<String> = Vec::new();
+
+        for dep in dep_mods {
+            match self
+                .stage_mod_for_enable(
+                    game_id,
+                    &game_dir,
+                    &gs,
+                    dep,
+                    "update-dep",
+                    &op_token,
+                    &mut stages,
+                    &mut ignore_mod_ids,
+                    &mut reenabled_ids,
+                )
+                .await
+            {
+                Ok(Some(planned)) => combined_plan.push(planned),
+                Ok(None) => {}
+                Err(err) => {
+                    cleanup_stages(stages).await;
+                    if !matches!(err, AppError::Cancelled) {
+                        self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        // Stage the target mod's new version inside <GameDir>/.rainstaller/tmp/ before touching live files.
+        let target_stage = match StageDir::create_cancellable(
+            game_dir.clone(),
+            self.next_stage_op_id("update", mod_id),
+            &op_token,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                cleanup_stages(stages).await;
+                return Err(err);
+            }
+        };
+        let snap_dir = target_stage.path().join("snaps");
+        let old_only_dir = target_stage.path().join("old-only");
+        let extract_dir = target_stage.path().join("extract").join(mod_id);
+        let staged = match self
+            .download_and_extract(game_id, &cm, target_stage.path(), &extract_dir, &op_token)
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => {
+                let _ = target_stage.cleanup_async().await;
+                cleanup_stages(stages).await;
+                self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
+                return Err(err);
+            }
+        };
+        stages.push(target_stage);
+
+        let new_specs: Vec<FileSpec> = staged
+            .into_iter()
             .map(|sf| FileSpec {
-                rel_path: sf.rel_path.clone(),
-                sha256: sf.sha256.clone(),
+                rel_path: sf.rel_path,
+                sha256: sf.sha256,
                 size: sf.size,
                 preserve: sf.preserve,
             })
@@ -1849,26 +1941,26 @@ impl DeployEngine {
             .map(|f| normalize_path_key(&f.rel_path))
             .collect();
 
-        let dummy_plan = [PlannedMod {
+        combined_plan.push(PlannedMod {
             id: mod_id.to_string(),
             name: cm.name.clone(),
             version: cm.version.clone(),
             role: cm.role.clone().unwrap_or_default(),
             requires: cm.requires.clone(),
             conflicts: cm.conflicts.clone(),
-            files: new_specs.clone(),
+            files: new_specs,
             prev_files: HashMap::new(),
             is_reenable: true,
             existing: None,
-            source: ModSource::Stage(extract_dir.clone()),
-        }];
-        let mut ignore_self = HashSet::new();
-        ignore_self.insert(mod_id.to_string());
-        if let Err(err) = check_collisions(&gs, &dummy_plan, &ignore_self) {
-            let _ = stage.cleanup_async().await;
+            source: ModSource::Stage(extract_dir),
+        });
+        if let Err(err) = check_collisions(&gs, &combined_plan, &ignore_mod_ids) {
+            cleanup_stages(stages).await;
             self.emit_op(game_id, mod_id, "error", 0.0, err.to_string());
             return Err(err);
         }
+        let target_plan = combined_plan.pop().expect("target mod in plan");
+        let dep_plan = combined_plan;
 
         self.emit_op(
             game_id,
@@ -1879,11 +1971,11 @@ impl DeployEngine {
         );
 
         let game_dir_bg = game_dir.clone();
-        let snap_dir = stage.path().join("snaps");
-        let old_only_dir = stage.path().join("old-only");
         let gs_bg = gs.clone();
         let existing_files = existing.files.clone();
         let mod_id_owned = mod_id.to_string();
+        let game_id_bg = game_id.to_string();
+        let now_bg = now.clone();
 
         let block_res = run_blocking_cancellable(&op_token, move |tok| {
             let mut prev_files: HashMap<String, DeployedFile> = HashMap::new();
@@ -1910,15 +2002,116 @@ impl DeployEngine {
                 }
             }
 
+            let dep_plan_keys: HashSet<String> = dep_plan
+                .iter()
+                .flat_map(|pm| pm.files.iter().map(|f| normalize_path_key(&f.rel_path)))
+                .collect();
+
             let mut txn = DeployTxn::new();
             let mut pending_backups: BTreeMap<String, BackupEntry> = BTreeMap::new();
-            let source = ModSource::Stage(extract_dir);
+
+            // Snapshot-remove unbacked-up files handed off from v1 to a newly required dep
+            // so deploying the dep does not record v1's file as a vanilla backup.
+            for f in &old_only_files {
+                if tok.is_cancelled() {
+                    txn.rollback();
+                    return Err(AppError::Cancelled);
+                }
+                let key = normalize_path_key(&f.rel_path);
+                if dep_plan_keys.contains(&key) && !gs_bg.backups.contains_key(&key) {
+                    let dst = match join_rel_path(&game_dir_bg, &f.rel_path) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            txn.rollback();
+                            return Err(err);
+                        }
+                    };
+                    if matches!(is_regular_file(&dst), Ok(true)) {
+                        let snap_path = match alloc_snap_path(&old_only_dir) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                txn.rollback();
+                                return Err(err);
+                            }
+                        };
+                        if let Err(err) = copy_file_atomic_sync(&dst, &snap_path, &tok) {
+                            txn.rollback();
+                            return Err(err);
+                        }
+                        if let Err(err) = fs::remove_file(&dst).map_err(|e| map_io_error(e, &dst)) {
+                            let _ = fs::remove_file(&snap_path);
+                            txn.rollback();
+                            return Err(err);
+                        }
+                        let dst_undo = dst.clone();
+                        let snap_undo = snap_path.clone();
+                        txn.push(move || {
+                            if let Some(parent) = dst_undo.parent() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            let _ = rename_same_volume_sync(&snap_undo, &dst_undo);
+                        });
+                    }
+                }
+            }
+
+            let mut dep_deployed_keys: HashSet<String> = HashSet::new();
+            let mut deployed_dep_mods: Vec<InstalledMod> = Vec::with_capacity(dep_plan.len());
+            for pm in dep_plan {
+                if tok.is_cancelled() {
+                    txn.rollback();
+                    return Err(AppError::Cancelled);
+                }
+                let dep_files = match deploy_mod_files_blocking(
+                    &mut txn,
+                    &game_dir_bg,
+                    &snap_dir,
+                    &pm.source,
+                    &pm.files,
+                    &pm.prev_files,
+                    &gs_bg.backups,
+                    &mut pending_backups,
+                    pm.is_reenable,
+                    false,
+                    &tok,
+                ) {
+                    Ok(files) => files,
+                    Err(err) => {
+                        txn.rollback();
+                        return Err(err);
+                    }
+                };
+                for df in &dep_files {
+                    dep_deployed_keys.insert(normalize_path_key(&df.rel_path));
+                }
+                let installed_at = pm
+                    .existing
+                    .as_ref()
+                    .filter(|m| !m.installed_at.is_empty())
+                    .map(|m| m.installed_at.clone())
+                    .unwrap_or_else(|| now_bg.clone());
+                deployed_dep_mods.push(InstalledMod {
+                    id: pm.id,
+                    game_id: game_id_bg.clone(),
+                    name: pm.name,
+                    version: pm.version,
+                    role: pm.role,
+                    enabled: true,
+                    status: ModStatus::Ok,
+                    requires: pm.requires,
+                    conflicts: pm.conflicts,
+                    installed_at,
+                    updated_at: now_bg.clone(),
+                    files: dep_files,
+                });
+            }
+
             let deployed_files = match deploy_mod_files_blocking(
                 &mut txn,
                 &game_dir_bg,
                 &snap_dir,
-                &source,
-                &new_specs,
+                &target_plan.source,
+                &target_plan.files,
                 &prev_files,
                 &gs_bg.backups,
                 &mut pending_backups,
@@ -1933,6 +2126,8 @@ impl DeployEngine {
                 }
             };
 
+            old_only_files
+                .retain(|f| !dep_deployed_keys.contains(&normalize_path_key(&f.rel_path)));
             let mut deleted_backup_keys = Vec::new();
             let mut deleted_backup_paths = Vec::new();
             if !old_only_files.is_empty() {
@@ -1966,6 +2161,7 @@ impl DeployEngine {
 
             Ok((
                 txn,
+                deployed_dep_mods,
                 deployed_files,
                 pending_backups,
                 deleted_backup_keys,
@@ -1974,15 +2170,21 @@ impl DeployEngine {
         })
         .await;
 
-        let (txn, deployed_files, pending_backups, deleted_backup_keys, deleted_backup_paths) =
-            match block_res {
-                Ok(v) => v,
-                Err(err) => {
-                    let _ = stage.cleanup_async().await;
-                    self.emit_op(game_id, mod_id, "error", 50.0, err.to_string());
-                    return Err(err);
-                }
-            };
+        let (
+            txn,
+            deployed_dep_mods,
+            deployed_files,
+            pending_backups,
+            deleted_backup_keys,
+            deleted_backup_paths,
+        ) = match block_res {
+            Ok(v) => v,
+            Err(err) => {
+                cleanup_stages(stages).await;
+                self.emit_op(game_id, mod_id, "error", 50.0, err.to_string());
+                return Err(err);
+            }
+        };
 
         let game_id_upd = game_id.to_string();
         let mod_id_upd = mod_id.to_string();
@@ -1995,21 +2197,31 @@ impl DeployEngine {
             .state_store
             .update(move |cur| {
                 let cur_gs = cur.ensure_game(&game_id_upd);
-                let m = cur_gs
-                    .mods
-                    .get_mut(&mod_id_upd)
-                    .ok_or_else(|| AppError::NotFound {
+                if !cur_gs.mods.contains_key(&mod_id_upd) {
+                    return Err(AppError::NotFound {
                         resource: "mod".into(),
                         message: format!(
                             "mod {mod_id_upd:?} is not installed for game {game_id_upd:?}"
                         ),
-                    })?;
+                    });
+                }
                 for key in deleted_backup_keys {
                     cur_gs.backups.remove(&key);
                 }
                 for (k, entry) in pending_backups {
                     cur_gs.backups.insert(k, entry);
                 }
+                let had_new_deps = !deployed_dep_mods.is_empty();
+                for dep_mod in deployed_dep_mods {
+                    cur_gs.mods.insert(dep_mod.id.clone(), dep_mod);
+                }
+                if had_new_deps {
+                    cur_gs.vanilla_snapshot.clear();
+                }
+                let m = cur_gs
+                    .mods
+                    .get_mut(&mod_id_upd)
+                    .expect("checked mod exists");
                 m.name = cm_name;
                 m.version = cm_ver;
                 m.role = cm_role;
@@ -2024,7 +2236,7 @@ impl DeployEngine {
 
         if let Err(err) = update_res {
             let _ = tokio::task::spawn_blocking(move || txn.rollback()).await;
-            let _ = stage.cleanup_async().await;
+            cleanup_stages(stages).await;
             self.emit_op(game_id, mod_id, "error", 75.0, err.to_string());
             return Err(err);
         }
@@ -2037,10 +2249,18 @@ impl DeployEngine {
                 let _ = fs::remove_file(&bak);
             }
             let _ = fs::remove_dir(backups_dir(&gd_cleanup));
+            if !reenabled_ids.is_empty() {
+                let dr = disabled_root(&gd_cleanup);
+                for id in reenabled_ids {
+                    let mod_dir = dr.join(id);
+                    prune_empty_subtree(&mod_dir);
+                }
+                let _ = fs::remove_dir(&dr);
+            }
         })
         .await;
 
-        let _ = stage.cleanup_async().await;
+        cleanup_stages(stages).await;
         self.emit(CoreEvent::StateChanged {
             game_id: game_id.to_string(),
         });
@@ -2055,7 +2275,11 @@ impl DeployEngine {
         token: CancellationToken,
     ) -> Result<UpdateAllResult> {
         if token.is_cancelled() {
-            return Err(AppError::Cancelled);
+            return Ok(UpdateAllResult {
+                updated: Vec::new(),
+                failed: BTreeMap::new(),
+                cancelled: true,
+            });
         }
 
         let _op_rw = self.try_acquire_op()?;
@@ -2092,18 +2316,23 @@ impl DeployEngine {
         let mut res = UpdateAllResult {
             updated: Vec::with_capacity(order.len()),
             failed: BTreeMap::new(),
+            cancelled: false,
         };
 
         for id in order {
             if token.is_cancelled() {
-                return Err(AppError::Cancelled);
+                res.cancelled = true;
+                return Ok(res);
             }
             match self
                 .update_mod_locked(cat, game_id, &id, &token, None)
                 .await
             {
                 Ok(()) => res.updated.push(id),
-                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                Err(AppError::Cancelled) => {
+                    res.cancelled = true;
+                    return Ok(res);
+                }
                 Err(err) => {
                     res.failed.insert(id, err.to_string());
                 }
@@ -8050,5 +8279,729 @@ mod tests {
             saw_done_2,
             "expected done LoadoutProgress on live-empty pending_targets"
         );
+    }
+
+    fn make_catalog(mods: Vec<Mod>) -> Catalog {
+        Catalog {
+            schema_version: 2,
+            catalog_id: "test".into(),
+            catalog_name: "Test".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![base_game()],
+            mods,
+        }
+    }
+
+    async fn start_counting_server(
+        routes: Vec<(String, Vec<u8>)>,
+    ) -> (TestServer, Arc<std::sync::Mutex<HashMap<String, usize>>>) {
+        let map: Arc<HashMap<String, Vec<u8>>> = Arc::new(routes.into_iter().collect());
+        let hits: Arc<std::sync::Mutex<HashMap<String, usize>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let hits_bg = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let map = map.clone();
+                let hits_bg = hits_bg.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let n = match sock.read(&mut req_buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    {
+                        let mut counts = hits_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        *counts.entry(path.clone()).or_insert(0) += 1;
+                    }
+                    if let Some(body) = map.get(&path) {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let _ = sock.write_all(body).await;
+                    } else {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    }
+                });
+            }
+        });
+        (TestServer { addr, handle }, hits)
+    }
+
+    #[tokio::test]
+    async fn update_enabled_mod_installs_new_missing_dep_and_reenables_disabled_dep() {
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+        let a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+        let b_v1 = make_zip(&[("BepInEx/plugins/b.dll", b"b-v1")]);
+        let c_v1 = make_zip(&[("BepInEx/plugins/c.dll", b"c-v1")]);
+
+        let srv = start_server(vec![
+            ("/a1.zip".into(), a_v1.clone()),
+            ("/a2.zip".into(), a_v2.clone()),
+            ("/b1.zip".into(), b_v1.clone()),
+            ("/c1.zip".into(), c_v1.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a1.zip", srv.addr),
+                &a_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "c",
+                "1.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/c1.zip", srv.addr),
+                &c_v1,
+                vec![],
+            ),
+        ]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "c", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .disable_mod(GAME_ID, "c", false, CancellationToken::new())
+            .await
+            .unwrap();
+
+        // Seed vanilla_snapshot to verify updating with new deps clears it.
+        h.state_store
+            .update(|st| {
+                st.ensure_game(GAME_ID).vanilla_snapshot = vec!["c".into()];
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec!["b", "c"],
+                format!("http://{}/a2.zip", srv.addr),
+                &a_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/b1.zip", srv.addr),
+                &b_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "c",
+                "1.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/c1.zip", srv.addr),
+                &c_v1,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .update_mod(&cat_v2, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("update a with new missing+disabled deps");
+
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        assert_eq!(gs.mods["a"].version, "2.0.0");
+        assert!(gs.mods["a"].enabled);
+        assert!(gs.mods["b"].enabled);
+        assert!(gs.mods["c"].enabled);
+        assert!(gs.vanilla_snapshot.is_empty());
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/a.dll")).unwrap(),
+            b"a-v2"
+        );
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/b.dll")).unwrap(),
+            b"b-v1"
+        );
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/c.dll")).unwrap(),
+            b"c-v1"
+        );
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn update_enabled_mod_conflict_in_new_dep_rolls_back_atomically() {
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+        let a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+        let b_v1 = make_zip(&[("BepInEx/plugins/b.dll", b"b-v1")]);
+        let x_v1 = make_zip(&[("BepInEx/plugins/x.dll", b"x-v1")]);
+
+        let srv = start_server(vec![
+            ("/a1.zip".into(), a_v1.clone()),
+            ("/a2.zip".into(), a_v2.clone()),
+            ("/b1.zip".into(), b_v1.clone()),
+            ("/x1.zip".into(), x_v1.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a1.zip", srv.addr),
+                &a_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "x",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/x1.zip", srv.addr),
+                &x_v1,
+                vec![],
+            ),
+        ]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "x", CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut mod_b = make_archive_mod(
+            "b",
+            "1.0.0",
+            Some("library"),
+            vec![],
+            format!("http://{}/b1.zip", srv.addr),
+            &b_v1,
+            vec![],
+        );
+        mod_b.conflicts = vec!["x".into()];
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec!["b"],
+                format!("http://{}/a2.zip", srv.addr),
+                &a_v2,
+                vec![],
+            ),
+            mod_b,
+            make_archive_mod(
+                "x",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/x1.zip", srv.addr),
+                &x_v1,
+                vec![],
+            ),
+        ]);
+
+        let err = h
+            .engine
+            .update_mod(&cat_v2, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect_err("must reject conflicting new dep");
+        assert!(matches!(err, AppError::ModConflict { .. }), "got {err:?}");
+
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        assert_eq!(gs.mods["a"].version, "1.0.0");
+        assert!(!gs.mods.contains_key("b"));
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/a.dll")).unwrap(),
+            b"a-v1"
+        );
+        assert!(!h.game_path.join("BepInEx/plugins/b.dll").exists());
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn update_enabled_mod_v2_dropping_v1_conflict_does_not_false_conflict() {
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+        let a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+        let x_v1 = make_zip(&[("BepInEx/plugins/x.dll", b"x-v1")]);
+
+        let srv = start_server(vec![
+            ("/a1.zip".into(), a_v1.clone()),
+            ("/a2.zip".into(), a_v2.clone()),
+            ("/x1.zip".into(), x_v1.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a1.zip", srv.addr),
+                &a_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "x",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/x1.zip", srv.addr),
+                &x_v1,
+                vec![],
+            ),
+        ]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "x", CancellationToken::new())
+            .await
+            .unwrap();
+
+        // Simulate stale v1 metadata in state.json listing conflict with `x`.
+        h.state_store
+            .update(|st| {
+                st.ensure_game(GAME_ID).mods.get_mut("a").unwrap().conflicts = vec!["x".into()];
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a2.zip", srv.addr),
+                &a_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "x",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/x1.zip", srv.addr),
+                &x_v1,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .update_mod(&cat_v2, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("v2 dropping v1 conflict must not false-conflict");
+        let st = h.state_store.load().await.unwrap();
+        assert_eq!(st.games[GAME_ID].mods["a"].version, "2.0.0");
+        assert!(st.games[GAME_ID].mods["a"].conflicts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_enabled_mod_file_handoff_to_new_dep_preserves_file_without_false_backup() {
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[
+            ("BepInEx/plugins/a.dll", b"a-v1"),
+            ("BepInEx/plugins/shared.dll", b"shared-v1"),
+        ]);
+        let a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+        let b_v1 = make_zip(&[("BepInEx/plugins/shared.dll", b"shared-v2")]);
+
+        let srv = start_server(vec![
+            ("/a1.zip".into(), a_v1.clone()),
+            ("/a2.zip".into(), a_v2.clone()),
+            ("/b1.zip".into(), b_v1.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/a1.zip", srv.addr),
+            &a_v1,
+            vec![],
+        )]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec!["b"],
+                format!("http://{}/a2.zip", srv.addr),
+                &a_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/b1.zip", srv.addr),
+                &b_v1,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .update_mod(&cat_v2, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("handoff update succeeds");
+
+        let shared_path = h.game_path.join("BepInEx/plugins/shared.dll");
+        assert_eq!(fs::read(&shared_path).unwrap(), b"shared-v2");
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        let shared_key = normalize_path_key("BepInEx/plugins/shared.dll");
+        assert!(
+            !gs.backups.contains_key(&shared_key),
+            "must not record A v1 file as vanilla backup"
+        );
+        assert!(gs.mods["b"].files.iter().all(|f| !f.backed_up));
+        assert_tmp_clean(&h.game_path);
+    }
+
+    #[tokio::test]
+    async fn update_disabled_mod_gains_dep_without_auto_enabling() {
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+        let a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+        let b_v1 = make_zip(&[("BepInEx/plugins/b.dll", b"b-v1")]);
+
+        let srv = start_server(vec![
+            ("/a1.zip".into(), a_v1.clone()),
+            ("/a2.zip".into(), a_v2.clone()),
+            ("/b1.zip".into(), b_v1.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![make_archive_mod(
+            "a",
+            "1.0.0",
+            Some("plugin"),
+            vec![],
+            format!("http://{}/a1.zip", srv.addr),
+            &a_v1,
+            vec![],
+        )]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .disable_mod(GAME_ID, "a", false, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec!["b"],
+                format!("http://{}/a2.zip", srv.addr),
+                &a_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/b1.zip", srv.addr),
+                &b_v1,
+                vec![],
+            ),
+        ]);
+
+        h.engine
+            .update_mod(&cat_v2, GAME_ID, "a", CancellationToken::new())
+            .await
+            .expect("disabled mod update succeeds");
+
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        assert!(!gs.mods["a"].enabled);
+        assert_eq!(gs.mods["a"].version, "2.0.0");
+        assert_eq!(gs.mods["a"].requires, vec!["b"]);
+        assert!(!gs.mods.contains_key("b"));
+
+        let err = h
+            .engine
+            .enable_mod(Some(&cat_v2), GAME_ID, "a", false, CancellationToken::new())
+            .await
+            .expect_err("enabling disabled mod with missing dep must fail");
+        assert!(
+            matches!(err, AppError::MissingDeps { ref not_installed, .. } if not_installed == &vec!["b".to_string()]),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_all_updates_queued_dep_before_dependent_without_duplicate_download() {
+        let h = setup_harness().await;
+        let a_v1 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+        let a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+        let b_v1 = make_zip(&[("BepInEx/plugins/b.dll", b"b-v1")]);
+        let b_v2 = make_zip(&[("BepInEx/plugins/b.dll", b"b-v2")]);
+
+        let (srv, hits) = start_counting_server(vec![
+            ("/a1.zip".into(), a_v1.clone()),
+            ("/a2.zip".into(), a_v2.clone()),
+            ("/b1.zip".into(), b_v1.clone()),
+            ("/b2.zip".into(), b_v2.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/a1.zip", srv.addr),
+                &a_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "1.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/b1.zip", srv.addr),
+                &b_v1,
+                vec![],
+            ),
+        ]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "a", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "b", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .disable_mod(GAME_ID, "b", false, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "a",
+                "2.0.0",
+                Some("plugin"),
+                vec!["b"],
+                format!("http://{}/a2.zip", srv.addr),
+                &a_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "b",
+                "2.0.0",
+                Some("library"),
+                vec![],
+                format!("http://{}/b2.zip", srv.addr),
+                &b_v2,
+                vec![],
+            ),
+        ]);
+
+        let res = h
+            .engine
+            .update_all(&cat_v2, GAME_ID, CancellationToken::new())
+            .await
+            .expect("update_all succeeds");
+        assert!(!res.cancelled);
+        assert_eq!(res.updated, vec!["b", "a"]);
+        assert!(res.failed.is_empty());
+
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        assert!(gs.mods["b"].enabled);
+        assert_eq!(gs.mods["b"].version, "2.0.0");
+        assert!(gs.mods["a"].enabled);
+        assert_eq!(gs.mods["a"].version, "2.0.0");
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/b.dll")).unwrap(),
+            b"b-v2"
+        );
+        let b2_hits = hits.lock().unwrap().get("/b2.zip").copied().unwrap_or(0);
+        assert_eq!(b2_hits, 1, "dep B v2 must only be downloaded once");
+    }
+
+    #[tokio::test]
+    async fn update_all_cancel_mid_batch_preserves_completed_and_stops() {
+        let h = setup_harness().await;
+        let m1_v1 = make_zip(&[("BepInEx/plugins/m1.dll", b"m1-v1")]);
+        let m1_v2 = make_zip(&[("BepInEx/plugins/m1.dll", b"m1-v2")]);
+        let m2_v1 = make_zip(&[("BepInEx/plugins/m2.dll", b"m2-v1")]);
+        let m2_v2 = make_zip(&[("BepInEx/plugins/m2.dll", b"m2-v2")]);
+
+        let srv = start_server(vec![
+            ("/m1-1.zip".into(), m1_v1.clone()),
+            ("/m1-2.zip".into(), m1_v2.clone()),
+            ("/m2-1.zip".into(), m2_v1.clone()),
+            ("/m2-2.zip".into(), m2_v2.clone()),
+        ])
+        .await;
+
+        let cat_v1 = make_catalog(vec![
+            make_archive_mod(
+                "m1",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/m1-1.zip", srv.addr),
+                &m1_v1,
+                vec![],
+            ),
+            make_archive_mod(
+                "m2",
+                "1.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{}/m2-1.zip", srv.addr),
+                &m2_v1,
+                vec![],
+            ),
+        ]);
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "m1", CancellationToken::new())
+            .await
+            .unwrap();
+        h.engine
+            .install_mod(&cat_v1, GAME_ID, "m2", CancellationToken::new())
+            .await
+            .unwrap();
+
+        let token = CancellationToken::new();
+        let cancel_tok = token.clone();
+        // Cancel deterministically as soon as the server receives the request for m2's v2 archive.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let cancel_addr = listener.local_addr().expect("local addr");
+        let m1_v2_srv = m1_v2.clone();
+        let cancel_srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let m1_v2_srv = m1_v2_srv.clone();
+                let cancel_tok = cancel_tok.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let n = match sock.read(&mut req_buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if path == "/m1-2.zip" {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            m1_v2_srv.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let _ = sock.write_all(&m1_v2_srv).await;
+                    } else if path == "/m2-2.zip" {
+                        cancel_tok.cancel();
+                        // Hold open briefly until client drops after cancellation.
+                        let _ = tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                });
+            }
+        });
+
+        let cat_v2 = make_catalog(vec![
+            make_archive_mod(
+                "m1",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{cancel_addr}/m1-2.zip"),
+                &m1_v2,
+                vec![],
+            ),
+            make_archive_mod(
+                "m2",
+                "2.0.0",
+                Some("plugin"),
+                vec![],
+                format!("http://{cancel_addr}/m2-2.zip"),
+                &m2_v2,
+                vec![],
+            ),
+        ]);
+
+        let res = h
+            .engine
+            .update_all(&cat_v2, GAME_ID, token)
+            .await
+            .expect("cancelled update_all returns Ok with cancelled=true");
+        cancel_srv.abort();
+
+        assert!(res.cancelled);
+        assert_eq!(res.updated, vec!["m1"]);
+        assert!(res.failed.is_empty());
+
+        let st = h.state_store.load().await.unwrap();
+        let gs = &st.games[GAME_ID];
+        assert_eq!(gs.mods["m1"].version, "2.0.0");
+        assert_eq!(gs.mods["m2"].version, "1.0.0");
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/m1.dll")).unwrap(),
+            b"m1-v2"
+        );
+        assert_eq!(
+            fs::read(h.game_path.join("BepInEx/plugins/m2.dll")).unwrap(),
+            b"m2-v1"
+        );
+        assert_tmp_clean(&h.game_path);
     }
 }

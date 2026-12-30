@@ -28,6 +28,7 @@ use crate::{
 
 pub const SUPPORTED_CATALOG_SCHEMA_VERSION: u32 = 2;
 pub const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 10;
 
@@ -751,6 +752,7 @@ impl CatalogClient {
         });
 
         let client = reqwest::Client::builder()
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .timeout(DEFAULT_CATALOG_TIMEOUT)
             .user_agent(ua)
             .redirect(policy)

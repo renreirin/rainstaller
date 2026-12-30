@@ -84,6 +84,36 @@ pub(crate) fn import_loadout_button_state(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateAllButtonState {
+    Hidden,
+    Idle { updates: usize, disabled: bool },
+    Cancel,
+    Cancelling,
+}
+
+pub(crate) fn update_all_button_state(
+    updates: usize,
+    updating_all: bool,
+    cancelling: bool,
+    game_locked: bool,
+) -> UpdateAllButtonState {
+    if updating_all {
+        if cancelling {
+            UpdateAllButtonState::Cancelling
+        } else {
+            UpdateAllButtonState::Cancel
+        }
+    } else if updates > 0 {
+        UpdateAllButtonState::Idle {
+            updates,
+            disabled: game_locked,
+        }
+    } else {
+        UpdateAllButtonState::Hidden
+    }
+}
+
 pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
@@ -100,9 +130,11 @@ pub fn render_game_header(
         folder,
         game_busy,
         is_launching,
+        game_locked,
         can_play,
         catalog_loading,
         updating_all,
+        cancelling_update_all,
         catalog_error,
         catalog_source,
         offline_error,
@@ -134,6 +166,11 @@ pub fn render_game_header(
             .as_deref()
             .is_some_and(|id| ops.has_active_game_op(id));
         let is_launching = game_id.as_deref().is_some_and(|id| ops.is_launching(id));
+        let game_locked = game_id.as_deref().is_some_and(|id| ops.is_game_locked(id));
+        let updating_all = game_id.as_deref().is_some_and(|id| ops.is_updating_all(id));
+        let cancelling_update_all = game_id
+            .as_deref()
+            .is_some_and(|id| ops.is_cancelling_update_all(id));
         let can_play = game_id
             .as_deref()
             .is_some_and(|id| app.can_play_game(id, ops));
@@ -146,9 +183,11 @@ pub fn render_game_header(
             folder,
             game_busy,
             is_launching,
+            game_locked,
             can_play,
             app.catalog_loading,
-            app.updating_all,
+            updating_all,
+            cancelling_update_all,
             app.catalog_error.clone(),
             app.catalog_source,
             app.offline_error.clone(),
@@ -161,6 +200,14 @@ pub fn render_game_header(
             && offline_error.is_some())
         || (game_id.is_some() && !is_verified);
 
+    let update_all_state = update_all_button_state(
+        counts.updates,
+        updating_all,
+        cancelling_update_all,
+        game_locked,
+    );
+    let show_update_all = !matches!(update_all_state, UpdateAllButtonState::Hidden);
+
     let med = theme::transition_med();
     let banner_t = transition(
         ("game-header-banner", "fade"),
@@ -172,7 +219,7 @@ pub fn render_game_header(
     .clamp(0.0, 1.0);
     let update_all_t = transition(
         ("game-header-update-all", "fade"),
-        if counts.updates > 0 { 1.0_f32 } else { 0.0_f32 },
+        if show_update_all { 1.0_f32 } else { 0.0_f32 },
         med,
         window,
         cx,
@@ -185,7 +232,7 @@ pub fn render_game_header(
     let play_view = view.clone();
     let play_game_id = game_id.clone();
     let play_disabled = !can_play;
-    let play_tone = play_button_tone(counts.updates > 0);
+    let play_tone = play_button_tone(show_update_all);
     let play_tip = if is_launching {
         format!("Launching {title}…")
     } else if game_busy {
@@ -198,7 +245,7 @@ pub fn render_game_header(
     let vanilla_action = game_id.as_ref().and_then(|gid| {
         vanilla_button_action(counts.enabled, snapshot_count).map(|a| (gid.clone(), a))
     });
-    let vanilla_disabled = game_busy || is_launching;
+    let vanilla_disabled = game_locked;
     let vanilla_view = view.clone();
     let refresh_view = view.clone();
     let copy_loadout_view = view.clone();
@@ -241,6 +288,7 @@ pub fn render_game_header(
                     let pick_gid = gid.clone();
                     let path_for_click = active_path.clone();
                     let has_path = active_path.is_some();
+                    let chip_disabled = !has_path && game_locked;
                     let path_label = active_path
                         .as_deref()
                         .map(state::compact_path)
@@ -270,27 +318,32 @@ pub fn render_game_header(
                                     .border_1()
                                     .border_color(p.stroke)
                                     .items_center()
-                                    .cursor_pointer()
+                                    .when(chip_disabled, |s| s.opacity(0.45))
+                                    .when(!chip_disabled, |s| {
+                                        s.cursor_pointer()
+                                            .hover(move |s| s.bg(control_hover))
+                                            .active(move |s| s.bg(press))
+                                    })
                                     .child(controls::control_edge(&p))
                                     .tooltip(move |window, cx| {
                                         controls::tooltip(chip_tip.clone(), window, cx)
                                     })
-                                    .hover(move |s| s.bg(control_hover))
-                                    .active(move |s| s.bg(press))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(path) = path_for_click.clone() {
-                                            chip_view.update(cx, |this, cx| {
-                                                this.open_folder(path, cx);
-                                            });
-                                        } else {
-                                            let gid = chip_gid.clone();
-                                            chip_view.update(cx, |this, cx| {
-                                                this.pick_game_folder(gid, window, cx);
-                                            });
-                                        }
+                                    .when(!chip_disabled, |s| {
+                                        s.on_click(move |_, window, cx| {
+                                            if let Some(path) = path_for_click.clone() {
+                                                chip_view.update(cx, |this, cx| {
+                                                    this.open_folder(path, cx);
+                                                });
+                                            } else {
+                                                let gid = chip_gid.clone();
+                                                chip_view.update(cx, |this, cx| {
+                                                    this.pick_game_folder(gid, window, cx);
+                                                });
+                                            }
+                                        })
                                     })
                                     .child(
                                         Icon::new(if is_verified {
@@ -332,7 +385,7 @@ pub fn render_game_header(
                                     }),
                                     Tone::Ghost,
                                     false,
-                                    false,
+                                    game_locked,
                                     &p,
                                 )
                                 .accessibility_label(if has_path {
@@ -490,28 +543,56 @@ pub fn render_game_header(
                         }),
                     )
                 })
-                .when(counts.updates > 0, |this| {
+                .when(show_update_all, |this| {
                     let update_gid = update_all_game_id.clone();
-                    this.child(
-                        div().opacity(update_all_t).child(
-                            controls::button(
-                                "update-all",
-                                format!("Update All ({})", counts.updates),
-                                Some(IconName::ArrowDownToLine),
-                                Tone::Accent,
-                                updating_all,
-                                updating_all || game_busy || is_launching,
-                                &p,
-                            )
-                            .on_click(move |_, _, cx| {
-                                if let Some(gid) = update_gid.clone() {
-                                    update_all_view.update(cx, |this, cx| {
-                                        this.update_all(gid, cx);
-                                    });
-                                }
-                            }),
+                    let btn = match update_all_state {
+                        UpdateAllButtonState::Idle { updates, disabled } => controls::button(
+                            "update-all",
+                            format!("Update All ({updates})"),
+                            Some(IconName::ArrowDownToLine),
+                            Tone::Accent,
+                            false,
+                            disabled,
+                            &p,
+                        )
+                        .on_click(move |_, _, cx| {
+                            if let Some(gid) = update_gid.clone() {
+                                update_all_view.update(cx, |this, cx| {
+                                    this.update_all(gid, cx);
+                                });
+                            }
+                        }),
+                        UpdateAllButtonState::Cancel => controls::button(
+                            "update-all",
+                            "Cancel",
+                            Some(IconName::X),
+                            Tone::Plain,
+                            false,
+                            false,
+                            &p,
+                        )
+                        .tooltip(|window, cx| {
+                            controls::tooltip("Cancel remaining updates", window, cx)
+                        })
+                        .on_click(move |_, _, cx| {
+                            if let Some(gid) = update_gid.clone() {
+                                update_all_view.update(cx, |this, cx| {
+                                    this.cancel_update_all(gid, cx);
+                                });
+                            }
+                        }),
+                        UpdateAllButtonState::Cancelling => controls::button(
+                            "update-all",
+                            "Cancelling…",
+                            None,
+                            Tone::Plain,
+                            true,
+                            true,
+                            &p,
                         ),
-                    )
+                        UpdateAllButtonState::Hidden => unreachable!(),
+                    };
+                    this.child(div().opacity(update_all_t).child(btn))
                 }),
         );
 
@@ -682,7 +763,7 @@ pub fn render_game_header(
                         None,
                         Tone::Plain,
                         false,
-                        false,
+                        game_locked,
                         &p,
                     )
                     .on_click(move |_, window, cx| {
@@ -760,6 +841,37 @@ mod tests {
         assert_eq!(
             import_loadout_button_state(false, true),
             (true, "Wait for game launch to settle")
+        );
+    }
+
+    #[test]
+    fn update_all_button_state_keeps_cancel_visible_when_updates_drop_to_zero() {
+        assert_eq!(
+            update_all_button_state(0, false, false, false),
+            UpdateAllButtonState::Hidden
+        );
+        assert_eq!(
+            update_all_button_state(3, false, false, false),
+            UpdateAllButtonState::Idle {
+                updates: 3,
+                disabled: false,
+            }
+        );
+        assert_eq!(
+            update_all_button_state(3, false, false, true),
+            UpdateAllButtonState::Idle {
+                updates: 3,
+                disabled: true,
+            }
+        );
+        // Active batch keeps Cancel visible & clickable even after counts.updates hits 0.
+        assert_eq!(
+            update_all_button_state(0, true, false, true),
+            UpdateAllButtonState::Cancel
+        );
+        assert_eq!(
+            update_all_button_state(0, true, true, true),
+            UpdateAllButtonState::Cancelling
         );
     }
 }
