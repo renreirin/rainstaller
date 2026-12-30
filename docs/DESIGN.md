@@ -52,13 +52,13 @@ crates/
         ├── main.rs         # GPUI entry, --updated flag, startup bounds/backdrop restore, bundled icons, transparent root plugin
         ├── bridge.rs       # shared Tokio runtime and async-channel CoreEvent forwarder
         ├── state.rs        # AppModel, OpsModel, UpdateDialogMode, ImportLoadoutState, shortcut/key-nav resolvers, formatters
-        ├── theme.rs        # Argus Fluent 2 ShellPalette, DWM backdrop, accent lookup, is_window_minimized, motion
+        ├── theme.rs        # Fluent 2 ShellPalette, DWM backdrop, accent lookup, is_window_minimized, motion
         ├── controls.rs     # Fluent 2 buttons, switch/toggle, inputs, state_pill, keycap, tooltip, spinner
         ├── segmented.rs    # sliding translucent segmented switcher
         ├── window.rs       # RainstallerWindow, CoreEvent dispatch, startup auto-update task, debounced bounds save, key handlers
         ├── home.rs         # Home dashboard (WorkspaceView::Home), Import loadout CTA, game cards, Accent Play CTA, attention banner
         ├── sidebar.rs      # Home nav, scrollable Games rail, enabled counts, active-op pill, Settings
-        ├── status_bar.rs   # Argus-style transparent content footer: version/update pill (left) + clickable catalog pill (right)
+        ├── status_bar.rs   # transparent content footer: version/update pill (left) + clickable catalog pill (right)
         ├── game_header.rs  # game title, folder chip with ExternalLink cue, Refresh, Copy/Import loadout, Disable all/Restore, Play, Update All
         ├── mod_toolbar.rs  # segmented filter (All / Installed / Updates) and search
         ├── mod_list.rs     # grouped mod cards, keyboard focus ring, Drifted tooltip, inline progress, toggle switch
@@ -66,7 +66,7 @@ crates/
         ├── action_dialog.rs # confirm dialogs (cascade, conflicts, missing deps, folder switch)
         ├── loadout_dialog.rs # 560px two-step RAIN1-... import dialog, frozen preview diff, keep-extra-mods toggle, progress
         ├── update_dialog.rs # 560px unified Update and What's New dialog with release notes and install/restart actions
-        ├── release_notes.rs # Argus-style GitHub release notes parser and TextView::markdown renderer
+        ├── release_notes.rs # GitHub release notes parser and TextView::markdown renderer
         └── settings.rs     # Appearance, Game Folders, Catalog Source, Keyboard shortcuts, Updates toggles, About card
 ```
 
@@ -223,7 +223,7 @@ Segmented switcher (`segmented.rs`): `layer` track (`6px` radius, 1px `stroke`) 
 ### 9.5 Views, keyboard shortcuts, and accessibility
 
 - **Primary CTAs and cues:** `Play` uses `Tone::Accent` on Home cards (alongside a `ChevronRight` affordance cue) and in the Game header (`game_header.rs`), demoting to `Tone::Plain` when `Update All` takes the Accent slot. Home's header uses a standard-size `controls::button` for `Import loadout`. Game headers also surface icon-only `Copy loadout` / `Import loadout` buttons, `Disable all` / `Restore (N)` (`VanillaAction`), and an `ExternalLink` icon on the folder chip when a path is set.
-- **Title bar, sidebar, and bottom status bar (`window.rs`, `sidebar.rs`, `status_bar.rs`):** The `40px` title bar displays only the `20px` app icon and `Rainstaller` title. The sidebar pins `Home` at the top and `Settings` at the bottom around a scrollable Games rail (`sidebar-games-scroll`, `overflow_y_scrollbar()`) with `enabled` counts and no version/update pill. An Argus-style transparent status bar sits as the bottom footer inside the right content column (`pt(6px) pb(8px) px(16px)`, `gap(12px)`). Both ends use `h(20px)`, `px(8px)`, `rounded_full`, `12px` tabular pills: left shows the `v<ver>` pill (`1px stroke`, left-click opens What's New, right-click copies version) or swaps to the compact update pill (`accent` fill on `Available`/`Ready`, `stroke` outline with `accent 22%` progress fill while `Downloading`, right-click dismisses); right shows the catalog status pill (`6px` status dot or `10px` spinner, clickable to refresh).
+- **Title bar, sidebar, and bottom status bar (`window.rs`, `sidebar.rs`, `status_bar.rs`):** The `40px` title bar displays only the `20px` app icon and `Rainstaller` title. The sidebar pins `Home` at the top and `Settings` at the bottom around a scrollable Games rail (`sidebar-games-scroll`, `overflow_y_scrollbar()`) with `enabled` counts and no version/update pill. A transparent status bar sits as the bottom footer inside the right content column (`pt(6px) pb(8px) px(16px)`, `gap(12px)`). Both ends use `h(20px)`, `px(8px)`, `rounded_full`, `12px` tabular pills: left shows the `v<ver>` pill (`1px stroke`, left-click opens What's New, right-click copies version) or swaps to the compact update pill (`accent` fill on `Available`/`Ready`, `stroke` outline with `accent 22%` progress fill while `Downloading`, right-click dismisses); right shows the catalog status pill (`6px` status dot or `10px` spinner, clickable to refresh).
 - **Mod list (`mod_list.rs`):** Keyboard navigation (`↑`/`↓`) sets `app.keyboard_nav_active` and renders a `p.accent` focus ring on the focused row; pointer interaction clears `keyboard_nav_active`. `Drifted` status pills include a tooltip explaining drift and repair.
 - **Keyboard shortcuts (`state::bind_app_keys`, Settings Keyboard shortcuts card):**
   - `Ctrl+0` (`OpenHome`), `Ctrl+1–9` (`SelectGame1..9`), `/` (`QuickSearch`, scoped to `Rainstaller && !Input` and `WorkspaceView::Game`), `Ctrl+F` (`FocusSearch`), `F5` (`PlayActiveGame` in Game view), `↑`/`↓` (`ModListUp`/`ModListDown`), `Space` (`ModListToggle`), `Enter` (`ModListInspect`), `Ctrl+R` (`RefreshCatalog`), `Ctrl+B` (`ToggleSidebar`), `Ctrl+,` (`OpenSettings`), `Esc` (`DismissOverlay`).
@@ -247,4 +247,4 @@ Release builds write `target/release/Rainstaller.exe.sha256` (`<hex>  Rainstalle
 
 - **Cloudflare R2 over jsDelivr:** Avoids CDN cache purge lag, gives direct control over `ETag` and `Cache-Control` headers, and lets CI upload atomically to `dl.reir.in`.
 - **Modular catalog build:** Storing `games/<gameId>/game.json` and `games/<gameId>/mods/<modId>.json` prevents PR merge conflicts while `scripts/build_catalog.py` validates schema, dependency graphs, and upstream hashes before compiling `dist/v2/catalog.json`.
-- **GPUI + Argus Fluent 2 parity:** Keeps a single native executable without WebView2 or Electron, sharing `ShellPalette` tokens, custom Fluent controls, and zero-bounce cubic-bezier motion across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes.
+- **GPUI + Fluent 2 UI:** Ships a single native executable without WebView2 or Electron, using `ShellPalette` tokens, custom Fluent 2 controls, and zero-bounce cubic-bezier motion across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes.

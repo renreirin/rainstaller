@@ -377,8 +377,6 @@ pub enum UpdateDialogMode {
 pub struct LoadoutProgressState {
     pub step: usize,
     pub total: usize,
-    pub mod_id: Option<String>,
-    pub stage: String,
     pub message: String,
 }
 
@@ -550,6 +548,7 @@ pub struct AppModel {
     pub config: Config,
     pub theme_pref: ThemePreference,
     pub animations_enabled: bool,
+    pub system_prefers_reduced_motion: bool,
     pub requested_backdrop: BackdropMode,
     pub effective_backdrop: BackdropMode,
     pub catalog: Option<Catalog>,
@@ -585,6 +584,7 @@ impl AppModel {
             config: Config::default(),
             theme_pref: ThemePreference::System,
             animations_enabled: true,
+            system_prefers_reduced_motion: crate::theme::system_prefers_reduced_motion(),
             requested_backdrop: BackdropMode::Mica,
             effective_backdrop: BackdropMode::Mica,
             catalog: None,
@@ -886,27 +886,56 @@ impl AppModel {
 
     pub fn counts_for_game(&self, game_id: &str) -> GameCounts {
         let mut counts = GameCounts::default();
-        for item in self.merged_mods(game_id) {
-            counts.all += 1;
-            if item.installed.is_some() {
-                counts.installed += 1;
-            }
-            if item.enabled {
-                counts.enabled += 1;
-            }
-            if item.has_update {
-                counts.updates += 1;
+        let game_state = self.game_states.get(game_id);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+
+        if let Some(catalog) = &self.catalog {
+            for m in catalog.mods.iter().filter(|m| m.game_id == game_id) {
+                seen.insert(m.id.as_str());
+                counts.all += 1;
+                if let Some(inst) = game_state.and_then(|gs| gs.mods.get(&m.id)) {
+                    counts.installed += 1;
+                    if inst.enabled {
+                        counts.enabled += 1;
+                    }
+                    if inst.version != m.version {
+                        counts.updates += 1;
+                    }
+                }
             }
         }
+
+        if let Some(gs) = game_state {
+            for (id, inst) in &gs.mods {
+                if seen.contains(id.as_str()) {
+                    continue;
+                }
+                counts.all += 1;
+                counts.installed += 1;
+                if inst.enabled {
+                    counts.enabled += 1;
+                }
+            }
+        }
+
         counts
     }
 
-    pub fn selected_mod(&self) -> Option<MergedModItem> {
-        let game_id = self.selected_game_id.as_deref()?;
-        let mod_id = self.selected_mod_id.as_deref()?;
-        self.merged_mods(game_id)
-            .into_iter()
-            .find(|item| item.id == mod_id)
+    pub fn has_selected_mod(&self) -> bool {
+        let (Some(game_id), Some(mod_id)) = (
+            self.selected_game_id.as_deref(),
+            self.selected_mod_id.as_deref(),
+        ) else {
+            return false;
+        };
+        self.game_states
+            .get(game_id)
+            .is_some_and(|gs| gs.mods.contains_key(mod_id))
+            || self.catalog.as_ref().is_some_and(|c| {
+                c.mods
+                    .iter()
+                    .any(|m| m.game_id == game_id && m.id == mod_id)
+            })
     }
 
     pub fn mod_display_name(&self, game_id: &str, mod_id: &str) -> String {
@@ -941,9 +970,9 @@ impl AppModel {
 }
 
 fn role_rank(role: Option<&str>) -> u8 {
-    match role.map(|r| r.to_ascii_lowercase()).as_deref() {
-        Some("framework") => 0,
-        Some("library") => 1,
+    match role {
+        Some(r) if r.eq_ignore_ascii_case("framework") => 0,
+        Some(r) if r.eq_ignore_ascii_case("library") => 1,
         _ => 2,
     }
 }

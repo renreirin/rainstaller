@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -140,6 +140,19 @@ pub fn normalize_rel_path(p: &str) -> Result<String> {
 
 /// Case-insensitive glob matcher supporting `*` within a segment and `**` across segments.
 pub fn match_glob(pattern: &str, rel_path: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix("/**")
+        && !prefix.is_empty()
+        && !prefix.ends_with('/')
+        && prefix.is_ascii()
+        && rel_path.is_ascii()
+        && !prefix.contains(['*', '\\'])
+        && !rel_path.contains('\\')
+    {
+        return rel_path.len() >= prefix.len()
+            && rel_path.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+            && (rel_path.len() == prefix.len() || rel_path.as_bytes()[prefix.len()] == b'/');
+    }
+
     let pat = pattern.replace('\\', "/").to_lowercase();
     let rel = rel_path.replace('\\', "/").to_lowercase();
     if pat.is_empty() || rel.is_empty() {
@@ -314,7 +327,7 @@ pub async fn stage_archive(
         let target_dir = normalize_optional_dir(&options.target_dir)?;
         let limits = limits.normalized();
 
-        let file = File::open(&zip_path)?;
+        let file = BufReader::new(File::open(&zip_path)?);
         let mut archive = ZipArchive::new(file)
             .map_err(|err| AppError::Archive(format!("open archive failed: {err}")))?;
 
@@ -408,8 +421,11 @@ pub async fn stage_archive(
             }
 
             // Skip root-level metadata only (post-strip).
-            let entry_lower = entry_path.to_lowercase();
-            if DEFAULT_ROOT_METADATA.contains(&entry_lower.as_str()) {
+            if !entry_path.contains('/')
+                && DEFAULT_ROOT_METADATA
+                    .iter()
+                    .any(|meta| entry_path.eq_ignore_ascii_case(meta))
+            {
                 continue;
             }
 
@@ -827,6 +843,8 @@ mod tests {
     #[test]
     fn match_glob_handles_wildcards_case_and_empty_inputs() {
         assert!(match_glob("BepInEx/config/**", "bepinex/config/mod.cfg"));
+        assert!(match_glob("BepInEx/config/**", "bepinex/config"));
+        assert!(!match_glob("BepInEx/config/**", "bepinex/config2/mod.cfg"));
         assert!(match_glob(
             "BepInEx/config/**",
             "BEPINEX/CONFIG/sub/deep/mod.cfg"

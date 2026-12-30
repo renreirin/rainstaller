@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use gpui_kit::{
-    AnyElement, App, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
+    AnyElement, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _,
     component::text::TextView, div, prelude::FluentBuilder as _, px, relative,
 };
 
@@ -287,8 +287,6 @@ pub fn render_release_notes(
     notes: &ParsedReleaseNotes,
     id_prefix: &str,
     p: &ShellPalette,
-    _window: &mut Window,
-    _cx: &mut App,
 ) -> AnyElement {
     if notes.is_empty() {
         return div()

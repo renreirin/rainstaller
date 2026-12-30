@@ -123,15 +123,16 @@ fn apply_appearance_to_window(
     requested_backdrop: BackdropMode,
     animations_enabled: bool,
     cx: &mut App,
-) -> BackdropMode {
-    let (system_is_dark, _) = theme::read_windows_appearance();
+) -> (BackdropMode, bool) {
+    let (system_is_dark, accent_argb) = theme::read_windows_appearance();
     let is_dark = theme_pref.resolve_dark(system_is_dark);
     let effective = theme::window_hwnd(window)
         .map(|hwnd| theme::apply_windows_backdrop(hwnd, requested_backdrop, is_dark))
         .unwrap_or(BackdropMode::Solid);
     window.set_background_appearance(effective.window_background());
-    theme::apply_fluent_theme(theme_pref, effective, animations_enabled, cx);
-    effective
+    let (_, os_reduced) =
+        theme::apply_fluent_theme(is_dark, accent_argb, effective, animations_enabled, cx);
+    (effective, os_reduced)
 }
 
 fn capture_window_bounds(window: &Window) -> CoreWindowBounds {
@@ -169,13 +170,14 @@ impl RainstallerWindow {
         let initial_url = initial_config.catalog_url.clone();
         let initial_saved_bounds = initial_config.window_bounds;
         let initial_game_folders = initial_config.game_folders.clone();
-        let effective_backdrop =
+        let (effective_backdrop, os_reduced) =
             apply_appearance_to_window(window, initial_pref, initial_backdrop, initial_anim, cx);
 
         let app = cx.new(|_| {
             let mut model = AppModel::new(engine.clone());
             model.theme_pref = initial_pref;
             model.animations_enabled = initial_anim;
+            model.system_prefers_reduced_motion = os_reduced;
             model.requested_backdrop = initial_backdrop;
             model.effective_backdrop = effective_backdrop;
             model.config = initial_config;
@@ -329,8 +331,8 @@ impl RainstallerWindow {
                             game_id,
                             step,
                             total,
-                            mod_id,
-                            stage,
+                            mod_id: _,
+                            stage: _,
                             message,
                         } => {
                             let cancelled = this
@@ -354,8 +356,6 @@ impl RainstallerWindow {
                                 dlg.progress = Some(state::LoadoutProgressState {
                                     step,
                                     total,
-                                    mod_id,
-                                    stage,
                                     message,
                                 });
                                 cx.notify();
@@ -780,8 +780,11 @@ impl RainstallerWindow {
             if let Ok(Ok(cfg)) = rx.recv().await {
                 let _ = this.update(cx, |this, cx| {
                     this.app.update(cx, |app, cx| {
-                        app.config = cfg;
-                        cx.notify();
+                        app.config.window_bounds = cfg.window_bounds;
+                        if app.config != cfg {
+                            app.config = cfg;
+                            cx.notify();
+                        }
                     });
                 });
             }
@@ -926,19 +929,22 @@ impl RainstallerWindow {
                 app.animations_enabled,
             )
         };
-        let effective = apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
+        let (effective, os_reduced) =
+            apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
         self.app.update(cx, |app, cx| {
             app.effective_backdrop = effective;
+            app.system_prefers_reduced_motion = os_reduced;
             cx.notify();
         });
     }
 
     pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let os_reduced = theme::apply_motion_policy(enabled, cx);
         self.app.update(cx, |app, cx| {
             app.animations_enabled = enabled;
+            app.system_prefers_reduced_motion = os_reduced;
             cx.notify();
         });
-        theme::apply_motion_policy(enabled, cx);
 
         let engine = self.engine(cx);
         let patch = ConfigPatch {
@@ -1028,8 +1034,12 @@ impl RainstallerWindow {
             if let Ok(Ok(cfg)) = rx.recv().await {
                 let _ = this.update(cx, |this, cx| {
                     this.app.update(cx, |app, cx| {
-                        app.config = cfg;
-                        cx.notify();
+                        app.config.sidebar_collapsed = cfg.sidebar_collapsed;
+                        app.config.sidebar_width = cfg.sidebar_width;
+                        if app.config != cfg {
+                            app.config = cfg;
+                            cx.notify();
+                        }
                     });
                 });
             }
@@ -2791,8 +2801,6 @@ impl RainstallerWindow {
                 dlg.progress = Some(state::LoadoutProgressState {
                     step: 0,
                     total,
-                    mod_id: None,
-                    stage: "preparing".to_string(),
                     message: "Preparing loadout…".to_string(),
                 });
                 cx.notify();
@@ -2913,8 +2921,6 @@ impl RainstallerWindow {
                     dlg.progress = Some(state::LoadoutProgressState {
                         step: 0,
                         total: 0,
-                        mod_id: None,
-                        stage: "cancelling".to_string(),
                         message: "Cancelling…".to_string(),
                     });
                 }
@@ -3663,7 +3669,7 @@ impl RainstallerWindow {
                     .mx(px(16.0))
                     .mb(px(4.0))
                     .flex()
-                    // Argus 3px outer accent ring when search narrows the list.
+                    // 3px outer accent ring when search narrows the list.
                     .when(filtered, |d| {
                         d.child(
                             div()

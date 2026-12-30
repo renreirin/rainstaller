@@ -23,7 +23,7 @@ use crate::{
     window::RainstallerWindow,
 };
 
-/// Crisp Argus-density list row height.
+/// Compact Fluent 2 list row height.
 pub const MOD_ROW_HEIGHT: Pixels = px(74.0);
 const SKELETON_ROW_COUNT: usize = 6;
 
@@ -35,12 +35,7 @@ struct RowSnapshot {
     is_last: bool,
 }
 
-pub(crate) fn pill(
-    label: impl Into<SharedString>,
-    bg: Hsla,
-    fg: Hsla,
-    _cx: &App,
-) -> impl IntoElement {
+pub(crate) fn pill(label: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> impl IntoElement {
     div()
         .flex_shrink_0()
         .px(px(7.0))
@@ -74,18 +69,26 @@ pub(crate) fn mono_pill(
 }
 
 pub(crate) fn role_label(role: Option<&str>) -> Option<&'static str> {
-    match role.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("framework") => Some("Framework"),
-        Some("library") => Some("Library"),
-        _ => None,
+    let role = role?.trim();
+    if role.eq_ignore_ascii_case("framework") {
+        Some("Framework")
+    } else if role.eq_ignore_ascii_case("library") {
+        Some("Library")
+    } else {
+        None
     }
 }
 
 pub(crate) fn role_icon(role: Option<&str>) -> IconName {
-    match role.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("framework") => IconName::Blocks,
-        Some("library") => IconName::Boxes,
-        _ => IconName::Puzzle,
+    let Some(role) = role.map(str::trim) else {
+        return IconName::Puzzle;
+    };
+    if role.eq_ignore_ascii_case("framework") {
+        IconName::Blocks
+    } else if role.eq_ignore_ascii_case("library") {
+        IconName::Boxes
+    } else {
+        IconName::Puzzle
     }
 }
 
@@ -760,12 +763,7 @@ fn render_mod_row(
                                         .child(item.name.clone()),
                                 )
                                 .when_some(role_label(item.role.as_deref()), |this, label| {
-                                    this.child(pill(
-                                        label,
-                                        p.badge_neutral_bg,
-                                        p.badge_neutral_fg,
-                                        cx,
-                                    ))
+                                    this.child(pill(label, p.badge_neutral_bg, p.badge_neutral_fg))
                                 })
                                 .when(is_installed && item.has_update, |this| {
                                     let from = state::format_version(
@@ -797,7 +795,6 @@ fn render_mod_row(
                                                 "Drifted",
                                                 p.badge_warning_bg,
                                                 p.badge_warning_fg,
-                                                cx,
                                             )),
                                     )
                                 })
@@ -808,7 +805,6 @@ fn render_mod_row(
                                             "Missing files",
                                             p.badge_danger_bg,
                                             p.badge_danger_fg,
-                                            cx,
                                         ))
                                     },
                                 )
@@ -817,7 +813,6 @@ fn render_mod_row(
                                         "Unlisted",
                                         p.badge_warning_bg,
                                         p.badge_warning_fg,
-                                        cx,
                                     ))
                                 })
                                 .when(item.unsupported_strategy, |this| {
@@ -825,7 +820,6 @@ fn render_mod_row(
                                         "Unsupported",
                                         p.badge_warning_bg,
                                         p.badge_warning_fg,
-                                        cx,
                                     ))
                                 })
                                 .when(item.requires_app_update, |this| {
@@ -833,7 +827,6 @@ fn render_mod_row(
                                         "Update app",
                                         p.badge_warning_bg,
                                         p.badge_warning_fg,
-                                        cx,
                                     ))
                                 })
                                 .when(!item.active_conflicts.is_empty(), |this| {
@@ -841,7 +834,6 @@ fn render_mod_row(
                                         "Conflicts",
                                         p.badge_danger_bg,
                                         p.badge_danger_fg,
-                                        cx,
                                     ))
                                 }),
                         )

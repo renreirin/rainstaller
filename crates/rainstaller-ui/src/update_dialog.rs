@@ -230,7 +230,7 @@ fn open_update_dialog(
     let close_entity = window_entity.clone();
     let render_entity = window_entity;
 
-    let id = window.open_dialog(cx, move |dialog, window, cx| {
+    let id = window.open_dialog(cx, move |dialog, _window, cx| {
         let p = theme::shell_palette(cx);
 
         let (active_id, live_mode, status, active_ops) = {
@@ -301,7 +301,6 @@ fn open_update_dialog(
                 active_ops,
             },
             render_entity.clone(),
-            window,
             cx,
         )
     });
@@ -372,7 +371,6 @@ fn render_update_dialog(
     dialog: Dialog,
     state: UpdateDialogState,
     window_entity: Entity<RainstallerWindow>,
-    window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
     let UpdateDialogState {
@@ -408,7 +406,7 @@ fn render_update_dialog(
                     .child(pres.empty_notes_message)
                     .into_any_element()
             } else {
-                release_notes::render_release_notes(&parsed, "whats-new-dlg", &p, window, cx)
+                release_notes::render_release_notes(&parsed, "whats-new-dlg", &p)
             };
 
             let mut footer = controls::dialog_footer(&p);
@@ -653,9 +651,7 @@ fn render_update_dialog(
                     .pt(px(12.0))
                     .border_t_1()
                     .border_color(p.stroke)
-                    .child(release_notes::render_release_notes(
-                        &parsed, "upd-dlg", &p, window, cx,
-                    )),
+                    .child(release_notes::render_release_notes(&parsed, "upd-dlg", &p)),
             );
 
             let https_release_url = {

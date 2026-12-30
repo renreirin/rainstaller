@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
-    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -401,7 +400,6 @@ pub fn verify_folder_sync(dir: &Path, executable: &str) -> bool {
 enum RootResolver {
     Default,
     Fixed(PathBuf),
-    Custom(Arc<dyn Fn() -> Result<Option<PathBuf>> + Send + Sync>),
 }
 
 /// Locates Steam library roots and game installations.
@@ -423,15 +421,6 @@ impl SteamDetector {
         }
     }
 
-    pub fn with_root_fn<F>(f: F) -> Self
-    where
-        F: Fn() -> Result<Option<PathBuf>> + Send + Sync + 'static,
-    {
-        Self {
-            resolver: RootResolver::Custom(Arc::new(f)),
-        }
-    }
-
     async fn resolve_root(&self) -> Result<PathBuf> {
         match &self.resolver {
             RootResolver::Default => {
@@ -444,19 +433,6 @@ impl SteamDetector {
                 Ok(PathBuf::from(DEFAULT_STEAM_ROOT))
             }
             RootResolver::Fixed(path) => Ok(path.clone()),
-            RootResolver::Custom(f) => {
-                let f = Arc::clone(f);
-                let resolved = tokio::task::spawn_blocking(move || f()).await??;
-                match resolved {
-                    Some(path)
-                        if !path.as_os_str().is_empty()
-                            && path.to_str().is_none_or(|s| !s.trim().is_empty()) =>
-                    {
-                        Ok(path)
-                    }
-                    _ => Err(AppError::InvalidInput("empty steam root path".into())),
-                }
-            }
         }
     }
 

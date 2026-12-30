@@ -373,16 +373,6 @@ impl DeployEngine {
         &self.state_store
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn downloader(&self) -> &Downloader {
-        &self.downloader
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn steam_det(&self) -> &SteamDetector {
-        &self.steam_det
-    }
-
     pub(crate) fn try_acquire_op(&self) -> Result<OwnedRwLockReadGuard<()>> {
         self.op_lock.clone().try_read_owned().map_err(|_| {
             AppError::Busy("cannot run mod operation while storage maintenance is running".into())
@@ -592,22 +582,8 @@ impl DeployEngine {
         gs.mods.values().any(|m| m.enabled)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
-        same_path_cmp(a, b)
-    }
-
     pub(crate) fn hash_file(path: &Path, token: &CancellationToken) -> Result<(String, u64)> {
         hash_file_sync(path, token)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn copy_file_atomic(
-        src: &Path,
-        dst: &Path,
-        token: &CancellationToken,
-    ) -> Result<()> {
-        copy_file_atomic_sync(src, dst, token)
     }
 
     pub(crate) fn rename_same_volume(src: &Path, dst: &Path) -> Result<()> {
