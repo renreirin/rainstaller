@@ -189,6 +189,7 @@ pub fn overlay_inspector_shadow(dark: bool, progress: f32) -> Vec<BoxShadow> {
 pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
     let mut tip = Tooltip::new(text.into())
         .shadow_none()
+        .rounded(theme::RADIUS_CONTROL)
         .font_family("Segoe UI")
         .font_features(theme::tabular())
         .text_size(px(12.0))

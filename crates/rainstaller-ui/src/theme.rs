@@ -908,6 +908,98 @@ pub fn apply_motion_policy(animations_enabled: bool, cx: &mut App) -> bool {
     os_reduced
 }
 
+fn apply_palette_to_theme(theme: &mut Theme, palette: &ShellPalette) {
+    let accent_hover = Hsla {
+        l: (palette.accent.l * 1.08).min(1.0),
+        ..palette.accent
+    };
+    let accent_active = palette.accent.opacity(0.9);
+    let close_red: Hsla = rgb(0xc42b1c).into();
+
+    theme.font_family = SANS_FONT.into();
+    theme.mono_font_family = MONO_FONT.into();
+    theme.font_size = px(13.0);
+    theme.mono_font_size = px(12.0);
+    theme.radius = RADIUS_SURFACE;
+    theme.radius_lg = RADIUS_SURFACE;
+
+    theme.colors.foreground = palette.ink;
+    theme.colors.muted_foreground = palette.muted;
+    theme.colors.background = palette.window_bg;
+    theme.colors.primary = palette.accent;
+    theme.colors.primary_hover = accent_hover;
+    theme.colors.primary_active = accent_active;
+    theme.colors.primary_foreground = palette.on_accent;
+    theme.colors.accent = palette.hover;
+    theme.colors.accent_foreground = palette.ink;
+    theme.colors.ring = palette.accent;
+    theme.colors.border = palette.stroke;
+    theme.colors.input = palette.control_face;
+    theme.colors.popover = palette.flyout;
+    theme.colors.popover_foreground = palette.ink;
+    theme.colors.overlay = palette.scrim;
+    theme.colors.muted = palette.layer;
+
+    // Native TitleBar min/max buttons read secondary_* tokens.
+    theme.colors.secondary = palette.control_face;
+    theme.colors.secondary_hover = palette.hover_strong;
+    theme.colors.secondary_active = palette.press;
+    theme.colors.secondary_foreground = palette.ink;
+
+    // Native TitleBar close button uses Windows red with white glyph in both modes.
+    theme.colors.danger = close_red;
+    theme.colors.danger_hover = close_red;
+    theme.colors.danger_active = close_red.opacity(0.9);
+    theme.colors.danger_foreground = white();
+
+    theme.colors.button = palette.control_face;
+    theme.colors.button_hover = palette.control_hover;
+    theme.colors.button_active = palette.press;
+    theme.colors.button_foreground = palette.ink;
+    theme.colors.button_primary = palette.accent;
+    theme.colors.button_primary_hover = accent_hover;
+    theme.colors.button_primary_active = accent_active;
+    theme.colors.button_primary_foreground = palette.on_accent;
+    theme.colors.button_secondary = palette.control_face;
+    theme.colors.button_secondary_hover = palette.control_hover;
+    theme.colors.button_secondary_active = palette.press;
+    theme.colors.button_secondary_foreground = palette.ink;
+    theme.colors.button_danger = palette.danger;
+    theme.colors.button_danger_hover = Hsla {
+        l: (palette.danger.l * 1.08).min(1.0),
+        ..palette.danger
+    };
+    theme.colors.button_danger_active = palette.danger.opacity(0.9);
+    theme.colors.button_danger_foreground = palette.on_danger;
+
+    theme.colors.title_bar = Hsla::transparent_black();
+    theme.colors.title_bar_border = Hsla::transparent_black();
+    theme.colors.sidebar = palette.chrome_bg;
+    theme.colors.sidebar_border = Hsla::transparent_black();
+
+    theme.colors.tab_bar = palette.control_face;
+    theme.colors.tab_bar_segmented = palette.window_bg.blend(palette.control_face);
+    theme.colors.tab = Hsla::transparent_black();
+    theme.colors.tab_active = palette.control_checked;
+    theme.colors.tab_foreground = palette.muted;
+    theme.colors.tab_active_foreground = palette.ink;
+
+    theme.colors.switch = palette.faint;
+    theme.colors.switch_thumb = palette.window_bg;
+
+    theme.colors.list = Hsla::transparent_black();
+    theme.colors.list_hover = palette.hover;
+    theme.colors.list_active = palette.selected_bg;
+    theme.colors.list_active_border = Hsla::transparent_black();
+
+    theme.colors.success = palette.success;
+    theme.colors.warning = palette.warning;
+    theme.colors.info = palette.accent;
+
+    configure_motion_tokens(theme);
+    theme.tokens = theme.colors.into();
+}
+
 /// Apply resolved theme polarity, backdrop, Windows accent, and Fluent 2 tokens to GPUI Kit.
 /// Returns the resolved palette and whether Windows currently prefers reduced motion.
 pub fn apply_fluent_theme(
@@ -929,95 +1021,8 @@ pub fn apply_fluent_theme(
         .or_else(|| accent_argb.map(|argb| adjust_colorization_accent(argb, is_dark)))
         .unwrap_or_else(|| fallback_accent(is_dark));
     let palette = ShellPalette::resolve(is_dark, backdrop, accent);
-    let accent_hover = Hsla {
-        l: (accent.l * 1.08).min(1.0),
-        ..accent
-    };
-    let accent_active = accent.opacity(0.9);
-    let close_red: Hsla = rgb(0xc42b1c).into();
 
-    Theme::update(cx, |theme| {
-        theme.font_family = SANS_FONT.into();
-        theme.mono_font_family = MONO_FONT.into();
-        theme.font_size = px(13.0);
-        theme.mono_font_size = px(12.0);
-        theme.radius = RADIUS_CONTROL;
-        theme.radius_lg = RADIUS_SURFACE;
-
-        theme.colors.foreground = palette.ink;
-        theme.colors.muted_foreground = palette.muted;
-        theme.colors.background = palette.window_bg;
-        theme.colors.primary = palette.accent;
-        theme.colors.primary_hover = accent_hover;
-        theme.colors.primary_active = accent_active;
-        theme.colors.primary_foreground = palette.on_accent;
-        theme.colors.ring = palette.accent;
-        theme.colors.border = palette.stroke;
-        theme.colors.input = palette.control_face;
-        theme.colors.popover = palette.flyout;
-        theme.colors.popover_foreground = palette.ink;
-        theme.colors.overlay = palette.scrim;
-        theme.colors.muted = palette.layer;
-
-        // Native TitleBar min/max buttons read secondary_* tokens.
-        theme.colors.secondary = palette.control_face;
-        theme.colors.secondary_hover = palette.hover_strong;
-        theme.colors.secondary_active = palette.press;
-        theme.colors.secondary_foreground = palette.ink;
-
-        // Native TitleBar close button uses Windows red with white glyph in both modes.
-        theme.colors.danger = close_red;
-        theme.colors.danger_hover = close_red;
-        theme.colors.danger_active = close_red.opacity(0.9);
-        theme.colors.danger_foreground = white();
-
-        theme.colors.button = palette.control_face;
-        theme.colors.button_hover = palette.control_hover;
-        theme.colors.button_active = palette.press;
-        theme.colors.button_foreground = palette.ink;
-        theme.colors.button_primary = palette.accent;
-        theme.colors.button_primary_hover = accent_hover;
-        theme.colors.button_primary_active = accent_active;
-        theme.colors.button_primary_foreground = palette.on_accent;
-        theme.colors.button_secondary = palette.control_face;
-        theme.colors.button_secondary_hover = palette.control_hover;
-        theme.colors.button_secondary_active = palette.press;
-        theme.colors.button_secondary_foreground = palette.ink;
-        theme.colors.button_danger = palette.danger;
-        theme.colors.button_danger_hover = Hsla {
-            l: (palette.danger.l * 1.08).min(1.0),
-            ..palette.danger
-        };
-        theme.colors.button_danger_active = palette.danger.opacity(0.9);
-        theme.colors.button_danger_foreground = palette.on_danger;
-
-        theme.colors.title_bar = Hsla::transparent_black();
-        theme.colors.title_bar_border = Hsla::transparent_black();
-        theme.colors.sidebar = palette.chrome_bg;
-        theme.colors.sidebar_border = Hsla::transparent_black();
-
-        theme.colors.tab_bar = palette.control_face;
-        theme.colors.tab_bar_segmented = palette.window_bg.blend(palette.control_face);
-        theme.colors.tab = Hsla::transparent_black();
-        theme.colors.tab_active = palette.control_checked;
-        theme.colors.tab_foreground = palette.muted;
-        theme.colors.tab_active_foreground = palette.ink;
-
-        theme.colors.switch = palette.faint;
-        theme.colors.switch_thumb = palette.window_bg;
-
-        theme.colors.list = Hsla::transparent_black();
-        theme.colors.list_hover = palette.hover;
-        theme.colors.list_active = palette.selected_bg;
-        theme.colors.list_active_border = Hsla::transparent_black();
-
-        theme.colors.success = palette.success;
-        theme.colors.warning = palette.warning;
-        theme.colors.info = palette.accent;
-
-        configure_motion_tokens(theme);
-        theme.tokens = theme.colors.into();
-    });
+    Theme::update(cx, |theme| apply_palette_to_theme(theme, &palette));
 
     Theme::sync_base(cx);
     style_library_scrollbars(is_dark, cx);
@@ -1184,5 +1189,35 @@ mod tests {
         assert!(!effective_reduce_motion(true, false));
         assert_eq!(MOTION_MED_MS, 167);
         assert_eq!(MOTION_SLOW_MS, 250);
+    }
+
+    #[test]
+    fn popup_menu_theme_tokens_lift_dark_tint_light_and_use_surface_radius() {
+        for is_dark in [true, false] {
+            let palette =
+                ShellPalette::resolve(is_dark, BackdropMode::Mica, fallback_accent(is_dark));
+            let mut theme = Theme::default();
+            apply_palette_to_theme(&mut theme, &palette);
+
+            assert_eq!(theme.radius, RADIUS_SURFACE);
+            assert_eq!(theme.colors.accent, palette.hover);
+            assert_eq!(theme.tokens.accent.color, palette.hover);
+            assert_eq!(theme.colors.accent_foreground, palette.ink);
+
+            let hovered = theme.colors.popover.blend(theme.colors.accent);
+            if is_dark {
+                assert!(
+                    hovered.l > theme.colors.popover.l,
+                    "dark hover should lift brighter than popover: {hovered:?} vs {:?}",
+                    theme.colors.popover
+                );
+            } else {
+                assert!(
+                    hovered.l < theme.colors.popover.l,
+                    "light hover should tint darker than popover: {hovered:?} vs {:?}",
+                    theme.colors.popover
+                );
+            }
+        }
     }
 }
