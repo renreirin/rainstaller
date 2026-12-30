@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, DispatchPhase, Entity,
@@ -9,12 +12,10 @@ use gpui_kit::{
     base::motion::{Transition, transition},
     canvas,
     component::{
-        Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        WindowExt as _,
         dialog::DialogId,
         h_flex,
         input::{InputEvent, InputState},
-        notification::Notification,
         v_flex,
     },
     div, img,
@@ -29,8 +30,9 @@ use rainstaller_core::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    APP_ICON_ASSET_PATH, action_dialog, bridge, caption, game_header, home, inspector,
-    loadout_dialog, mod_list, mod_toolbar, settings, sidebar,
+    APP_ICON_ASSET_PATH, action_dialog, bridge, caption,
+    controls::Tone,
+    game_header, home, inspector, loadout_dialog, mod_list, mod_toolbar, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutAction, GlobalShortcutInput, ModFilter, ModListDown, ModListInspect,
@@ -41,14 +43,13 @@ use crate::{
     },
     status_bar,
     theme::{self, BackdropMode, ThemePreference},
+    toasts::{self, Toast, ToastStore},
     update_dialog,
 };
 
 const AUTO_UPDATE_INITIAL_DELAY: Duration = Duration::from_secs(4);
 const AUTO_UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(3600);
 const MIN_SIDEBAR_CONTENT_WIDTH: f32 = 256.0;
-
-struct AppUpdateToastId;
 
 #[derive(Clone, Debug)]
 enum ErrorIntent {
@@ -74,6 +75,8 @@ pub struct RainstallerWindow {
     pub active_dialog_id: Option<DialogId>,
     pub update_dialog_id: Option<DialogId>,
     pub import_loadout_dialog_id: Option<DialogId>,
+    toasts: ToastStore,
+    toast_tick_task: Option<Task<()>>,
     loadout_apply_cancel: Option<CancellationToken>,
     app_update_cancel: Option<CancellationToken>,
     auto_update_stop: CancellationToken,
@@ -107,12 +110,6 @@ async fn fetch_game_snapshot(
         Ok(state) => (folder, Some(state), None),
         Err(err) => (folder, None, Some(err)),
     }
-}
-
-fn push_toast(window_handle: AnyWindowHandle, note: Notification, cx: &mut App) {
-    let _ = window_handle.update(cx, |_, window, cx| {
-        window.push_notification(note, cx);
-    });
 }
 
 fn cleared_mods_message(count: usize, prefix: &str) -> String {
@@ -438,7 +435,7 @@ impl RainstallerWindow {
                             );
                         }
                         UpdatedLaunchOutcome::ShowToast(msg) => {
-                            push_toast(this.window_handle, Notification::info(msg), cx);
+                            this.push_toast(Toast::info(msg), cx);
                         }
                         UpdatedLaunchOutcome::None => {}
                     }
@@ -583,6 +580,8 @@ impl RainstallerWindow {
             active_dialog_id: None,
             update_dialog_id: None,
             import_loadout_dialog_id: None,
+            toasts: ToastStore::default(),
+            toast_tick_task: None,
             loadout_apply_cancel: None,
             app_update_cancel: None,
             auto_update_stop,
@@ -671,6 +670,62 @@ impl RainstallerWindow {
         .detach();
 
         view
+    }
+
+    pub fn push_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        self.toasts.push(toast, Instant::now());
+        self.ensure_toast_tick(cx);
+        cx.notify();
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.toasts.dismiss(id, Instant::now(), cx.reduce_motion()) {
+            if !self.toasts.is_empty() {
+                self.ensure_toast_tick(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn hover_toast(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
+        if self.toasts.set_hovered(id, hovered, Instant::now()) {
+            self.ensure_toast_tick(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn is_toast_leaving(&self, id: u64) -> bool {
+        self.toasts.is_leaving(id)
+    }
+
+    fn ensure_toast_tick(&mut self, cx: &mut Context<Self>) {
+        if self.toast_tick_task.is_some() || self.toasts.is_empty() {
+            return;
+        }
+        self.toast_tick_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(toasts::TOAST_TICK_INTERVAL)
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let changed = this.toasts.tick(Instant::now(), cx.reduce_motion());
+                        if changed {
+                            cx.notify();
+                        }
+                        if this.toasts.is_empty() {
+                            this.toast_tick_task = None;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
     }
 
     fn record_window_bounds(&mut self, window: &Window) -> bool {
@@ -886,7 +941,6 @@ impl RainstallerWindow {
         theme::apply_motion_policy(enabled, cx);
 
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let patch = ConfigPatch {
             animations: Some(enabled),
             ..ConfigPatch::default()
@@ -904,9 +958,8 @@ impl RainstallerWindow {
                     });
                 }
                 Err(err) => {
-                    push_toast(
-                        handle,
-                        Notification::error(err.to_string()).title("Failed to save preference"),
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save preference"),
                         cx,
                     );
                 }
@@ -1380,9 +1433,8 @@ impl RainstallerWindow {
                         cx.notify();
                     });
                     if !cleared_mods.is_empty() {
-                        push_toast(
-                            this.window_handle,
-                            Notification::warning(cleared_mods_message(
+                        this.push_toast(
+                            Toast::warning(cleared_mods_message(
                                 cleared_mods.len(),
                                 "Old game folder was missing.",
                             ))
@@ -1438,9 +1490,8 @@ impl RainstallerWindow {
                         cx.notify();
                     });
                     if !cleared_mods.is_empty() {
-                        push_toast(
-                            this.window_handle,
-                            Notification::warning(cleared_mods_message(
+                        this.push_toast(
+                            Toast::warning(cleared_mods_message(
                                 cleared_mods.len(),
                                 "Old game folder was missing.",
                             ))
@@ -1536,9 +1587,8 @@ impl RainstallerWindow {
                         ops.finish_game_op(&game_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Folder switch task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Folder switch task terminated unexpectedly.")
                             .title("Folder change failed"),
                         cx,
                     );
@@ -1568,9 +1618,8 @@ impl RainstallerWindow {
                             cx.notify();
                         });
                         if !cleared_mods.is_empty() {
-                            push_toast(
-                                this.window_handle,
-                                Notification::warning(cleared_mods_message(
+                            this.push_toast(
+                                Toast::warning(cleared_mods_message(
                                     cleared_mods.len(),
                                     "Old game folder was missing.",
                                 ))
@@ -1603,16 +1652,14 @@ impl RainstallerWindow {
 
     pub fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let rx = bridge::spawn_tokio(async move { engine.open_folder(path).await });
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let Ok(Err(err)) = rx.recv().await else {
                 return;
             };
-            cx.update(|cx| {
-                push_toast(
-                    handle,
-                    Notification::error(err.to_string()).title("Failed to open folder"),
+            let _ = this.update(cx, |this, cx| {
+                this.push_toast(
+                    Toast::error(err.to_string()).title("Failed to open folder"),
                     cx,
                 );
             });
@@ -1639,7 +1686,6 @@ impl RainstallerWindow {
             let override_path = app.folder_info(&game_id).override_path;
             (app.engine.clone(), name, override_path)
         };
-        let handle = self.window_handle;
         let gid = game_id.clone();
         let rx = bridge::spawn_tokio(async move {
             let res = engine.launch_game(&gid).await;
@@ -1673,16 +1719,11 @@ impl RainstallerWindow {
                 }
                 match res {
                     Ok(LaunchOutcome::DirectExe) => {
-                        push_toast(
-                            handle,
-                            Notification::info(format!("Launching {game_name}…")),
-                            cx,
-                        );
+                        this.push_toast(Toast::info(format!("Launching {game_name}…")), cx);
                     }
                     Ok(LaunchOutcome::SteamFallback) => {
-                        push_toast(
-                            handle,
-                            Notification::info(format!("Launching {game_name} via Steam…")),
+                        this.push_toast(
+                            Toast::info(format!("Launching {game_name} via Steam…")),
                             cx,
                         );
                     }
@@ -1691,9 +1732,8 @@ impl RainstallerWindow {
                             ops.finish_launching(&game_id);
                             cx.notify();
                         });
-                        push_toast(
-                            handle,
-                            Notification::error(err.to_string())
+                        this.push_toast(
+                            Toast::error(err.to_string())
                                 .title(format!("Failed to launch {game_name}")),
                             cx,
                         );
@@ -1744,9 +1784,8 @@ impl RainstallerWindow {
                         ops.finish_game_op(&game_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Disable all task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Disable all task terminated unexpectedly.")
                             .title("Disable all failed"),
                         cx,
                     );
@@ -1768,9 +1807,8 @@ impl RainstallerWindow {
                                 }
                                 cx.notify();
                             });
-                            push_toast(
-                                this.window_handle,
-                                Notification::warning(cleared_mods_message(
+                            this.push_toast(
+                                Toast::warning(cleared_mods_message(
                                     ids.len(),
                                     "Game folder was missing.",
                                 ))
@@ -1779,9 +1817,8 @@ impl RainstallerWindow {
                             );
                         } else if !ids.is_empty() {
                             let noun = if ids.len() == 1 { "mod" } else { "mods" };
-                            push_toast(
-                                this.window_handle,
-                                Notification::success(format!("Disabled {} {noun}.", ids.len()))
+                            this.push_toast(
+                                Toast::success(format!("Disabled {} {noun}.", ids.len()))
                                     .title("Vanilla mode enabled"),
                                 cx,
                             );
@@ -1818,9 +1855,8 @@ impl RainstallerWindow {
                         ops.finish_game_op(&game_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Restore task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Restore task terminated unexpectedly.")
                             .title("Restore failed"),
                         cx,
                     );
@@ -1836,9 +1872,8 @@ impl RainstallerWindow {
                     Ok(ids) => {
                         if !ids.is_empty() {
                             let noun = if ids.len() == 1 { "mod" } else { "mods" };
-                            push_toast(
-                                this.window_handle,
-                                Notification::success(format!("Restored {} {noun}.", ids.len()))
+                            this.push_toast(
+                                Toast::success(format!("Restored {} {noun}.", ids.len()))
                                     .title("Mods restored"),
                                 cx,
                             );
@@ -1873,9 +1908,8 @@ impl RainstallerWindow {
                         ops.finish_op(&mod_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Install task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Install task terminated unexpectedly.")
                             .title(format!("Operation failed ({mod_id})")),
                         cx,
                     );
@@ -1955,9 +1989,8 @@ impl RainstallerWindow {
                         ops.finish_op(&mod_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Toggle task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Toggle task terminated unexpectedly.")
                             .title(format!("Operation failed ({mod_id})")),
                         cx,
                     );
@@ -1979,9 +2012,8 @@ impl RainstallerWindow {
                                 }
                                 cx.notify();
                             });
-                            push_toast(
-                                this.window_handle,
-                                Notification::warning(cleared_mods_message(
+                            this.push_toast(
+                                Toast::warning(cleared_mods_message(
                                     ids.len(),
                                     "Game folder was missing.",
                                 ))
@@ -2023,9 +2055,8 @@ impl RainstallerWindow {
                         ops.finish_op(&mod_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Update task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Update task terminated unexpectedly.")
                             .title(format!("Operation failed ({mod_id})")),
                         cx,
                     );
@@ -2094,9 +2125,8 @@ impl RainstallerWindow {
                         app.updating_all = false;
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Update All task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Update All task terminated unexpectedly.")
                             .title("Update All failed"),
                         cx,
                     );
@@ -2112,7 +2142,6 @@ impl RainstallerWindow {
                     app.updating_all = false;
                     cx.notify();
                 });
-                let handle = this.window_handle;
                 match res {
                     Ok(summary) => {
                         if !summary.updated.is_empty() {
@@ -2137,11 +2166,7 @@ impl RainstallerWindow {
                                 } else {
                                     format!("Updated {count} mods.")
                                 };
-                                push_toast(
-                                    handle,
-                                    Notification::success(msg).title("Updates complete"),
-                                    cx,
-                                );
+                                this.push_toast(Toast::success(msg).title("Updates complete"), cx);
                             }
                         } else {
                             let failed_list: Vec<String> = summary
@@ -2149,9 +2174,8 @@ impl RainstallerWindow {
                                 .iter()
                                 .map(|(id, err)| format!("{id}: {err}"))
                                 .collect();
-                            push_toast(
-                                handle,
-                                Notification::warning(failed_list.join("; ")).title(format!(
+                            this.push_toast(
+                                Toast::warning(failed_list.join("; ")).title(format!(
                                     "Updated {}, {} failed",
                                     summary.updated.len(),
                                     summary.failed.len()
@@ -2247,9 +2271,8 @@ impl RainstallerWindow {
                         ops.finish_op(&mod_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Uninstall task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Uninstall task terminated unexpectedly.")
                             .title(format!("Operation failed ({mod_id})")),
                         cx,
                     );
@@ -2325,9 +2348,8 @@ impl RainstallerWindow {
                         ops.finish_op(&mod_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Verify task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Verify task terminated unexpectedly.")
                             .title(format!("Operation failed ({mod_id})")),
                         cx,
                     );
@@ -2339,7 +2361,6 @@ impl RainstallerWindow {
                     ops.finish_op(&mod_id);
                     cx.notify();
                 });
-                let handle = this.window_handle;
                 match res {
                     Ok(verify) => {
                         let key = AppModel::verify_result_key(&game_id, &mod_id);
@@ -2349,9 +2370,8 @@ impl RainstallerWindow {
                             cx.notify();
                         });
                         if ok {
-                            push_toast(
-                                handle,
-                                Notification::success("All installed files match expected state.")
+                            this.push_toast(
+                                Toast::success("All installed files match expected state.")
                                     .title("Integrity verified"),
                                 cx,
                             );
@@ -2390,9 +2410,8 @@ impl RainstallerWindow {
                         ops.finish_op(&mod_id);
                         cx.notify();
                     });
-                    push_toast(
-                        this.window_handle,
-                        Notification::error("Repair task terminated unexpectedly.")
+                    this.push_toast(
+                        Toast::error("Repair task terminated unexpectedly.")
                             .title(format!("Operation failed ({mod_id})")),
                         cx,
                     );
@@ -2439,7 +2458,6 @@ impl RainstallerWindow {
 
     fn patch_updater_config(&mut self, patch: ConfigPatch, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv().await else {
@@ -2453,9 +2471,8 @@ impl RainstallerWindow {
                     });
                 }
                 Err(err) => {
-                    push_toast(
-                        handle,
-                        Notification::error(err.to_string()).title("Failed to save preference"),
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save preference"),
                         cx,
                     );
                 }
@@ -2536,11 +2553,7 @@ impl RainstallerWindow {
     pub fn copy_app_version(&mut self, cx: &mut Context<Self>) {
         let ver = status_bar::format_version_pill(APP_VERSION);
         cx.write_to_clipboard(ClipboardItem::new_string(ver.clone()));
-        push_toast(
-            self.window_handle,
-            Notification::success(format!("Copied {ver}")),
-            cx,
-        );
+        self.push_toast(Toast::success(format!("Copied {ver}")), cx);
     }
 
     pub fn copy_game_loadout(&mut self, game_id: String, cx: &mut Context<Self>) {
@@ -2566,14 +2579,13 @@ impl RainstallerWindow {
         match result {
             Ok((game_name, res)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(res.code.clone()));
-                push_toast(
-                    self.window_handle,
-                    Notification::success(state::copy_loadout_toast_message(&game_name, &res)),
+                self.push_toast(
+                    Toast::success(state::copy_loadout_toast_message(&game_name, &res)),
                     cx,
                 );
             }
             Err(msg) => {
-                push_toast(self.window_handle, Notification::warning(msg), cx);
+                self.push_toast(Toast::warning(msg), cx);
             }
         }
     }
@@ -2691,9 +2703,8 @@ impl RainstallerWindow {
                 .as_ref()
                 .is_some_and(|d| d.decoded.is_some());
             if has_decoded {
-                push_toast(
-                    self.window_handle,
-                    Notification::warning("Clipboard does not contain a loadout code."),
+                self.push_toast(
+                    Toast::warning("Clipboard does not contain a loadout code."),
                     cx,
                 );
             } else {
@@ -2845,11 +2856,7 @@ impl RainstallerWindow {
                         if !need_select {
                             this.reload_game_state(target_game_id.clone(), cx);
                         }
-                        push_toast(
-                            this.window_handle,
-                            Notification::success(toast_msg),
-                            cx,
-                        );
+                        this.push_toast(Toast::success(toast_msg), cx);
                     }
                     Err(AppError::Cancelled) => {
                         this.reload_game_state(target_game_id, cx);
@@ -3012,24 +3019,16 @@ impl RainstallerWindow {
                     format!("Rainstaller v{ver} is available."),
                 )
             };
-            let weak_win = cx.entity().downgrade();
-            let note = Notification::info(message)
-                .id::<AppUpdateToastId>()
-                .title(title)
-                .action(move |_, _, cx| {
-                    let weak_win = weak_win.clone();
-                    Button::new("update-toast-view")
-                        .small()
-                        .primary()
-                        .label("View")
-                        .on_click(cx.listener(move |note, _, window, cx| {
-                            note.dismiss(window, cx);
-                            let _ = weak_win.update(cx, |win, cx| {
-                                win.open_update_dialog(UpdateDialogMode::Update, cx);
-                            });
-                        }))
-                });
-            push_toast(self.window_handle, note, cx);
+            self.push_toast(
+                Toast::info(message)
+                    .title(title)
+                    .dedup_key("app-update")
+                    .duration(Duration::from_secs(8))
+                    .action("View", Tone::Accent, |win, _window, cx| {
+                        win.open_update_dialog(UpdateDialogMode::Update, cx);
+                    }),
+                cx,
+            );
         }
     }
 
@@ -3049,7 +3048,6 @@ impl RainstallerWindow {
             _ => None,
         };
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let check_token = self.auto_update_stop.child_token();
         self.app.update(cx, |app, cx| {
             app.app_update_status = AppUpdateStatus::Checking;
@@ -3100,11 +3098,7 @@ impl RainstallerWindow {
                         }
                         cx.notify();
                     });
-                    push_toast(
-                        handle,
-                        Notification::error(msg).title("Update check failed"),
-                        cx,
-                    );
+                    this.push_toast(Toast::error(msg).title("Update check failed"), cx);
                 }
             });
         })
@@ -3155,7 +3149,6 @@ impl RainstallerWindow {
         }
 
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let token = CancellationToken::new();
         self.app_update_cancel = Some(token.clone());
         self.app.update(cx, |app, cx| {
@@ -3205,11 +3198,7 @@ impl RainstallerWindow {
                             cx.notify();
                         });
                         if toast_on_error {
-                            push_toast(
-                                handle,
-                                Notification::error(msg).title("Update download failed"),
-                                cx,
-                            );
+                            this.push_toast(Toast::error(msg).title("Update download failed"), cx);
                         }
                     }
                 }
@@ -3226,9 +3215,8 @@ impl RainstallerWindow {
             return;
         }
         if self.ops.read(cx).active_summary().0 > 0 {
-            push_toast(
-                self.window_handle,
-                Notification::warning("Finish active mod operations before restarting.")
+            self.push_toast(
+                Toast::warning("Finish active mod operations before restarting.")
                     .title("Operations in progress"),
                 cx,
             );
@@ -3236,7 +3224,6 @@ impl RainstallerWindow {
         }
 
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         self.app.update(cx, |app, cx| {
             app.app_update_status = AppUpdateStatus::Installing;
             cx.notify();
@@ -3271,7 +3258,7 @@ impl RainstallerWindow {
                             cx.notify();
                         }
                     });
-                    push_toast(handle, Notification::error(msg).title("Update failed"), cx);
+                    this.push_toast(Toast::error(msg).title("Update failed"), cx);
                 }
             });
         })
@@ -3298,7 +3285,6 @@ impl RainstallerWindow {
         self.sync_appearance(window, cx);
 
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let patch = ConfigPatch {
             theme: Some(pref.into()),
             ..ConfigPatch::default()
@@ -3316,9 +3302,8 @@ impl RainstallerWindow {
                     });
                 }
                 Err(err) => {
-                    push_toast(
-                        handle,
-                        Notification::error(err.to_string()).title("Failed to save theme"),
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save theme"),
                         cx,
                     );
                 }
@@ -3340,7 +3325,6 @@ impl RainstallerWindow {
         self.sync_appearance(window, cx);
 
         let engine = self.engine(cx);
-        let handle = self.window_handle;
         let patch = ConfigPatch {
             backdrop_mode: Some(mode.into()),
             ..ConfigPatch::default()
@@ -3358,9 +3342,8 @@ impl RainstallerWindow {
                     });
                 }
                 Err(err) => {
-                    push_toast(
-                        handle,
-                        Notification::error(err.to_string()).title("Failed to save backdrop"),
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save backdrop"),
                         cx,
                     );
                 }
@@ -3372,9 +3355,8 @@ impl RainstallerWindow {
     pub fn save_catalog_url(&mut self, url: String, cx: &mut Context<Self>) {
         let trimmed = url.trim().to_string();
         if trimmed.is_empty() {
-            push_toast(
-                self.window_handle,
-                Notification::warning("Catalog URL cannot be empty.").title("Invalid catalog URL"),
+            self.push_toast(
+                Toast::warning("Catalog URL cannot be empty.").title("Invalid catalog URL"),
                 cx,
             );
             return;
@@ -3405,17 +3387,15 @@ impl RainstallerWindow {
                             });
                         }
                     });
-                    push_toast(
-                        handle,
-                        Notification::success("Catalog URL saved.").title("Settings updated"),
+                    this.push_toast(
+                        Toast::success("Catalog URL saved.").title("Settings updated"),
                         cx,
                     );
                     this.refresh_catalog(true, cx);
                 }
                 Err(err) => {
-                    push_toast(
-                        handle,
-                        Notification::error(err.to_string()).title("Failed to save catalog URL"),
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save catalog URL"),
                         cx,
                     );
                 }
@@ -3534,10 +3514,8 @@ impl RainstallerWindow {
                     "{} conflicts with enabled mod(s)",
                     self.app.read(cx).mod_display_name(game_id, &target_id)
                 );
-                push_toast(
-                    self.window_handle,
-                    Notification::error(format!("Disable conflicting mod(s) first: {names}"))
-                        .title(title),
+                self.push_toast(
+                    Toast::error(format!("Disable conflicting mod(s) first: {names}")).title(title),
                     cx,
                 );
             }
@@ -3589,11 +3567,7 @@ impl RainstallerWindow {
                         ErrorIntent::General => "Operation failed".to_string(),
                     },
                 };
-                push_toast(
-                    self.window_handle,
-                    Notification::error(message).title(title),
-                    cx,
-                );
+                self.push_toast(Toast::error(message).title(title), cx);
             }
         }
     }
@@ -3779,6 +3753,7 @@ impl Render for RainstallerWindow {
         };
 
         let status_bar_el = status_bar::render_status_bar(cx.entity(), &self.app, window, cx);
+        let toast_layer = toasts::render_toast_layer(&self.toasts, window, cx);
 
         let content_host = v_flex()
             .flex_1()
@@ -3880,8 +3855,19 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                if let Some(id) = this.update_dialog_id.take() {
-                    window.close_dialog_by_id(id, cx);
+                if this.update_dialog_id.is_some() || this.app.read(cx).update_dialog.is_some() {
+                    let closable = {
+                        let app = this.app.read(cx);
+                        app.update_dialog.as_ref().is_none_or(|mode| {
+                            update_dialog::is_update_dialog_closable(mode, &app.app_update_status)
+                        })
+                    };
+                    if !closable {
+                        return;
+                    }
+                    if let Some(id) = this.update_dialog_id.take() {
+                        window.close_dialog_by_id(id, cx);
+                    }
                     this.app.update(cx, |app, cx| {
                         app.update_dialog = None;
                         cx.notify();
@@ -3910,11 +3896,10 @@ impl Render for RainstallerWindow {
                     });
                     return;
                 }
-                let (has_pending, has_update_dialog, inspector_open, active_view) = {
+                let (has_pending, inspector_open, active_view) = {
                     let app = this.app.read(cx);
                     (
                         app.pending_dialog.is_some(),
-                        app.update_dialog.is_some(),
                         app.inspector_open,
                         app.active_view,
                     )
@@ -3922,13 +3907,6 @@ impl Render for RainstallerWindow {
                 if has_pending {
                     this.app.update(cx, |app, cx| {
                         app.pending_dialog = None;
-                        cx.notify();
-                    });
-                    return;
-                }
-                if has_update_dialog {
-                    this.app.update(cx, |app, cx| {
-                        app.update_dialog = None;
                         cx.notify();
                     });
                     return;
@@ -3994,5 +3972,6 @@ impl Render for RainstallerWindow {
             .when(resizing_sidebar, |d| {
                 d.child(div().absolute().inset_0().occlude().cursor_col_resize())
             })
+            .when_some(toast_layer, |d, el| d.child(el))
     }
 }

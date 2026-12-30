@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window,
     assets::IconName,
     base::motion::transition,
     component::{
@@ -41,7 +42,7 @@ fn format_fetched_at(raw: Option<&str>) -> String {
 
 fn section_heading(title: &'static str, first: bool, p: &ShellPalette) -> impl IntoElement {
     div()
-        .mt(px(if first { 6.0 } else { 24.0 }))
+        .mt(px(if first { 6.0 } else { 28.0 }))
         .mb(px(6.0))
         .text_size(px(14.0))
         .font_weight(theme::LABEL_WEIGHT)
@@ -49,7 +50,7 @@ fn section_heading(title: &'static str, first: bool, p: &ShellPalette) -> impl I
         .child(title)
 }
 
-/// Argus single setting card: bare 20px icon, title + description, trailing controls.
+/// Single setting card: 68px total height (42px row + 12px vertical padding + 2px border).
 fn setting_card(
     icon: IconName,
     title: impl Into<SharedString>,
@@ -59,7 +60,6 @@ fn setting_card(
 ) -> AnyElement {
     h_flex()
         .w_full()
-        .min_h(px(66.0))
         .px(px(16.0))
         .py(px(12.0))
         .gap(px(16.0))
@@ -74,6 +74,7 @@ fn setting_card(
             h_flex()
                 .flex_1()
                 .min_w(px(180.0))
+                .min_h(px(42.0))
                 .gap(px(16.0))
                 .items_center()
                 .child(
@@ -93,7 +94,7 @@ fn setting_card(
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(theme::LABEL_WEIGHT)
+                                .font_weight(FontWeight::NORMAL)
                                 .text_color(p.ink)
                                 .child(title.into()),
                         )
@@ -123,7 +124,6 @@ fn toggle_row(
 ) -> AnyElement {
     h_flex()
         .w_full()
-        .min_h(px(62.0))
         .px(px(16.0))
         .py(px(12.0))
         .gap(px(16.0))
@@ -135,6 +135,7 @@ fn toggle_row(
             h_flex()
                 .flex_1()
                 .min_w(px(180.0))
+                .min_h(px(42.0))
                 .gap(px(16.0))
                 .items_center()
                 .child(
@@ -154,7 +155,7 @@ fn toggle_row(
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(theme::LABEL_WEIGHT)
+                                .font_weight(FontWeight::NORMAL)
                                 .text_color(p.ink)
                                 .child(title),
                         )
@@ -651,7 +652,7 @@ pub fn render_settings(
                                         .child(
                                             div()
                                                 .text_size(px(13.0))
-                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .font_weight(FontWeight::NORMAL)
                                                 .text_color(p.ink)
                                                 .child("Catalog URL"),
                                         )
@@ -1041,45 +1042,60 @@ pub fn render_settings(
         .gap(px(CARD_GAP))
         .child(
             v_flex()
-                .rounded(theme::RADIUS_CARD)
+                .rounded(theme::RADIUS_SURFACE)
                 .bg(p.layer)
                 .border_1()
                 .border_color(p.stroke)
                 .overflow_hidden()
                 .child(
                     h_flex()
-                        .px(px(16.0))
-                        .py(px(14.0))
-                        .gap(px(16.0))
+                        .min_h(px(112.0))
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .gap(px(20.0))
                         .justify_between()
                         .items_center()
                         .flex_wrap()
                         .child(
                             h_flex()
                                 .flex_1()
-                                .min_w(px(180.0))
-                                .gap(px(16.0))
+                                .min_w(px(220.0))
+                                .gap(px(20.0))
                                 .items_center()
                                 .child(
                                     img(crate::APP_ICON_ASSET_PATH)
-                                        .size(px(32.0))
+                                        .size(px(44.0))
                                         .flex_shrink_0()
                                         .object_fit(ObjectFit::Contain),
                                 )
                                 .child(
                                     v_flex()
+                                        .flex_1()
                                         .min_w_0()
-                                        .gap(px(2.0))
+                                        .gap(px(4.0))
                                         .child(
-                                            div()
-                                                .font_family(mono_family.clone())
-                                                .text_size(px(13.0))
-                                                .font_weight(theme::LABEL_WEIGHT)
-                                                .text_color(p.ink)
-                                                .child(format!("Rainstaller v{APP_VERSION}")),
+                                            h_flex()
+                                                .flex_wrap()
+                                                .items_baseline()
+                                                .gap_x(px(10.0))
+                                                .child(
+                                                    div()
+                                                        .font_family(theme::DISPLAY_FONT)
+                                                        .text_size(px(24.0))
+                                                        .font_weight(theme::LABEL_WEIGHT)
+                                                        .text_color(p.ink)
+                                                        .child("Rainstaller"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.0))
+                                                        .font_features(theme::tabular())
+                                                        .text_color(p.muted)
+                                                        .child(format!("v{APP_VERSION}")),
+                                                ),
                                         )
                                         .child(
-                                            div().text_size(px(12.0)).text_color(p.muted).child(
+                                            div().text_size(px(13.0)).text_color(p.muted).child(
                                                 "Installs mods directly into the game folder. Disabled mods and backups stay in <game>/.rainstaller/.",
                                             ),
                                         ),
@@ -1090,9 +1106,8 @@ pub fn render_settings(
                 .child(
                     h_flex()
                         .min_h(px(52.0))
-                        .pl(px(64.0))
-                        .pr(px(16.0))
-                        .py(px(8.0))
+                        .px(px(20.0))
+                        .py(px(10.0))
                         .border_t_1()
                         .border_color(p.stroke)
                         .justify_between()
@@ -1357,7 +1372,7 @@ pub fn render_settings(
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(theme::LABEL_WEIGHT)
+                                .font_weight(FontWeight::NORMAL)
                                 .text_color(p.ink)
                                 .child("Keyboard shortcuts"),
                         ),
@@ -1406,7 +1421,7 @@ pub fn render_settings(
                         .child(
                             div()
                                 .font_family(theme::DISPLAY_FONT)
-                                .text_size(px(24.0))
+                                .text_size(px(26.0))
                                 .font_weight(theme::LABEL_WEIGHT)
                                 .text_color(p.ink)
                                 .child("Settings"),

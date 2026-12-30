@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
-        dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
+        dialog::{Dialog, DialogId},
         h_flex,
         progress::Progress,
         scroll::ScrollableElement as _,
@@ -169,6 +169,17 @@ fn resolve_update_dialog_details(
     UpdateDialogDetails::default()
 }
 
+/// Whether Escape and backdrop clicks may dismiss the update dialog in its current state.
+pub fn is_update_dialog_closable(mode: &UpdateDialogMode, status: &AppUpdateStatus) -> bool {
+    match mode {
+        UpdateDialogMode::WhatsNew { .. } => true,
+        UpdateDialogMode::Update => !matches!(
+            status,
+            AppUpdateStatus::Downloading { .. } | AppUpdateStatus::Installing
+        ),
+    }
+}
+
 /// Synchronize the window's overlay update dialog with `AppModel::update_dialog`.
 pub fn sync_update_dialog(
     window_entity: Entity<RainstallerWindow>,
@@ -243,24 +254,25 @@ fn open_update_dialog(
             snapshot_for_render.borrow().clone()
         };
 
+        let closable = mode
+            .as_ref()
+            .is_none_or(|m| is_update_dialog_closable(m, &status));
         let on_close_entity = close_entity.clone();
         let on_close_id = Rc::clone(&on_close_slot);
 
-        let base = dialog
-            .width(px(560.0))
-            .centered()
-            .bg(p.flyout)
-            .border_color(p.stroke_strong)
-            .rounded(theme::RADIUS_SURFACE)
-            .shadow(controls::flyout_shadow(p.is_dark))
-            .text_size(px(13.0))
-            .entrance(DialogEntrance::FadeSlide)
-            .overlay_closable(true)
-            .keyboard(true)
+        let base = controls::dialog_surface(dialog, controls::DIALOG_WIDTH_WIDE, closable, &p)
             .on_close(move |_, _, cx| {
                 let expected_id = on_close_id.get();
                 on_close_entity.update(cx, |this, cx| {
                     if expected_id.is_some() && this.update_dialog_id != expected_id {
+                        return;
+                    }
+                    let installing = {
+                        let app = this.app.read(cx);
+                        matches!(app.update_dialog, Some(UpdateDialogMode::Update))
+                            && matches!(app.app_update_status, AppUpdateStatus::Installing)
+                    };
+                    if installing {
                         return;
                     }
                     this.update_dialog_id = None;
@@ -274,7 +286,7 @@ fn open_update_dialog(
             });
 
         let Some(mode) = mode else {
-            return base.title("");
+            return base;
         };
 
         let details =
@@ -325,7 +337,6 @@ fn render_header(
     h_flex()
         .items_center()
         .gap(px(12.0))
-        .pr(px(24.0))
         .child(
             img(APP_ICON_ASSET_PATH)
                 .size(px(36.0))
@@ -337,14 +348,7 @@ fn render_header(
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .font_weight(theme::LABEL_WEIGHT)
-                        .font_features(theme::tabular())
-                        .text_color(p.ink)
-                        .child(title),
-                )
+                .child(controls::dialog_title(title, p).font_features(theme::tabular()))
                 .when_some(subtitle, |this, sub| {
                     this.child(
                         div()
@@ -407,7 +411,7 @@ fn render_update_dialog(
                 release_notes::render_release_notes(&parsed, "whats-new-dlg", &p, window, cx)
             };
 
-            let mut footer = DialogFooter::new();
+            let mut footer = controls::dialog_footer(&p);
             if let Some(url) = pres.github_url {
                 footer = footer.child(
                     h_flex().mr_auto().items_center().child(
@@ -436,6 +440,7 @@ fn render_update_dialog(
                     false,
                     &p,
                 )
+                .min_w(px(controls::DIALOG_ACTION_MIN_W))
                 .on_click(move |_, _, cx| {
                     close_entity.update(cx, |this, cx| {
                         this.close_update_dialog(cx);
@@ -444,16 +449,20 @@ fn render_update_dialog(
             );
 
             dialog
-                .title(render_header(pres.title, subtitle, &p))
                 .child(
-                    div()
-                        .id("whats-new-dlg-notes")
-                        .max_h(px(340.0))
-                        .overflow_y_scrollbar()
-                        .pt(px(12.0))
-                        .border_t_1()
-                        .border_color(p.stroke)
-                        .child(notes_content),
+                    controls::dialog_body()
+                        .gap(px(14.0))
+                        .child(render_header(pres.title, subtitle, &p))
+                        .child(
+                            div()
+                                .id("whats-new-dlg-notes")
+                                .max_h(px(340.0))
+                                .overflow_y_scrollbar()
+                                .pt(px(12.0))
+                                .border_t_1()
+                                .border_color(p.stroke)
+                                .child(notes_content),
+                        ),
                 )
                 .footer(footer)
         }
@@ -655,7 +664,7 @@ fn render_update_dialog(
             };
             let show_dismiss = !ver.is_empty() && !is_installing;
 
-            let mut footer = DialogFooter::new();
+            let mut footer = controls::dialog_footer(&p);
             if show_dismiss || https_release_url.is_some() {
                 let mut left_group = h_flex().mr_auto().gap(px(6.0)).items_center();
                 if show_dismiss {
@@ -711,6 +720,7 @@ fn render_update_dialog(
                             false,
                             &p,
                         )
+                        .min_w(px(controls::DIALOG_ACTION_MIN_W))
                         .on_click(move |_, _, cx| {
                             later_entity.update(cx, |this, cx| {
                                 this.close_update_dialog(cx);
@@ -719,23 +729,6 @@ fn render_update_dialog(
                     );
                 }
                 action => {
-                    footer = footer.child(
-                        controls::button(
-                            "upd-dlg-later",
-                            "Later",
-                            None,
-                            Tone::Plain,
-                            false,
-                            is_installing,
-                            &p,
-                        )
-                        .on_click(move |_, _, cx| {
-                            later_entity.update(cx, |this, cx| {
-                                this.close_update_dialog(cx);
-                            });
-                        }),
-                    );
-
                     let action_entity = window_entity;
                     let label = action.label().unwrap_or_default();
                     let primary_btn = match action {
@@ -749,6 +742,7 @@ fn render_update_dialog(
                                 disabled,
                                 &p,
                             )
+                            .min_w(px(controls::DIALOG_ACTION_MIN_W))
                             .on_click(move |_, _, cx| {
                                 action_entity.update(cx, |this, cx| {
                                     this.install_pending_update(cx);
@@ -771,6 +765,7 @@ fn render_update_dialog(
                             false,
                             &p,
                         )
+                        .min_w(px(controls::DIALOG_ACTION_MIN_W))
                         .on_click(move |_, _, cx| {
                             action_entity.update(cx, |this, cx| {
                                 this.download_app_update(cx);
@@ -785,6 +780,7 @@ fn render_update_dialog(
                             false,
                             &p,
                         )
+                        .min_w(px(controls::DIALOG_ACTION_MIN_W))
                         .on_click(move |_, _, cx| {
                             action_entity.update(cx, |this, cx| {
                                 this.cancel_app_update(cx);
@@ -798,16 +794,37 @@ fn render_update_dialog(
                             true,
                             false,
                             &p,
-                        ),
+                        )
+                        .min_w(px(controls::DIALOG_ACTION_MIN_W)),
                         UpdatePrimaryAction::None => unreachable!(),
                     };
-                    footer = footer.child(primary_btn);
+                    footer = footer.child(primary_btn).child(
+                        controls::button(
+                            "upd-dlg-later",
+                            "Later",
+                            None,
+                            Tone::Plain,
+                            false,
+                            is_installing,
+                            &p,
+                        )
+                        .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                        .on_click(move |_, _, cx| {
+                            later_entity.update(cx, |this, cx| {
+                                this.close_update_dialog(cx);
+                            });
+                        }),
+                    );
                 }
             }
 
             dialog
-                .title(render_header(title, subtitle, &p))
-                .child(body)
+                .child(
+                    controls::dialog_body()
+                        .gap(px(14.0))
+                        .child(render_header(title, subtitle, &p))
+                        .child(body),
+                )
                 .footer(footer)
         }
     }
@@ -961,6 +978,45 @@ mod tests {
         let installing_details =
             resolve_update_dialog_details(&AppUpdateStatus::Installing, &mut last_known);
         assert_eq!(installing_details, ready_details);
+    }
+
+    #[test]
+    fn update_dialog_closable_blocks_downloading_and_installing_only() {
+        let info = sample_info("0.2.0");
+        let pending = sample_pending("0.2.0");
+        let whats_new = UpdateDialogMode::WhatsNew {
+            applied: rainstaller_core::AppliedUpdate {
+                version: "0.2.0".into(),
+                notes: String::new(),
+                published_at: None,
+            },
+            just_updated: true,
+        };
+
+        assert!(is_update_dialog_closable(
+            &UpdateDialogMode::Update,
+            &AppUpdateStatus::Available(info.clone())
+        ));
+        assert!(is_update_dialog_closable(
+            &UpdateDialogMode::Update,
+            &AppUpdateStatus::Ready(pending)
+        ));
+        assert!(!is_update_dialog_closable(
+            &UpdateDialogMode::Update,
+            &AppUpdateStatus::Downloading {
+                info,
+                downloaded: 1024,
+                total: Some(4096),
+            }
+        ));
+        assert!(!is_update_dialog_closable(
+            &UpdateDialogMode::Update,
+            &AppUpdateStatus::Installing
+        ));
+        assert!(is_update_dialog_closable(
+            &whats_new,
+            &AppUpdateStatus::Installing
+        ));
     }
 
     #[test]

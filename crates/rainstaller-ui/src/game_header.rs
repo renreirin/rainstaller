@@ -228,7 +228,7 @@ pub fn render_game_header(
                             .min_w_0()
                             .truncate()
                             .font_family(theme::DISPLAY_FONT)
-                            .text_size(px(24.0))
+                            .text_size(px(26.0))
                             .font_weight(theme::LABEL_WEIGHT)
                             .text_color(p.ink)
                             .child(title),

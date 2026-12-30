@@ -11,7 +11,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
         checkbox::Checkbox,
-        dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
+        dialog::{Dialog, DialogId},
         h_flex,
         input::Input,
         progress::Progress,
@@ -298,18 +298,7 @@ pub fn open_import_loadout_dialog(
         let on_close_entity = close_entity.clone();
         let on_close_id = Rc::clone(&on_close_slot);
 
-        let base = dialog
-            .width(px(560.0))
-            .centered()
-            .bg(p.flyout)
-            .border_color(p.stroke_strong)
-            .rounded(theme::RADIUS_SURFACE)
-            .shadow(controls::flyout_shadow(p.is_dark))
-            .text_size(px(13.0))
-            .entrance(DialogEntrance::FadeSlide)
-            .close_button(!applying)
-            .overlay_closable(!applying)
-            .keyboard(!applying)
+        let base = controls::dialog_surface(dialog, controls::DIALOG_WIDTH_WIDE, !applying, &p)
             .on_close(move |_, _, cx| {
                 let expected_id = on_close_id.get();
                 on_close_entity.update(cx, |this, cx| {
@@ -336,7 +325,7 @@ pub fn open_import_loadout_dialog(
             });
 
         let Some(dlg_state) = dlg_state else {
-            return base.title("");
+            return base;
         };
 
         render_import_loadout_dialog(
@@ -514,76 +503,79 @@ fn render_import_loadout_dialog(
     };
 
     let paste_entity = window_entity.clone();
-    let mut body = v_flex().gap(px(14.0)).child(
-        v_flex()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(theme::LABEL_WEIGHT)
-                    .text_color(p.ink)
-                    .child("Loadout share code"),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(mono_family.clone())
-                            .child(controls::text_field(
-                                &loadout_code_input,
-                                Input::new(&loadout_code_input).disabled(applying),
-                                !applying,
-                                window,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        controls::button(
-                            "loadout-paste-btn",
-                            "Paste",
-                            Some(IconName::ClipboardPaste),
-                            Tone::Plain,
-                            false,
-                            applying,
-                            &p,
+    let mut body = controls::dialog_body()
+        .gap(px(14.0))
+        .child(controls::dialog_title("Import Loadout", &p))
+        .child(
+            v_flex()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(theme::LABEL_WEIGHT)
+                        .text_color(p.ink)
+                        .child("Loadout share code"),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono_family.clone())
+                                .child(controls::text_field(
+                                    &loadout_code_input,
+                                    Input::new(&loadout_code_input).disabled(applying),
+                                    !applying,
+                                    window,
+                                    cx,
+                                )),
                         )
-                        .tooltip(|window, cx| {
-                            controls::tooltip("Paste loadout code from clipboard", window, cx)
-                        })
-                        .on_click(move |_, window, cx| {
-                            paste_entity.update(cx, |this, cx| {
-                                this.paste_loadout_from_clipboard(window, cx);
-                            });
-                        }),
-                    ),
-            )
-            .when_some(dlg_state.decode_error.clone(), |this, err_msg| {
-                this.child(render_banner(
-                    IconName::TriangleAlert,
-                    err_msg,
-                    p.banner_danger_bg,
-                    p.banner_danger_border,
-                    p.banner_danger_fg,
-                ))
-            })
-            .when(
-                dlg_state.input_text.trim().is_empty()
-                    && dlg_state.decode_error.is_none()
-                    && dlg_state.decoded.is_none(),
-                |this| {
-                    this.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(p.muted)
-                            .child(EMPTY_CODE_HINT),
-                    )
-                },
-            ),
-    );
+                        .child(
+                            controls::button(
+                                "loadout-paste-btn",
+                                "Paste",
+                                Some(IconName::ClipboardPaste),
+                                Tone::Plain,
+                                false,
+                                applying,
+                                &p,
+                            )
+                            .tooltip(|window, cx| {
+                                controls::tooltip("Paste loadout code from clipboard", window, cx)
+                            })
+                            .on_click(move |_, window, cx| {
+                                paste_entity.update(cx, |this, cx| {
+                                    this.paste_loadout_from_clipboard(window, cx);
+                                });
+                            }),
+                        ),
+                )
+                .when_some(dlg_state.decode_error.clone(), |this, err_msg| {
+                    this.child(render_banner(
+                        IconName::TriangleAlert,
+                        err_msg,
+                        p.banner_danger_bg,
+                        p.banner_danger_border,
+                        p.banner_danger_fg,
+                    ))
+                })
+                .when(
+                    dlg_state.input_text.trim().is_empty()
+                        && dlg_state.decode_error.is_none()
+                        && dlg_state.decoded.is_none(),
+                    |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.muted)
+                                .child(EMPTY_CODE_HINT),
+                        )
+                    },
+                ),
+        );
 
     if let Some(prev) = preview {
         let mut preview_col = v_flex().gap(px(10.0));
@@ -626,13 +618,7 @@ fn render_import_loadout_dialog(
                 p.banner_warning_fg,
             ));
             body = body.child(preview_col);
-            return attach_footer(
-                dialog.title(render_title(&p)).child(body),
-                applying,
-                cta,
-                window_entity,
-                &p,
-            );
+            return attach_footer(dialog.child(body), applying, cta, window_entity, &p);
         };
 
         let no_known_targets = !plan.game_in_catalog || plan.target_mod_ids.is_empty();
@@ -925,13 +911,7 @@ fn render_import_loadout_dialog(
         body = body.child(render_banner(icon, msg, bg, border, fg));
     }
 
-    attach_footer(
-        dialog.title(render_title(&p)).child(body),
-        applying,
-        cta,
-        window_entity,
-        &p,
-    )
+    attach_footer(dialog.child(body), applying, cta, window_entity, &p)
 }
 
 #[derive(Clone)]
@@ -962,14 +942,6 @@ fn no_known_targets_heading(plan: &LoadoutPlan) -> String {
     }
 }
 
-fn render_title(p: &ShellPalette) -> impl IntoElement + use<> {
-    div()
-        .text_size(px(16.0))
-        .font_weight(theme::LABEL_WEIGHT)
-        .text_color(p.ink)
-        .child("Import Loadout")
-}
-
 fn attach_footer(
     dialog: Dialog,
     applying: bool,
@@ -980,7 +952,7 @@ fn attach_footer(
     if applying {
         let cancel_entity = window_entity;
         dialog.footer(
-            DialogFooter::new().child(
+            controls::dialog_footer(p).child(
                 controls::button(
                     "loadout-cancel-apply",
                     "Cancel",
@@ -990,6 +962,7 @@ fn attach_footer(
                     false,
                     p,
                 )
+                .min_w(px(controls::DIALOG_ACTION_MIN_W))
                 .on_click(move |_, _, cx| {
                     cancel_entity.update(cx, |this, cx| {
                         this.cancel_import_loadout(cx);
@@ -1001,23 +974,7 @@ fn attach_footer(
         let close_entity = window_entity.clone();
         let apply_entity = window_entity;
         dialog.footer(
-            DialogFooter::new()
-                .child(
-                    controls::button(
-                        "loadout-close",
-                        "Cancel",
-                        None,
-                        Tone::Plain,
-                        false,
-                        false,
-                        p,
-                    )
-                    .on_click(move |_, _, cx| {
-                        close_entity.update(cx, |this, cx| {
-                            this.dismiss_import_loadout_dialog(cx);
-                        });
-                    }),
-                )
+            controls::dialog_footer(p)
                 .child(
                     controls::button(
                         "loadout-apply",
@@ -1028,9 +985,27 @@ fn attach_footer(
                         cta.disabled,
                         p,
                     )
+                    .min_w(px(controls::DIALOG_ACTION_MIN_W))
                     .on_click(move |_, window, cx| {
                         apply_entity.update(cx, |this, cx| {
                             this.apply_import_loadout(window, cx);
+                        });
+                    }),
+                )
+                .child(
+                    controls::button(
+                        "loadout-close",
+                        "Cancel",
+                        None,
+                        Tone::Plain,
+                        false,
+                        false,
+                        p,
+                    )
+                    .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                    .on_click(move |_, _, cx| {
+                        close_entity.update(cx, |this, cx| {
+                            this.dismiss_import_loadout_dialog(cx);
                         });
                     }),
                 ),
