@@ -53,7 +53,11 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("cmd-,", OpenSettings, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-f", FocusSearch, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("cmd-f", FocusSearch, Some(APP_KEY_CONTEXT)),
-        KeyBinding::new("/", QuickSearch, Some("Rainstaller && !Input")),
+        KeyBinding::new(
+            "/",
+            QuickSearch,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
         KeyBinding::new("escape", DismissOverlay, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("cmd-b", ToggleSidebar, Some(APP_KEY_CONTEXT)),
@@ -78,10 +82,26 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("ctrl-9", SelectGame9, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("cmd-9", SelectGame9, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("f5", PlayActiveGame, Some(APP_KEY_CONTEXT)),
-        KeyBinding::new("up", ModListUp, Some("Rainstaller && !Input")),
-        KeyBinding::new("down", ModListDown, Some("Rainstaller && !Input")),
-        KeyBinding::new("space", ModListToggle, Some("Rainstaller && !Input")),
-        KeyBinding::new("enter", ModListInspect, Some("Rainstaller && !Input")),
+        KeyBinding::new(
+            "up",
+            ModListUp,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "down",
+            ModListDown,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "space",
+            ModListToggle,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "enter",
+            ModListInspect,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
     ]);
 }
 
@@ -2110,6 +2130,57 @@ mod tests {
             ),
             None
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_menu_blocks_global_shortcuts_and_mod_row_keys() {
+        let (model, dir) = sample_model();
+        let games = model.games();
+        let menu_blocking = true;
+
+        for input in [
+            GlobalShortcutInput::SlashSearch,
+            GlobalShortcutInput::CtrlZero,
+            GlobalShortcutInput::CtrlDigit(1),
+            GlobalShortcutInput::PlayGame,
+        ] {
+            assert_eq!(
+                resolve_global_shortcut(
+                    input,
+                    WorkspaceView::Game,
+                    false,
+                    menu_blocking,
+                    games,
+                    Some("gtfo"),
+                    true,
+                ),
+                None
+            );
+        }
+
+        assert!(mod_row_keys_blocked(menu_blocking, false, false));
+        let visible = vec!["mod-a".to_string(), "mod-b".to_string()];
+        for input in [
+            ModRowKeyInput::Up,
+            ModRowKeyInput::Down,
+            ModRowKeyInput::Space,
+            ModRowKeyInput::Enter,
+        ] {
+            assert_eq!(
+                resolve_mod_row_key(
+                    input,
+                    WorkspaceView::Game,
+                    false,
+                    mod_row_keys_blocked(menu_blocking, false, false),
+                    true,
+                    &visible,
+                    Some("mod-a"),
+                ),
+                None
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

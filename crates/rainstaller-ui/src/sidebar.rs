@@ -6,7 +6,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, ElementExt as _, Tab, Tabs, motion::transition},
-    component::{Icon, h_flex, menu::ContextMenuExt as _, scroll::ScrollableElement as _, v_flex},
+    component::{Icon, h_flex, scroll::ScrollableElement as _, v_flex},
     div, point,
     prelude::FluentBuilder as _,
     px, relative,
@@ -440,19 +440,18 @@ pub fn render_sidebar(
                     )
                 });
 
-            // Tab defers `.id(self.id)` until render(), so give ContextMenu a unique wrapper ID.
-            div()
-                .id(ctx_id)
-                .w_full()
-                .child(tab)
-                .context_menu(move |menu, _, cx| {
-                    game_header::build_game_context_menu(
-                        menu,
-                        ctx_view.clone(),
-                        ctx_gid.clone(),
-                        cx,
-                    )
-                })
+            // Tab defers `.id(self.id)` until render(), so host the context-menu click on a wrapper div.
+            div().id(ctx_id).w_full().child(tab).on_mouse_down(
+                MouseButton::Right,
+                move |event, window, cx| {
+                    cx.stop_propagation();
+                    let items =
+                        game_header::build_game_context_menu(ctx_view.clone(), ctx_gid.clone(), cx);
+                    ctx_view.update(cx, |this, cx| {
+                        this.open_context_menu(event.position, items, window, cx);
+                    });
+                },
+            )
         })
         .collect();
 

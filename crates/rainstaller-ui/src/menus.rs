@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Removed in Commit 2 once all 6 menu surfaces wire FlyoutMenu.
-
 use std::{
     rc::Rc,
     time::{Duration, Instant},
@@ -314,6 +312,9 @@ impl Focusable for FlyoutMenu {
 
 impl Render for FlyoutMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_empty() {
+            return div().into_any_element();
+        }
         let p = theme::shell_palette(cx);
         let (progress, animating) = menu_enter_progress(self.opened.elapsed(), cx.reduce_motion());
         if animating {
@@ -473,6 +474,7 @@ impl Render for FlyoutMenu {
                 cx.emit(DismissEvent);
             }))
             .children(rows)
+            .into_any_element()
     }
 }
 

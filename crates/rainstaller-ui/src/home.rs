@@ -4,10 +4,7 @@ use gpui_kit::{
     App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, h_flex, menu::ContextMenuExt as _, scroll::ScrollableElement as _,
-        v_flex,
-    },
+    component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
@@ -544,13 +541,13 @@ pub fn render_home(
                                 .text_color(p.muted),
                         ),
                 )
-                .context_menu(move |menu, _, cx| {
-                    game_header::build_game_context_menu(
-                        menu,
-                        ctx_view.clone(),
-                        ctx_gid.clone(),
-                        cx,
-                    )
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    cx.stop_propagation();
+                    let items =
+                        game_header::build_game_context_menu(ctx_view.clone(), ctx_gid.clone(), cx);
+                    ctx_view.update(cx, |this, cx| {
+                        this.open_context_menu(event.position, items, window, cx);
+                    });
                 })
         })
         .collect();

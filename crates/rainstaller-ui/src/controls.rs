@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, AnyElement, AnyView, App, BoxShadow, Context,
+    Anchor, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, BoxShadow,
     DismissEvent, Div, ElementId, Entity, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -12,7 +12,6 @@ use gpui_kit::{
         Icon,
         dialog::{Dialog, DialogEntrance},
         input::{Input, InputState},
-        menu::PopupMenu,
         popover::Popover,
         tooltip::Tooltip,
     },
@@ -21,7 +20,10 @@ use gpui_kit::{
     px, relative,
 };
 
-use crate::theme::{self, ShellPalette};
+use crate::{
+    menus::{FlyoutItem, FlyoutMenu},
+    theme::{self, ShellPalette},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -325,11 +327,11 @@ pub fn menu_trigger(
     .styles(move |s| s.selected(move |st| st.bg(press)))
 }
 
-type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Vec<FlyoutItem>>;
 
 #[derive(Default)]
 struct MenuButtonState {
-    menu: Option<Entity<PopupMenu>>,
+    menu: Option<Entity<FlyoutMenu>>,
 }
 
 #[derive(IntoElement)]
@@ -351,14 +353,22 @@ impl RenderOnce for MenuButtonPopover {
             .overlay_closable(false)
             .trigger(self.trigger)
             .anchor(self.anchor)
+            .on_open_change({
+                let menu_state = menu_state.clone();
+                move |open, _, cx| {
+                    if !open {
+                        menu_state.update(cx, |state, _| {
+                            state.menu = None;
+                        });
+                    }
+                }
+            })
             .content(
                 move |_, window, cx| match menu_state.read(cx).menu.clone() {
                     Some(menu) => menu,
                     None => {
-                        let builder = builder.clone();
-                        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                            builder(menu, window, cx)
-                        });
+                        let items = (builder)(window, cx);
+                        let menu = cx.new(|cx| FlyoutMenu::new(items, cx));
                         menu_state.update(cx, |state, _| {
                             state.menu = Some(menu.clone());
                         });
@@ -386,14 +396,14 @@ impl RenderOnce for MenuButtonPopover {
     }
 }
 
-/// Fluent 2 menu trigger wrapped in an anchored `PopupMenu` popover.
+/// Fluent 2 menu trigger wrapped in an anchored `FlyoutMenu` popover.
 /// Bypasses `Popover` when `disabled` is true so disabled triggers cannot open on mouse-down.
 pub fn menu_button(
     id: impl Into<ElementId>,
     trigger: BaseButton,
     disabled: bool,
     anchor: Anchor,
-    build_menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    build_items: impl Fn(&mut Window, &mut App) -> Vec<FlyoutItem> + 'static,
 ) -> AnyElement {
     if disabled {
         return trigger.into_any_element();
@@ -402,7 +412,7 @@ pub fn menu_button(
         id: id.into(),
         anchor,
         trigger,
-        builder: Rc::new(build_menu),
+        builder: Rc::new(build_items),
     }
     .into_any_element()
 }
