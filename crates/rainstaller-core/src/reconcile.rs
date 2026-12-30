@@ -212,8 +212,20 @@ impl DeployEngine {
                         continue;
                     };
                     let dst_path = join_rel_path(gd, &f.rel_path)?;
-                    if !fs::metadata(&dst_path).is_ok_and(|meta| meta.is_file()) {
+                    let Ok(meta) = fs::metadata(&dst_path) else {
                         res.missing.push(f.rel_path.clone());
+                        continue;
+                    };
+                    if !meta.is_file() {
+                        res.missing.push(f.rel_path.clone());
+                        continue;
+                    }
+                    if meta.len() != f.size {
+                        if f.preserve {
+                            res.modified_configs.push(f.rel_path.clone());
+                        } else {
+                            add_corrupted(&f.rel_path);
+                        }
                         continue;
                     }
                     match Self::hash_file(&dst_path, &tok) {
@@ -232,15 +244,21 @@ impl DeployEngine {
                 } else if f.preserve && f.preserved_on_disable {
                     if let Some(gd) = game_dir.as_deref() {
                         let dst_path = join_rel_path(gd, &f.rel_path)?;
-                        if fs::metadata(&dst_path).is_ok_and(|meta| meta.is_file()) {
-                            match Self::hash_file(&dst_path, &tok) {
-                                Ok((cur_sha, _)) => {
-                                    if !cur_sha.eq_ignore_ascii_case(&f.sha256) {
-                                        res.modified_configs.push(f.rel_path.clone());
+                        if let Ok(meta) = fs::metadata(&dst_path)
+                            && meta.is_file()
+                        {
+                            if meta.len() != f.size {
+                                res.modified_configs.push(f.rel_path.clone());
+                            } else {
+                                match Self::hash_file(&dst_path, &tok) {
+                                    Ok((cur_sha, _)) => {
+                                        if !cur_sha.eq_ignore_ascii_case(&f.sha256) {
+                                            res.modified_configs.push(f.rel_path.clone());
+                                        }
                                     }
+                                    Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                                    Err(_) => {}
                                 }
-                                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                                Err(_) => {}
                             }
                         }
                     }
@@ -251,9 +269,19 @@ impl DeployEngine {
                         continue;
                     };
                     let payload_path = join_rel_path(dd, &f.rel_path)?;
-                    if !fs::metadata(&payload_path).is_ok_and(|meta| meta.is_file()) {
+                    let Ok(meta) = fs::metadata(&payload_path) else {
                         res.missing_payload = true;
                         res.missing.push(f.rel_path.clone());
+                        continue;
+                    };
+                    if !meta.is_file() {
+                        res.missing_payload = true;
+                        res.missing.push(f.rel_path.clone());
+                        continue;
+                    }
+                    if meta.len() != f.size {
+                        res.missing_payload = true;
+                        add_corrupted(&f.rel_path);
                         continue;
                     }
                     match Self::hash_file(&payload_path, &tok) {
@@ -330,18 +358,24 @@ impl DeployEngine {
                     join_rel_path(&disabled_dir, &f.rel_path)?
                 };
 
-                let exists = match fs::metadata(&dst) {
-                    Ok(meta) => meta.is_file(),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                let meta = match fs::metadata(&dst) {
+                    Ok(meta) if meta.is_file() => Some(meta),
+                    Ok(_) => None,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
                     Err(err) => return Err(map_io_error(err, &dst)),
                 };
 
-                if m_inspect.enabled && f.preserve && exists {
+                if m_inspect.enabled && f.preserve && meta.is_some() {
                     // Never overwrite an existing preserved config file during repair.
                     continue;
                 }
 
-                if !exists {
+                let Some(meta) = meta else {
+                    damaged.push(f.clone());
+                    continue;
+                };
+
+                if meta.len() != f.size {
                     damaged.push(f.clone());
                     continue;
                 }

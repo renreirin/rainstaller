@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-/// Fluent 2 corner radii matching Argus (`resources/theme.json` & `widgets.rs`).
+/// Fluent 2 corner radii.
 pub const RADIUS_CONTROL: Pixels = px(4.0);
 pub const RADIUS_SEGMENT_PILL: Pixels = px(5.0);
 pub const RADIUS_CARD: Pixels = px(6.0);
@@ -27,14 +27,14 @@ pub const RADIUS_SEGMENT_ITEM: Pixels = px(4.0);
 /// Medium (500) keeps Segoe UI Variable and CJK fallbacks crisp instead of over-bolding.
 pub const LABEL_WEIGHT: FontWeight = FontWeight::MEDIUM;
 
-/// Accent opacity tinting a selected list row, matching Argus `SELECTED_TINT`.
+/// Accent opacity tinting a selected list row.
 pub const SELECTED_TINT: f32 = 0.15;
 
 pub const SANS_FONT: &str = "Segoe UI Variable Text";
 pub const DISPLAY_FONT: &str = "Segoe UI Variable Display";
 pub const MONO_FONT: &str = "Cascadia Mono";
 
-/// Argus Fluent motion timings (`t-med` and `t-slow` in `resources/theme.json`).
+/// Fluent 2 motion timings (medium and slow durations).
 pub const MOTION_MED_MS: u64 = 167;
 pub const MOTION_SLOW_MS: u64 = 250;
 
@@ -179,7 +179,7 @@ pub fn font_fallbacks() -> FontFallbacks {
         .clone()
 }
 
-/// CSS cubic-bezier timing function sampled at `t` (24-step bisection, verbatim from Argus).
+/// CSS cubic-bezier timing function sampled at `t` (24-step bisection).
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let curve = |a: f32, b: f32, s: f32| {
@@ -201,12 +201,6 @@ pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
 /// Fluent decelerating entrance curve.
 pub fn ease_out(t: f32) -> f32 {
     bezier(0.1, 0.9, 0.2, 1.0, t)
-}
-
-/// Cubic ease-out curve for surfaces sliding into place without fading.
-#[allow(dead_code)] // Shared Fluent 2 entrance curve for slide-in surfaces.
-pub fn ease_enter(t: f32) -> f32 {
-    bezier(0.33, 1.0, 0.68, 1.0, t)
 }
 
 /// Fluent 2 accelerating exit curve.
@@ -240,7 +234,7 @@ pub fn transition_slow(cx: &App) -> Transition {
     .ease(ease_move)
 }
 
-/// Premultiplied sRGB interpolation including alpha (verbatim from Argus).
+/// Premultiplied sRGB interpolation including alpha.
 pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
     let (a, b) = (Rgba::from(from), Rgba::from(to));
     let t = t.clamp(0.0, 1.0);
@@ -276,7 +270,7 @@ fn rgbf(r: u8, g: u8, b: u8, a: f32) -> Hsla {
     .into()
 }
 
-/// Argus Fluent 2 translucent palette tokens across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes.
+/// Fluent 2 translucent palette tokens across all 6 `(Light/Dark) × (Mica/MicaAlt/Solid)` modes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellPalette {
     pub is_dark: bool,
@@ -503,7 +497,7 @@ pub fn adjust_colorization_accent(argb: u32, is_dark: bool) -> Hsla {
 }
 
 /// Read Win11's resolved theme accent shade via `UISettings::GetColorValue`
-/// (`AccentLight2` for dark mode, `AccentDark1` for light mode), matching Argus.
+/// (`AccentLight2` for dark mode, `AccentDark1` for light mode).
 #[cfg(windows)]
 fn read_ui_accent(is_dark: bool) -> Option<Hsla> {
     use windows::UI::ViewManagement::{UIColorType, UISettings};
@@ -532,7 +526,7 @@ fn read_ui_accent(_is_dark: bool) -> Option<Hsla> {
 }
 
 /// Register a `RootPlugin` that clears `gpui-component`'s opaque Root background on frame 0
-/// and applies Argus's shared fallback font list, tabular digits, and 1.4 line height.
+/// and applies the shared fallback font list, tabular digits, and 1.4 line height.
 pub fn install_transparent_root(cx: &mut App) {
     Root::register_plugin(cx, |_, _| TransparentRootSurface);
 }
@@ -810,8 +804,8 @@ pub fn system_prefers_reduced_motion() -> bool {
 }
 
 /// Returns `true` when motion should snap immediately (toggle off or OS reduced motion).
-pub fn effective_reduce_motion(animations_enabled: bool) -> bool {
-    !animations_enabled || system_prefers_reduced_motion()
+pub fn effective_reduce_motion(animations_enabled: bool, os_reduced: bool) -> bool {
+    !animations_enabled || os_reduced
 }
 
 fn configure_motion_tokens(theme: &mut Theme) {
@@ -905,21 +899,24 @@ fn style_library_scrollbars(is_dark: bool, cx: &mut App) {
 }
 
 /// Apply Fluent 2 motion policy and reduced-motion flag, preserving custom scrollbars.
-pub fn apply_motion_policy(animations_enabled: bool, cx: &mut App) {
-    cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
+/// Returns whether Windows currently prefers reduced motion.
+pub fn apply_motion_policy(animations_enabled: bool, cx: &mut App) -> bool {
+    let os_reduced = system_prefers_reduced_motion();
+    cx.set_reduce_motion(effective_reduce_motion(animations_enabled, os_reduced));
     Theme::update(cx, configure_motion_tokens);
     style_library_scrollbars(shell_palette(cx).is_dark, cx);
+    os_reduced
 }
 
-/// Apply resolved theme preference, backdrop, Windows accent, and Argus Fluent tokens to GPUI Kit.
+/// Apply resolved theme polarity, backdrop, Windows accent, and Fluent 2 tokens to GPUI Kit.
+/// Returns the resolved palette and whether Windows currently prefers reduced motion.
 pub fn apply_fluent_theme(
-    pref: ThemePreference,
+    is_dark: bool,
+    accent_argb: Option<u32>,
     backdrop: BackdropMode,
     animations_enabled: bool,
     cx: &mut App,
-) -> ShellPalette {
-    let (system_is_dark, accent_argb) = read_windows_appearance();
-    let is_dark = pref.resolve_dark(system_is_dark);
+) -> (ShellPalette, bool) {
     let target_mode = if is_dark {
         ThemeMode::Dark
     } else {
@@ -1024,9 +1021,10 @@ pub fn apply_fluent_theme(
 
     Theme::sync_base(cx);
     style_library_scrollbars(is_dark, cx);
-    cx.set_reduce_motion(effective_reduce_motion(animations_enabled));
+    let os_reduced = system_prefers_reduced_motion();
+    cx.set_reduce_motion(effective_reduce_motion(animations_enabled, os_reduced));
     cx.set_global(palette);
-    palette
+    (palette, os_reduced)
 }
 
 #[cfg(test)]
@@ -1084,7 +1082,7 @@ mod tests {
 
     #[test]
     fn easing_curves_hit_endpoints_and_increase_monotonically() {
-        for curve in [ease_out, ease_enter, ease_move] {
+        for curve in [ease_out, ease_move] {
             assert!(curve(0.0).abs() < 1e-3);
             assert!((curve(1.0) - 1.0).abs() < 1e-3);
             let mut prev = -0.001;
@@ -1148,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_palette_matches_argus_across_all_six_modes() {
+    fn shell_palette_invariants_hold_across_all_six_modes() {
         let accent: Hsla = rgb(0x4cc2ff).into();
         for is_dark in [true, false] {
             for backdrop in [
@@ -1180,7 +1178,10 @@ mod tests {
 
     #[test]
     fn effective_reduce_motion_honors_toggle_and_bounds() {
-        assert!(effective_reduce_motion(false));
+        assert!(effective_reduce_motion(false, false));
+        assert!(effective_reduce_motion(false, true));
+        assert!(effective_reduce_motion(true, true));
+        assert!(!effective_reduce_motion(true, false));
         assert_eq!(MOTION_MED_MS, 167);
         assert_eq!(MOTION_SLOW_MS, 250);
     }

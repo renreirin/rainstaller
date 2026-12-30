@@ -82,7 +82,7 @@ fn bounds_differ(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
         || f32::from(a.size.height - b.size.height).abs() > GEOM_EPS
 }
 
-/// Argus sliding segmented switcher: `layer` track (`6px`), 1px `stroke`, and raised
+/// Fluent 2 sliding segmented switcher: `layer` track (`6px`), 1px `stroke`, and raised
 /// `control_checked` pill that glides over `250ms` on `theme::ease_move`.
 pub fn segmented_switcher<I, S, F>(
     id: &'static str,
@@ -203,7 +203,7 @@ where
                 .justify_center()
                 .rounded(theme::RADIUS_SEGMENT_ITEM)
                 .text_size(px(13.0))
-                // Uniform weight matches Argus so selection never shifts option widths.
+                // Uniform weight keeps option widths stable across selection changes.
                 .font_weight(FontWeight::NORMAL)
                 .whitespace_nowrap()
                 .text_color(theme::mix(p.muted, p.ink, fg_t))

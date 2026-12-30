@@ -6,11 +6,11 @@ members = [
 ]
 
 [profile.release]
-lto = "thin"
+lto = true
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
-opt-level = "s"
+opt-level = "z"
 
 # Dev builds: line-tables-only keeps backtraces readable while shrinking `.pdb`
 # and `.rlib` artifacts and cutting link time. For full debugger stepping, build

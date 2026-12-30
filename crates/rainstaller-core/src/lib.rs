@@ -64,8 +64,6 @@ pub struct CoreEngine {
     state_store: StateStore,
     cat_client: CatalogClient,
     steam_det: SteamDetector,
-    #[allow(dead_code)]
-    downloader: Downloader,
     updater: Updater,
     updater_store: UpdaterStore,
     deploy: DeployEngine,
@@ -87,7 +85,7 @@ impl CoreEngine {
         let deploy = DeployEngine::new(
             cfg_store.clone(),
             state_store.clone(),
-            downloader.clone(),
+            downloader,
             steam_det.clone(),
             events_tx.clone(),
         );
@@ -96,7 +94,6 @@ impl CoreEngine {
             state_store,
             cat_client,
             steam_det,
-            downloader,
             updater,
             updater_store,
             deploy,

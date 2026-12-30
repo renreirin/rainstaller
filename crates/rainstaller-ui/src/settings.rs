@@ -181,6 +181,7 @@ pub fn render_settings(
         requested,
         effective,
         animations_enabled,
+        os_reduced,
         auto_check_updates,
         auto_download_updates,
         show_whats_new,
@@ -221,6 +222,7 @@ pub fn render_settings(
             app.requested_backdrop,
             app.effective_backdrop,
             app.animations_enabled,
+            app.system_prefers_reduced_motion,
             app.config.auto_check_updates,
             app.config.auto_download_updates,
             app.config.show_whats_new,
@@ -348,7 +350,6 @@ pub fn render_settings(
     let save_view = view.clone();
     let reset_url_view = view.clone();
     let refresh_view = view.clone();
-    let os_reduced = theme::system_prefers_reduced_motion();
 
     let appearance_section = v_flex()
         .gap(px(CARD_GAP))
@@ -597,7 +598,6 @@ pub fn render_settings(
                                     "Override",
                                     p.badge_neutral_bg,
                                     p.badge_neutral_fg,
-                                    cx,
                                 ))
                             })
                             .into_any_element(),
@@ -1034,9 +1034,9 @@ pub fn render_settings(
         primary_action,
         UpdatePrimaryAction::RestartToUpdate { disabled: true }
     );
-    let rendered_notes_preview = parsed_update_notes.as_ref().map(|parsed| {
-        release_notes::render_release_notes(parsed, "settings-upd-notes", &p, window, cx)
-    });
+    let rendered_notes_preview = parsed_update_notes
+        .as_ref()
+        .map(|parsed| release_notes::render_release_notes(parsed, "settings-upd-notes", &p));
 
     let about_section = v_flex()
         .gap(px(CARD_GAP))

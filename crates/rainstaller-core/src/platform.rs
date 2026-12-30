@@ -149,12 +149,6 @@ where
     Err(spawn_err)
 }
 
-/// Validates and opens a URL via the OS shell handler.
-#[allow(dead_code)]
-pub async fn open_url(url: String) -> Result<()> {
-    tokio::task::spawn_blocking(move || open_url_os(&url)).await?
-}
-
 /// Validates that `path` is an existing directory and opens it in the OS file manager.
 pub async fn open_folder(path: PathBuf) -> Result<()> {
     tokio::task::spawn_blocking(move || {

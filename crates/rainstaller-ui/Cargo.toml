@@ -13,12 +13,11 @@ async-channel = "2"
 gpui-kit = "1"
 rainstaller-core = { path = "../rainstaller-core" }
 raw-window-handle = "0.6"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = "0.7"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
-    "UI",
     "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

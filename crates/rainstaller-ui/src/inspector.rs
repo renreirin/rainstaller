@@ -33,14 +33,15 @@ pub fn render_inspector(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<impl IntoElement + use<>> {
-    let want_open = {
+    let (want_open, has_selected) = {
         let app = app_entity.read(cx);
-        app.inspector_open && app.selected_mod().is_some()
+        let has_selected = app.has_selected_mod();
+        (app.inspector_open && has_selected, has_selected)
     };
     let presence = Presence::new("mod-inspector", want_open)
         .transition(theme::transition_slow(cx))
         .sample(window, cx);
-    if !presence.should_render() {
+    if !presence.should_render() || !has_selected {
         return None;
     }
     let progress = presence.progress.clamp(0.0, 1.0);
@@ -48,7 +49,11 @@ pub fn render_inspector(
     let (item, op, dep_lookup, verify_result) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
-        let item = app.selected_mod()?;
+        let game_id = app.selected_game_id.as_deref()?;
+        let mod_id = app.selected_mod_id.as_deref()?;
+        let mut merged = app.merged_mods(game_id);
+        let pos = merged.iter().position(|m| m.id == mod_id)?;
+        let item = merged.swap_remove(pos);
         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
         let dep_lookup: HashMap<String, MergedModItem> = if item.requires.is_empty()
             && item.recommends.is_empty()
@@ -56,10 +61,7 @@ pub fn render_inspector(
         {
             HashMap::new()
         } else {
-            app.merged_mods(&item.game_id)
-                .into_iter()
-                .map(|m| (m.id.clone(), m))
-                .collect()
+            merged.into_iter().map(|m| (m.id.clone(), m)).collect()
         };
         let verify_result = app.verify_result(&item.game_id, &item.id).cloned();
         (item, op, dep_lookup, verify_result)
@@ -275,7 +277,6 @@ pub fn render_inspector(
                         label,
                         p.badge_neutral_bg,
                         p.badge_neutral_fg,
-                        cx,
                     ))
                 })
                 .when(is_installed && item.status == ModStatus::Ok, |this| {
@@ -284,14 +285,12 @@ pub fn render_inspector(
                             "Enabled",
                             p.badge_success_bg,
                             p.badge_success_fg,
-                            cx,
                         ))
                     } else {
                         this.child(mod_list::pill(
                             "Disabled",
                             p.badge_neutral_bg,
                             p.badge_neutral_fg,
-                            cx,
                         ))
                     }
                 })
@@ -300,7 +299,6 @@ pub fn render_inspector(
                         "Drifted",
                         p.badge_warning_bg,
                         p.badge_warning_fg,
-                        cx,
                     ))
                 })
                 .when(
@@ -310,7 +308,6 @@ pub fn render_inspector(
                             "Missing files",
                             p.badge_danger_bg,
                             p.badge_danger_fg,
-                            cx,
                         ))
                     },
                 )
@@ -319,7 +316,6 @@ pub fn render_inspector(
                         "Unlisted",
                         p.badge_warning_bg,
                         p.badge_warning_fg,
-                        cx,
                     ))
                 })
                 .when(item.unsupported_strategy, |this| {
@@ -327,7 +323,6 @@ pub fn render_inspector(
                         "Unsupported",
                         p.badge_warning_bg,
                         p.badge_warning_fg,
-                        cx,
                     ))
                 })
                 .when(item.requires_app_update, |this| {
@@ -339,7 +334,6 @@ pub fn render_inspector(
                         label,
                         p.badge_warning_bg,
                         p.badge_warning_fg,
-                        cx,
                     ))
                 })
                 .when(!item.active_conflicts.is_empty(), |this| {
@@ -347,7 +341,6 @@ pub fn render_inspector(
                         "Conflicts",
                         p.badge_danger_bg,
                         p.badge_danger_fg,
-                        cx,
                     ))
                 }),
         );
@@ -449,7 +442,7 @@ pub fn render_inspector(
                     .gap(px(5.0))
                     .flex_wrap()
                     .children(item.tags.iter().map(|tag| {
-                        mod_list::pill(tag.clone(), p.badge_neutral_bg, p.badge_neutral_fg, cx)
+                        mod_list::pill(tag.clone(), p.badge_neutral_bg, p.badge_neutral_fg)
                     })),
             )
         });
@@ -578,7 +571,7 @@ pub fn render_inspector(
                         .gap(px(6.0))
                         .items_center()
                         .flex_shrink_0()
-                        .child(mod_list::pill(dep_status, status_bg, status_fg, cx))
+                        .child(mod_list::pill(dep_status, status_bg, status_fg))
                         .when(clickable, |this| {
                             this.child(
                                 Icon::new(IconName::ChevronRight)
@@ -710,7 +703,7 @@ pub fn render_inspector(
                         .gap(px(6.0))
                         .items_center()
                         .flex_shrink_0()
-                        .child(mod_list::pill(rec_status, status_bg, status_fg, cx))
+                        .child(mod_list::pill(rec_status, status_bg, status_fg))
                         .when(clickable, |this| {
                             this.child(
                                 Icon::new(IconName::ChevronRight)
@@ -851,7 +844,6 @@ pub fn render_inspector(
                                                         "Backup",
                                                         p.badge_neutral_bg,
                                                         p.badge_neutral_fg,
-                                                        cx,
                                                     ))
                                                 })
                                                 .when(file.preserve, |this| {
@@ -859,7 +851,6 @@ pub fn render_inspector(
                                                         "Preserved",
                                                         p.badge_neutral_bg,
                                                         p.badge_neutral_fg,
-                                                        cx,
                                                     ))
                                                 })
                                                 .when(file.preserved_on_disable, |this| {
@@ -867,7 +858,6 @@ pub fn render_inspector(
                                                         "Kept on disable",
                                                         p.badge_warning_bg,
                                                         p.badge_warning_fg,
-                                                        cx,
                                                     ))
                                                 }),
                                         )

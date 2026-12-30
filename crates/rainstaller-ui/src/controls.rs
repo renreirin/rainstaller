@@ -38,7 +38,7 @@ pub enum StateTone {
     Neutral,
 }
 
-/// Lighten by 8% for Fluent accent/danger hover (matches Argus `brighter`).
+/// Lighten by 8% for Fluent 2 accent/danger hover.
 pub fn brighter(color: Hsla) -> Hsla {
     Hsla {
         l: (color.l * 1.08).min(1.0),
@@ -142,7 +142,7 @@ pub fn dialog_footer(p: &ShellPalette) -> Div {
         .rounded_b(theme::RADIUS_SURFACE)
 }
 
-/// Two-layer dialog shadow matching Argus `flyout_shadow`.
+/// Two-layer Fluent 2 dialog shadow.
 pub fn flyout_shadow(dark: bool) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
@@ -162,7 +162,7 @@ pub fn flyout_shadow(dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
-/// Shadow-free tooltip matching Argus to avoid halo artifacts over Mica.
+/// Shadow-free Fluent 2 tooltip to avoid halo artifacts over Mica.
 pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
     let mut tip = Tooltip::new(text.into())
         .shadow_none()
@@ -174,7 +174,7 @@ pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App)
     tip.build(window, cx)
 }
 
-/// Indeterminate circular progress ring matching Argus `spinner`.
+/// Indeterminate circular Fluent 2 progress ring.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
     let track = color.opacity(0.22);
     div()
@@ -224,7 +224,7 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// Standard 32px Fluent button matching Argus `Desktop::btn`.
+/// Standard 32px Fluent 2 button.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -246,7 +246,7 @@ pub fn button(
     )
 }
 
-/// Compact 24px Fluent button matching Argus `Desktop::btn_small`.
+/// Compact 24px Fluent 2 button.
 pub fn button_small(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -349,7 +349,7 @@ fn button_face(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// Argus 40×20px Fluent toggle switch with growing/stretching thumb.
+/// 40×20px Fluent 2 toggle switch with growing/stretching thumb.
 pub fn switch(
     id: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
@@ -427,7 +427,7 @@ pub fn switch(
         .into_any_element()
 }
 
-/// Argus settings toggle: muted `"On"` / `"Off"` label beside `switch`.
+/// Fluent 2 settings toggle: muted `"On"` / `"Off"` label beside `switch`.
 pub fn toggle(
     id: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
@@ -457,7 +457,7 @@ pub fn toggle(
         .into_any_element()
 }
 
-/// Argus 32px Fluent text box wrapper with bottom bevel and 2px focus accent bar.
+/// 32px Fluent 2 text box wrapper with bottom bevel and 2px focus accent bar.
 pub fn text_field(
     state: &Entity<InputState>,
     input: Input,
@@ -493,7 +493,7 @@ pub fn text_field(
         .when(focused, |d| d.child(accent_edge(p.accent, px(2.0))))
 }
 
-/// Argus 32px Fluent search box with active-filter accent tint and `/` keycap hint.
+/// 32px Fluent 2 search box with active-filter accent tint and `/` keycap hint.
 pub fn search_field(state: &Entity<InputState>, window: &Window, cx: &App) -> Div {
     let p = theme::shell_palette(cx);
     let st = state.read(cx);
@@ -566,7 +566,7 @@ pub fn search_field(state: &Entity<InputState>, window: &Window, cx: &App) -> Di
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// Argus raised capsule state pill (`26px`, dot or spinner).
+/// Raised Fluent 2 capsule state pill (`26px`, dot or spinner).
 pub fn state_pill(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
