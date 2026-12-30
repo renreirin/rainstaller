@@ -164,6 +164,27 @@ pub fn flyout_shadow(dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// Leftward two-layer Fluent 2 elevation shadow for the overlay inspector drawer.
+pub fn overlay_inspector_shadow(dark: bool, progress: f32) -> Vec<BoxShadow> {
+    let scale = progress.clamp(0.0, 1.0).powi(2);
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, (if dark { 0.42 } else { 0.14 }) * scale),
+            offset: point(px(-6.0), px(0.0)),
+            blur_radius: px(if dark { 24.0 } else { 20.0 }),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, (if dark { 0.25 } else { 0.06 }) * scale),
+            offset: point(px(-2.0), px(0.0)),
+            blur_radius: px(if dark { 8.0 } else { 6.0 }),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
+}
+
 /// Shadow-free Fluent 2 tooltip to avoid halo artifacts over Mica.
 pub fn tooltip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
     let mut tip = Tooltip::new(text.into())
