@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    App, BoxShadow, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
+    base::Button as BaseButton,
     component::{Icon, Sizable as _, Size, h_flex, progress::Progress, v_flex},
-    div,
+    div, point,
     prelude::FluentBuilder as _,
-    px,
+    px, relative,
 };
 use rainstaller_core::{APP_VERSION, AppUpdateStatus, VerifyResult};
 
@@ -282,14 +283,37 @@ pub(super) fn render_about_card(ctx: &CardContext<'_>) -> impl IntoElement {
         })
 }
 
-pub(super) fn render_deps_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl IntoElement> {
+/// Inset 2px Fluent 2 focus ring so edge-to-edge rows inside `overflow_hidden()` cards aren't clipped.
+fn inset_focus_ring(color: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: true,
+    }]
+}
+
+pub(super) fn files_toggle_aria_label(file_count: usize, expanded: bool) -> String {
+    let verb = if expanded { "Collapse" } else { "Expand" };
+    let noun = if file_count == 1 { "file" } else { "files" };
+    format!("{verb} deployed files ({file_count} {noun})")
+}
+
+fn render_related_mods_card(
+    ctx: &CardContext<'_>,
+    heading: &'static str,
+    id_prefix: &'static str,
+    ids: &[String],
+    cx: &App,
+) -> Option<impl IntoElement> {
     let item = ctx.item;
     let p = ctx.p;
     let hover = p.hover;
     let press = p.press;
+    let accent = p.accent;
 
-    (!item.requires.is_empty()).then(|| {
-        let dep_count = item.requires.len();
+    (!ids.is_empty()).then(|| {
         v_flex()
             .rounded(theme::RADIUS_CARD)
             .bg(p.layer)
@@ -309,18 +333,18 @@ pub(super) fn render_deps_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl I
                             .text_size(px(12.0))
                             .font_weight(theme::LABEL_WEIGHT)
                             .text_color(p.muted)
-                            .child("Dependencies"),
+                            .child(heading),
                     )
                     .child(mod_list::mono_pill(
-                        dep_count.to_string(),
+                        ids.len().to_string(),
                         p.badge_neutral_bg,
                         p.badge_neutral_fg,
                         cx,
                     )),
             )
-            .children(item.requires.iter().enumerate().map(|(ix, dep_id)| {
-                let resolved = ctx.dep_lookup.get(dep_id);
-                let (dep_name, dep_status, status_bg, status_fg, dep_icon, clickable) =
+            .children(ids.iter().enumerate().map(|(ix, related_id)| {
+                let resolved = ctx.dep_lookup.get(related_id);
+                let (related_name, related_status, status_bg, status_fg, related_icon, clickable) =
                     match resolved {
                         Some(m) if m.enabled => (
                             m.name.clone(),
@@ -347,7 +371,7 @@ pub(super) fn render_deps_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl I
                             true,
                         ),
                         None => (
-                            dep_id.clone(),
+                            related_id.clone(),
                             "Not in catalog",
                             p.badge_neutral_bg,
                             p.badge_neutral_fg,
@@ -355,213 +379,93 @@ pub(super) fn render_deps_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl I
                             false,
                         ),
                     };
-                let dep_view = ctx.view.clone();
-                let target_id = dep_id.clone();
-
-                let mut row = h_flex()
-                    .id(SharedString::from(format!(
-                        "insp-dep-{}-{}",
-                        item.id, dep_id
-                    )))
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(10.0))
+                let row_id = SharedString::from(format!("{id_prefix}-{}-{related_id}", item.id));
+                let aria = format!("Inspect {related_name}, {related_status}");
+                let left = h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap(px(10.0))
                     .items_center()
-                    .justify_between()
-                    .when(ix > 0, |this| this.border_t_1().border_color(p.stroke));
+                    .child(
+                        Icon::new(related_icon)
+                            .size(px(14.0))
+                            .flex_shrink_0()
+                            .text_color(p.muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.ink)
+                            .child(related_name),
+                    );
+                let right = h_flex()
+                    .gap(px(6.0))
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(mod_list::pill(related_status, status_bg, status_fg))
+                    .when(clickable, |this| {
+                        this.child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(13.0))
+                                .text_color(p.faint),
+                        )
+                    });
 
                 if clickable {
-                    row = row
+                    let target_view = ctx.view.clone();
+                    let target_id = related_id.clone();
+                    BaseButton::new(row_id)
+                        .accessibility_label(aria)
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .gap(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .line_height(relative(4.0 / 3.0))
+                        .when(ix > 0, |this| this.border_t_1().border_color(p.stroke))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(press))
+                        .focus_visible(move |s| s.shadow(inset_focus_ring(accent)))
                         .on_click(move |_, _, cx| {
                             let target_id = target_id.clone();
-                            dep_view.update(cx, |this, cx| {
+                            target_view.update(cx, |this, cx| {
                                 this.select_mod(target_id, cx);
                             });
-                        });
-                }
-
-                row.child(
+                        })
+                        .child(left)
+                        .child(right)
+                        .into_any_element()
+                } else {
                     h_flex()
-                        .flex_1()
-                        .min_w_0()
+                        .id(row_id)
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
                         .gap(px(10.0))
                         .items_center()
-                        .child(
-                            Icon::new(dep_icon)
-                                .size(px(14.0))
-                                .flex_shrink_0()
-                                .text_color(p.muted),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.0))
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .text_color(p.ink)
-                                .child(dep_name),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(6.0))
-                        .items_center()
-                        .flex_shrink_0()
-                        .child(mod_list::pill(dep_status, status_bg, status_fg))
-                        .when(clickable, |this| {
-                            this.child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(px(13.0))
-                                    .text_color(p.faint),
-                            )
-                        }),
-                )
+                        .justify_between()
+                        .when(ix > 0, |this| this.border_t_1().border_color(p.stroke))
+                        .child(left)
+                        .child(right)
+                        .into_any_element()
+                }
             }))
     })
 }
 
-pub(super) fn render_recommends_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl IntoElement> {
-    let item = ctx.item;
-    let p = ctx.p;
-    let hover = p.hover;
-    let press = p.press;
+pub(super) fn render_deps_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl IntoElement> {
+    render_related_mods_card(ctx, "Dependencies", "insp-dep", &ctx.item.requires, cx)
+}
 
-    (!item.recommends.is_empty()).then(|| {
-        v_flex()
-            .rounded(theme::RADIUS_CARD)
-            .bg(p.layer)
-            .border_1()
-            .border_color(p.stroke)
-            .overflow_hidden()
-            .child(
-                h_flex()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(p.stroke)
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .text_color(p.muted)
-                            .child("Recommended"),
-                    )
-                    .child(mod_list::mono_pill(
-                        item.recommends.len().to_string(),
-                        p.badge_neutral_bg,
-                        p.badge_neutral_fg,
-                        cx,
-                    )),
-            )
-            .children(item.recommends.iter().enumerate().map(|(ix, rec_id)| {
-                let resolved = ctx.dep_lookup.get(rec_id);
-                let (rec_name, rec_status, status_bg, status_fg, rec_icon, clickable) =
-                    match resolved {
-                        Some(m) if m.enabled => (
-                            m.name.clone(),
-                            "Enabled",
-                            p.badge_success_bg,
-                            p.badge_success_fg,
-                            mod_list::role_icon(m.role.as_deref()),
-                            true,
-                        ),
-                        Some(m) if m.installed.is_some() => (
-                            m.name.clone(),
-                            "Disabled",
-                            p.badge_warning_bg,
-                            p.badge_warning_fg,
-                            mod_list::role_icon(m.role.as_deref()),
-                            true,
-                        ),
-                        Some(m) => (
-                            m.name.clone(),
-                            "Not installed",
-                            p.badge_neutral_bg,
-                            p.badge_neutral_fg,
-                            mod_list::role_icon(m.role.as_deref()),
-                            true,
-                        ),
-                        None => (
-                            rec_id.clone(),
-                            "Not in catalog",
-                            p.badge_neutral_bg,
-                            p.badge_neutral_fg,
-                            IconName::Puzzle,
-                            false,
-                        ),
-                    };
-                let rec_view = ctx.view.clone();
-                let target_id = rec_id.clone();
-                let mut row = h_flex()
-                    .id(SharedString::from(format!(
-                        "insp-rec-{}-{}",
-                        item.id, rec_id
-                    )))
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .gap(px(10.0))
-                    .items_center()
-                    .justify_between()
-                    .when(ix > 0, |this| this.border_t_1().border_color(p.stroke));
-                if clickable {
-                    row = row
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .active(move |s| s.bg(press))
-                        .on_click(move |_, _, cx| {
-                            let target_id = target_id.clone();
-                            rec_view.update(cx, |this, cx| {
-                                this.select_mod(target_id, cx);
-                            });
-                        });
-                }
-                row.child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(10.0))
-                        .items_center()
-                        .child(
-                            Icon::new(rec_icon)
-                                .size(px(14.0))
-                                .flex_shrink_0()
-                                .text_color(p.muted),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.0))
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .text_color(p.ink)
-                                .child(rec_name),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(6.0))
-                        .items_center()
-                        .flex_shrink_0()
-                        .child(mod_list::pill(rec_status, status_bg, status_fg))
-                        .when(clickable, |this| {
-                            this.child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(px(13.0))
-                                    .text_color(p.faint),
-                            )
-                        }),
-                )
-            }))
-    })
+pub(super) fn render_recommends_card(ctx: &CardContext<'_>, cx: &App) -> Option<impl IntoElement> {
+    render_related_mods_card(ctx, "Recommended", "insp-rec", &ctx.item.recommends, cx)
 }
 
 pub(super) fn render_app_update_banner(
@@ -648,6 +552,7 @@ pub(super) fn render_conflicts_banner(ctx: &CardContext<'_>) -> Option<impl Into
     let p = ctx.p;
     let hover = p.hover;
     let press = p.press;
+    let accent = p.accent;
 
     (!item.active_conflicts.is_empty()).then(|| {
         let count = item.active_conflicts.len();
@@ -700,12 +605,86 @@ pub(super) fn render_conflicts_banner(ctx: &CardContext<'_>) -> Option<impl Into
                 let disable_view = ctx.view.clone();
                 let disable_gid = item.game_id.clone();
                 let disable_mid = conflict_id.clone();
+                let inspect_row_id =
+                    SharedString::from(format!("insp-conflict-{}-{}", item.id, conflict_id));
+                let name_el = div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .text_color(p.ink)
+                    .child(name);
 
-                let mut row = h_flex()
-                    .id(SharedString::from(format!(
-                        "insp-conflict-{}-{}",
+                let inspect_el = if clickable {
+                    BaseButton::new(inspect_row_id)
+                        .accessibility_label(inspect_tip.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .line_height(relative(4.0 / 3.0))
+                        .rounded(theme::RADIUS_CONTROL)
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .ml(px(-6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(press))
+                        .focus_visible(move |s| s.shadow(inset_focus_ring(accent)))
+                        .tooltip(move |window, cx| {
+                            controls::tooltip(inspect_tip.clone(), window, cx)
+                        })
+                        .on_click(move |_, _, cx| {
+                            let target_id = inspect_id.clone();
+                            inspect_view.update(cx, |this, cx| this.select_mod(target_id, cx));
+                        })
+                        .child(name_el)
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(12.0))
+                                .flex_shrink_0()
+                                .text_color(p.faint),
+                        )
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .id(inspect_row_id)
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(name_el)
+                        .into_any_element()
+                };
+
+                let disable_btn = controls::button_small(
+                    SharedString::from(format!(
+                        "insp-conflict-disable-{}-{}",
                         item.id, conflict_id
-                    )))
+                    )),
+                    "Disable",
+                    None,
+                    Tone::Plain,
+                    false,
+                    ctx.game_locked,
+                    p,
+                )
+                .flex_shrink_0()
+                .when_some(disable_tip, |b, tip| {
+                    b.tooltip(move |window, cx| controls::tooltip(tip, window, cx))
+                })
+                .on_click(move |_, _, cx| {
+                    let gid = disable_gid.clone();
+                    let mid = disable_mid.clone();
+                    disable_view.update(cx, |this, cx| {
+                        this.toggle_mod(gid, mid, false, false, cx);
+                    });
+                });
+
+                h_flex()
                     .w_full()
                     .px(px(14.0))
                     .py(px(8.0))
@@ -713,82 +692,9 @@ pub(super) fn render_conflicts_banner(ctx: &CardContext<'_>) -> Option<impl Into
                     .items_center()
                     .justify_between()
                     .border_t_1()
-                    .border_color(p.banner_danger_border);
-
-                if clickable {
-                    row = row
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .active(move |s| s.bg(press))
-                        .tooltip(move |window, cx| {
-                            controls::tooltip(inspect_tip.clone(), window, cx)
-                        })
-                        .on_click(move |_, _, cx| {
-                            let target_id = inspect_id.clone();
-                            inspect_view.update(cx, |this, cx| this.select_mod(target_id, cx));
-                        });
-                }
-
-                row.child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(6.0))
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.0))
-                                .font_weight(theme::LABEL_WEIGHT)
-                                .text_color(p.ink)
-                                .child(name),
-                        )
-                        .when(clickable, |this| {
-                            this.child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(px(12.0))
-                                    .flex_shrink_0()
-                                    .text_color(p.faint),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "insp-conflict-disable-wrap-{}-{}",
-                            item.id, conflict_id
-                        )))
-                        .flex_shrink_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            controls::button_small(
-                                SharedString::from(format!(
-                                    "insp-conflict-disable-{}-{}",
-                                    item.id, conflict_id
-                                )),
-                                "Disable",
-                                None,
-                                Tone::Plain,
-                                false,
-                                ctx.game_locked,
-                                p,
-                            )
-                            .when_some(disable_tip, |b, tip| {
-                                b.tooltip(move |window, cx| controls::tooltip(tip, window, cx))
-                            })
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                let gid = disable_gid.clone();
-                                let mid = disable_mid.clone();
-                                disable_view.update(cx, |this, cx| {
-                                    this.toggle_mod(gid, mid, false, false, cx);
-                                });
-                            }),
-                        ),
-                )
+                    .border_color(p.banner_danger_border)
+                    .child(inspect_el)
+                    .child(disable_btn)
             }))
     })
 }
@@ -803,6 +709,7 @@ pub(super) fn render_files_card(
     let p = ctx.p;
     let hover = p.hover;
     let press = p.press;
+    let accent = p.accent;
     let is_installed = item.installed.is_some();
     let files = item
         .installed
@@ -819,16 +726,20 @@ pub(super) fn render_files_card(
             .border_color(p.stroke)
             .overflow_hidden()
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("insp-files-toggle-{}", item.id)))
+                BaseButton::new(SharedString::from(format!("insp-files-toggle-{}", item.id)))
+                    .accessibility_label(files_toggle_aria_label(files.len(), files_open))
+                    .aria_expanded(files_open)
                     .w_full()
                     .px(px(14.0))
                     .py(px(10.0))
+                    .flex()
                     .justify_between()
                     .items_center()
+                    .line_height(relative(4.0 / 3.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(press))
+                    .focus_visible(move |s| s.shadow(inset_focus_ring(accent)))
                     .on_click(move |_, _, cx| {
                         files_toggle_view.update(cx, |this, cx| {
                             this.toggle_inspector_files(cx);

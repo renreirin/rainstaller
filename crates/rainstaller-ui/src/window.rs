@@ -33,8 +33,9 @@ use crate::{
     loadout_dialog, menus, mod_list, mod_toolbar, platform_win, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
-        GlobalShortcutInput, ModListDown, ModListInspect, ModListToggle, ModListUp, ModRowKeyInput,
-        OpenHome, OpenSettings, OpsModel, PlayActiveGame, QuickSearch, RefreshCatalog, SelectGame1,
+        GlobalShortcutInput, ModListDown, ModListEnd, ModListHome, ModListInspect, ModListNavKey,
+        ModListPageDown, ModListPageUp, ModListToggle, ModListUp, ModRowKeyInput, OpenHome,
+        OpenSettings, OpsModel, PlayActiveGame, QuickSearch, RefreshCatalog, SelectGame1,
         SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7, SelectGame8,
         SelectGame9, ToggleSidebar, UpdateDialogMode, UpdatedLaunchOutcome, WorkspaceView,
     },
@@ -1101,6 +1102,18 @@ impl Render for RainstallerWindow {
             }))
             .on_action(cx.listener(|this, _: &ModListDown, window, cx| {
                 this.dispatch_mod_row_key(ModRowKeyInput::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListHome, window, cx| {
+                this.dispatch_mod_list_nav_key(ModListNavKey::Home, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListEnd, window, cx| {
+                this.dispatch_mod_list_nav_key(ModListNavKey::End, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListPageUp, window, cx| {
+                this.dispatch_mod_list_nav_key(ModListNavKey::PageUp, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ModListPageDown, window, cx| {
+                this.dispatch_mod_list_nav_key(ModListNavKey::PageDown, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ModListToggle, window, cx| {
                 this.dispatch_mod_row_key(ModRowKeyInput::Space, window, cx);

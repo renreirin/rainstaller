@@ -14,7 +14,10 @@ use rainstaller_core::{ConfigPatch, WindowBounds as CoreWindowBounds};
 
 use crate::{
     bridge, inspector, menus, mod_list, motion, platform_win, sidebar,
-    state::{self, GlobalShortcutAction, GlobalShortcutInput, ModRowKeyAction, ModRowKeyInput},
+    state::{
+        self, GlobalShortcutAction, GlobalShortcutInput, ModListNavKey, ModRowKeyAction,
+        ModRowKeyInput,
+    },
     theme::{self, BackdropMode, ThemePreference},
     toasts::Toast,
 };
@@ -378,6 +381,65 @@ impl RainstallerWindow {
                 self.open_inspector_for_mod(mod_id, true, cx);
             }
             None => {
+                cx.propagate();
+            }
+        }
+    }
+
+    fn mod_list_page_stride(&self) -> usize {
+        let state = self.list_scroll.0.borrow();
+        let viewport_h = f32::from(state.base_handle.bounds().size.height);
+        let item_h = state
+            .last_item_size
+            .map(|s| f32::from(s.item.height))
+            .unwrap_or_else(|| f32::from(mod_list::MOD_ROW_HEIGHT));
+        state::compute_mod_list_page_stride(viewport_h, item_h)
+    }
+
+    pub(super) fn dispatch_mod_list_nav_key(
+        &mut self,
+        key: ModListNavKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog_open = self.is_dialog_open(window, cx) || self.active_context_menu.is_some();
+        let root_focused = self.focus_handle.is_focused(window);
+        let text_input_focused = self.is_text_input_focused(window, cx);
+        let page_stride = self.mod_list_page_stride();
+        let action = {
+            let app = self.app.read(cx);
+            let overlay_blocking = state::mod_row_keys_blocked(
+                dialog_open,
+                app.inspector_open && app.has_selected_mod(),
+                self.is_inspector_overlay(window),
+            );
+            let visible_ids = app.visible_mod_ids_for_active_game();
+            state::resolve_mod_list_nav_key(
+                key,
+                app.active_view,
+                root_focused,
+                text_input_focused,
+                overlay_blocking,
+                &visible_ids,
+                app.focused_mod_id.as_deref(),
+                page_stride,
+            )
+        };
+        match action {
+            Some(ModRowKeyAction::MoveFocus { mod_id, index }) => {
+                self.app.update(cx, |app, cx| {
+                    app.focused_mod_id = Some(mod_id);
+                    app.keyboard_nav_active = true;
+                    cx.notify();
+                });
+                let strategy = match key {
+                    ModListNavKey::Home => ScrollStrategy::Top,
+                    ModListNavKey::End => ScrollStrategy::Bottom,
+                    ModListNavKey::PageUp | ModListNavKey::PageDown => ScrollStrategy::Nearest,
+                };
+                self.list_scroll.scroll_to_item(index, strategy);
+            }
+            _ => {
                 cx.propagate();
             }
         }

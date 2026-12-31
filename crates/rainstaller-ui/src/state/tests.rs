@@ -2412,3 +2412,318 @@ fn select_game_and_reset_mod_filters_clear_active_facets() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resolve_mod_list_nav_key_handles_empty_single_and_stride_clamping() {
+    let empty: Vec<String> = Vec::new();
+    for key in [
+        ModListNavKey::Home,
+        ModListNavKey::End,
+        ModListNavKey::PageUp,
+        ModListNavKey::PageDown,
+    ] {
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Game,
+                true,
+                false,
+                false,
+                &empty,
+                None,
+                4
+            ),
+            None
+        );
+    }
+
+    let single: Vec<String> = vec!["only".into()];
+    for key in [
+        ModListNavKey::Home,
+        ModListNavKey::End,
+        ModListNavKey::PageUp,
+        ModListNavKey::PageDown,
+    ] {
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Game,
+                true,
+                false,
+                false,
+                &single,
+                Some("only"),
+                4
+            ),
+            Some(ModRowKeyAction::MoveFocus {
+                mod_id: "only".into(),
+                index: 0,
+            })
+        );
+    }
+
+    let ids: Vec<String> = (0..12).map(|i| format!("m{i}")).collect();
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::Home,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            Some("m7"),
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m0".into(),
+            index: 0,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::End,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            None,
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m11".into(),
+            index: 11,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageDown,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            Some("m2"),
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m6".into(),
+            index: 6,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageDown,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            Some("m9"),
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m11".into(),
+            index: 11,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageDown,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            None,
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m4".into(),
+            index: 4,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageUp,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            Some("m6"),
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m2".into(),
+            index: 2,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageUp,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            Some("m2"),
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m0".into(),
+            index: 0,
+        })
+    );
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageUp,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            None,
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m0".into(),
+            index: 0,
+        })
+    );
+    // Zero stride clamps to 1 rather than stalling in place.
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::PageDown,
+            WorkspaceView::Game,
+            true,
+            false,
+            false,
+            &ids,
+            Some("m2"),
+            0
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "m3".into(),
+            index: 3,
+        })
+    );
+}
+
+#[test]
+fn resolve_mod_list_nav_key_gates_on_root_focus_view_input_and_overlay() {
+    let ids: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+    for key in [
+        ModListNavKey::Home,
+        ModListNavKey::End,
+        ModListNavKey::PageUp,
+        ModListNavKey::PageDown,
+    ] {
+        // Non-root focus (Tab-focused control or inspector) passes through.
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Game,
+                false,
+                false,
+                false,
+                &ids,
+                Some("b"),
+                4
+            ),
+            None
+        );
+        // Active text input passes through.
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Game,
+                true,
+                true,
+                false,
+                &ids,
+                Some("b"),
+                4
+            ),
+            None
+        );
+        // Overlay drawer / modal / flyout blocks jump navigation.
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Game,
+                true,
+                false,
+                mod_row_keys_blocked(false, true, true),
+                &ids,
+                Some("b"),
+                4
+            ),
+            None
+        );
+        // Non-game views never hijack Home/End/Page keys.
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Home,
+                true,
+                false,
+                false,
+                &ids,
+                Some("b"),
+                4
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_mod_list_nav_key(
+                key,
+                WorkspaceView::Settings,
+                true,
+                false,
+                false,
+                &ids,
+                Some("b"),
+                4
+            ),
+            None
+        );
+    }
+
+    // Side-by-side inspector with root focus remains navigable.
+    assert_eq!(
+        resolve_mod_list_nav_key(
+            ModListNavKey::End,
+            WorkspaceView::Game,
+            true,
+            false,
+            mod_row_keys_blocked(false, true, false),
+            &ids,
+            Some("a"),
+            4
+        ),
+        Some(ModRowKeyAction::MoveFocus {
+            mod_id: "c".into(),
+            index: 2,
+        })
+    );
+}
+
+#[test]
+fn compute_mod_list_page_stride_derives_visible_rows_or_default() {
+    assert_eq!(compute_mod_list_page_stride(592.0, 74.0), 8);
+    assert_eq!(compute_mod_list_page_stride(900.0, 74.0), 12);
+    assert_eq!(compute_mod_list_page_stride(40.0, 74.0), 1);
+    assert_eq!(
+        compute_mod_list_page_stride(0.0, 74.0),
+        DEFAULT_MOD_LIST_PAGE_STRIDE
+    );
+    assert_eq!(
+        compute_mod_list_page_stride(f32::NAN, 74.0),
+        DEFAULT_MOD_LIST_PAGE_STRIDE
+    );
+    assert_eq!(
+        compute_mod_list_page_stride(600.0, 0.0),
+        DEFAULT_MOD_LIST_PAGE_STRIDE
+    );
+}

@@ -25,6 +25,10 @@ gpui_kit::actions!(
         SelectGame9,
         ModListUp,
         ModListDown,
+        ModListHome,
+        ModListEnd,
+        ModListPageUp,
+        ModListPageDown,
         ModListToggle,
         ModListInspect,
     ]
@@ -78,6 +82,26 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new(
             "down",
             ModListDown,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "home",
+            ModListHome,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "end",
+            ModListEnd,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "pageup",
+            ModListPageUp,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "pagedown",
+            ModListPageDown,
             Some("Rainstaller && !Input && !FlyoutMenu"),
         ),
         KeyBinding::new(
@@ -227,4 +251,66 @@ pub fn resolve_mod_row_key(
             Some(ModRowKeyAction::Inspect(mod_id))
         }
     }
+}
+
+pub const DEFAULT_MOD_LIST_PAGE_STRIDE: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModListNavKey {
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+pub fn compute_mod_list_page_stride(viewport_height: f32, row_height: f32) -> usize {
+    if !viewport_height.is_finite()
+        || !row_height.is_finite()
+        || viewport_height <= 0.0
+        || row_height <= 0.0
+    {
+        return DEFAULT_MOD_LIST_PAGE_STRIDE;
+    }
+    ((viewport_height / row_height).floor() as usize).max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_mod_list_nav_key(
+    key: ModListNavKey,
+    active_view: WorkspaceView,
+    root_focused: bool,
+    text_input_focused: bool,
+    overlay_blocking: bool,
+    visible_ids: &[String],
+    current_focused: Option<&str>,
+    page_stride: usize,
+) -> Option<ModRowKeyAction> {
+    if active_view != WorkspaceView::Game
+        || !root_focused
+        || text_input_focused
+        || overlay_blocking
+        || visible_ids.is_empty()
+    {
+        return None;
+    }
+    let last = visible_ids.len() - 1;
+    let stride = page_stride.max(1) as isize;
+    let current_ix = current_focused.and_then(|id| visible_ids.iter().position(|v| v == id));
+    let next_ix = match key {
+        ModListNavKey::Home => 0,
+        ModListNavKey::End => last,
+        ModListNavKey::PageUp => match current_ix {
+            Some(ix) => (ix as isize - stride).clamp(0, last as isize) as usize,
+            None => 0,
+        },
+        ModListNavKey::PageDown => match current_ix {
+            Some(ix) => (ix as isize + stride).clamp(0, last as isize) as usize,
+            None => (stride as usize).min(last),
+        },
+    };
+    let mod_id = visible_ids.get(next_ix)?.clone();
+    Some(ModRowKeyAction::MoveFocus {
+        mod_id,
+        index: next_ix,
+    })
 }
