@@ -770,6 +770,10 @@ mod tests {
             src.contains(".aria_expanded(files_open)"),
             "insp-files-toggle-* must expose aria_expanded(files_open)"
         );
+        assert!(
+            src.contains("MotionReveal::new("),
+            "insp-files-toggle-* body must use MotionReveal for clipped height reveal"
+        );
         for prefix in [
             "insp-dep",
             "insp-rec",

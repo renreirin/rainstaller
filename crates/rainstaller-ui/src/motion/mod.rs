@@ -1,21 +1,41 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App,
+    App, Styled, Window,
     base::{Easing, Spring, Transition},
     component::Theme,
-    rems,
+    px, rems,
 };
 
 use crate::{platform_win, theme};
 
+/// Unified Fluent 2 motion durations (ms).
+#[allow(dead_code)]
+pub const FAST_MS: u64 = 120;
+pub const MENU_MS: u64 = 150;
+pub const BASE_MS: u64 = 180;
+pub const SLOW_MS: u64 = 250;
+#[allow(dead_code)]
+pub const EXIT_MS: u64 = 120;
+
+/// Fluent 2 entrance travel distances (px) and Home card stagger timings (ms).
+pub const NUDGE_PX: f32 = 4.0;
+pub const SLIDE_PX: f32 = 8.0;
+pub const HOME_STAGGER_STEP_MS: u64 = 40;
+pub const HOME_STAGGER_CAP_MS: u64 = 240;
+
 /// Fluent 2 motion timings (medium and slow durations).
 pub const MOTION_MED_MS: u64 = 167;
-pub const MOTION_SLOW_MS: u64 = 250;
+pub const MOTION_SLOW_MS: u64 = SLOW_MS;
 
 /// CSS cubic-bezier timing function sampled at `t` (24-step bisection).
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
     let curve = |a: f32, b: f32, s: f32| {
         let u = 1.0 - s;
         3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
@@ -45,6 +65,92 @@ pub fn ease_in(t: f32) -> f32 {
 /// Fluent curve for things moving between two places (pill, nav indicator, switch thumb).
 pub fn ease_move(t: f32) -> f32 {
     bezier(0.33, 0.0, 0.1, 1.0, t)
+}
+
+/// Unclamped overshoot curve (`0.34, 1.56, 0.64, 1.0`) for expressive accents.
+#[allow(dead_code)]
+pub fn ease_overshoot(t: f32) -> f32 {
+    bezier(0.34, 1.56, 0.64, 1.0, t)
+}
+
+/// Stagger delay for Home card `index`, capped at `HOME_STAGGER_CAP_MS` (`240ms`).
+pub const fn stagger_delay_ms(index: usize) -> u64 {
+    let raw = (index as u64).saturating_mul(HOME_STAGGER_STEP_MS);
+    if raw > HOME_STAGGER_CAP_MS {
+        HOME_STAGGER_CAP_MS
+    } else {
+        raw
+    }
+}
+
+/// Anti-replay entrance cue that animates only after `fire` and stops once settled.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MotionCue {
+    serial: u64,
+    fired_at: Option<Instant>,
+}
+
+impl MotionCue {
+    pub const fn new() -> Self {
+        Self {
+            serial: 0,
+            fired_at: None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    pub fn fire(&mut self, now: Instant) {
+        self.serial = self.serial.wrapping_add(1);
+        self.fired_at = Some(now);
+    }
+
+    pub fn sample(
+        &self,
+        now: Instant,
+        duration: Duration,
+        delay: Duration,
+        reduced: bool,
+    ) -> (f32, bool) {
+        if reduced {
+            return (1.0, false);
+        }
+        let Some(fired_at) = self.fired_at else {
+            return (1.0, false);
+        };
+        let elapsed = now.saturating_duration_since(fired_at);
+        if elapsed < delay {
+            return (0.0, true);
+        }
+        let active = elapsed - delay;
+        if duration.is_zero() || active >= duration {
+            return (1.0, false);
+        }
+        let raw = (active.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+        (ease_out(raw), true)
+    }
+
+    pub fn apply_slide_fade<E: Styled>(
+        &self,
+        el: E,
+        duration: Duration,
+        delay: Duration,
+        slide_y_px: f32,
+        window: &mut Window,
+        cx: &App,
+    ) -> E {
+        let (eased, animating) = self.sample(Instant::now(), duration, delay, cx.reduce_motion());
+        if !animating {
+            return el;
+        }
+        window.request_animation_frame();
+        el.relative()
+            .top(px(slide_y_px * (1.0 - eased)))
+            .opacity(eased)
+    }
 }
 
 /// A transition of `ms` milliseconds on one of the Fluent curves above.
@@ -136,5 +242,84 @@ mod tests {
         assert!(!effective_reduce_motion(true, false));
         assert_eq!(MOTION_MED_MS, 167);
         assert_eq!(MOTION_SLOW_MS, 250);
+    }
+
+    #[test]
+    fn motion_cue_does_not_animate_before_fire_or_after_settle() {
+        let mut cue = MotionCue::new();
+        let t0 = std::time::Instant::now();
+        let dur = Duration::from_millis(BASE_MS);
+        let delay = Duration::from_millis(40);
+
+        assert_eq!(cue.serial(), 0);
+        assert_eq!(cue.sample(t0, dur, Duration::ZERO, false), (1.0, false));
+        assert_eq!(cue.sample(t0, dur, delay, false), (1.0, false));
+
+        cue.fire(t0);
+        assert_eq!(cue.serial(), 1);
+        assert_eq!(
+            cue.sample(t0 + delay + dur, dur, delay, false),
+            (1.0, false)
+        );
+        assert_eq!(
+            cue.sample(t0 + delay + dur + Duration::from_secs(5), dur, delay, false),
+            (1.0, false)
+        );
+    }
+
+    #[test]
+    fn motion_cue_snaps_immediately_when_reduced_motion_enabled() {
+        let mut cue = MotionCue::new();
+        let t0 = std::time::Instant::now();
+        let dur = Duration::from_millis(BASE_MS);
+        let delay = Duration::from_millis(80);
+        cue.fire(t0);
+
+        assert_eq!(cue.sample(t0, dur, Duration::ZERO, true), (1.0, false));
+        assert_eq!(cue.sample(t0, dur, delay, true), (1.0, false));
+    }
+
+    #[test]
+    fn motion_cue_respects_delay_and_caps_home_stagger_at_240ms() {
+        assert_eq!(stagger_delay_ms(0), 0);
+        assert_eq!(stagger_delay_ms(3), 120);
+        assert_eq!(stagger_delay_ms(6), 240);
+        assert_eq!(stagger_delay_ms(12), 240);
+
+        let mut cue = MotionCue::new();
+        let t0 = std::time::Instant::now();
+        let dur = Duration::from_millis(BASE_MS);
+        let delay = Duration::from_millis(stagger_delay_ms(3));
+        cue.fire(t0);
+
+        assert_eq!(cue.sample(t0, dur, delay, false), (0.0, true));
+        assert_eq!(
+            cue.sample(t0 + Duration::from_millis(119), dur, delay, false),
+            (0.0, true)
+        );
+
+        let mut prev = -0.001_f32;
+        for step in 1..10 {
+            let offset = Duration::from_millis(BASE_MS * step / 10);
+            let (val, animating) = cue.sample(t0 + delay + offset, dur, delay, false);
+            assert!(animating, "expected animating at step {step}");
+            assert!(val > prev && val < 1.0, "step {step}: {val} vs {prev}");
+            prev = val;
+        }
+
+        assert_eq!(
+            cue.sample(t0 + delay + dur, dur, delay, false),
+            (1.0, false)
+        );
+    }
+
+    #[test]
+    fn ease_overshoot_peaks_above_one_and_settles_at_one() {
+        assert_eq!(ease_overshoot(0.0), 0.0);
+        assert_eq!(ease_overshoot(1.0), 1.0);
+        let peak = (1..20)
+            .map(|step| ease_overshoot(step as f32 / 20.0))
+            .fold(0.0_f32, f32::max);
+        assert!(peak > 1.0, "expected overshoot peak > 1.0, got {peak}");
     }
 }

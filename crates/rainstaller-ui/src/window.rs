@@ -10,7 +10,7 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Point, Render,
-    Styled as _, StyledImage as _, Subscription, Task, UniformListScrollHandle, Window,
+    Styled, StyledImage as _, Subscription, Task, UniformListScrollHandle, Window,
     component::{
         WindowExt as _,
         dialog::DialogId,
@@ -30,7 +30,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge, caption, controls, game_header, home, inspector,
-    loadout_dialog, menus, mod_list, mod_toolbar, platform_win, settings, sidebar,
+    loadout_dialog, menus, mod_list, mod_toolbar, motion, platform_win, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutInput, ModListDown, ModListEnd, ModListHome, ModListInspect, ModListNavKey,
@@ -65,6 +65,8 @@ pub struct RainstallerWindow {
     home_card_focus: HashMap<String, FocusHandle>,
     pub inspector_files_open: bool,
     inspector_overlay: Option<bool>,
+    view_cue: motion::MotionCue,
+    home_cards_cue: motion::MotionCue,
     side_nav: sidebar::SideNav,
     side_width: f32,
     sidebar_drag: Option<(Point<Pixels>, f32)>,
@@ -621,6 +623,8 @@ impl RainstallerWindow {
             home_card_focus: HashMap::new(),
             inspector_files_open: false,
             inspector_overlay: None,
+            view_cue: motion::MotionCue::new(),
+            home_cards_cue: motion::MotionCue::new(),
             side_nav,
             side_width,
             sidebar_drag: None,
@@ -762,7 +766,7 @@ impl RainstallerWindow {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + Styled + use<> {
         let p = theme::shell_palette(cx);
         let view = cx.entity();
         let (counts, filtered) = {
@@ -957,6 +961,7 @@ impl RainstallerWindow {
             &self.app,
             &self.ops,
             &self.home_card_focus,
+            &self.home_cards_cue,
             window,
             cx,
         )
@@ -966,7 +971,7 @@ impl RainstallerWindow {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let view = cx.entity();
         settings::render_settings(
             view,
@@ -1006,9 +1011,32 @@ impl Render for RainstallerWindow {
 
         let content_body = match active_view {
             WorkspaceView::Home => self.render_home_workspace(window, cx).into_any_element(),
-            WorkspaceView::Game => self.render_game_workspace(window, cx).into_any_element(),
+            WorkspaceView::Game => self
+                .view_cue
+                .apply_slide_fade(
+                    self.render_game_workspace(window, cx),
+                    Duration::from_millis(motion::BASE_MS),
+                    Duration::ZERO,
+                    motion::SLIDE_PX,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
             WorkspaceView::Settings => self
-                .render_settings_workspace(window, cx)
+                .view_cue
+                .apply_slide_fade(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .size_full()
+                        .child(self.render_settings_workspace(window, cx)),
+                    Duration::from_millis(motion::BASE_MS),
+                    Duration::ZERO,
+                    motion::SLIDE_PX,
+                    window,
+                    cx,
+                )
                 .into_any_element(),
         };
 
@@ -1055,9 +1083,8 @@ impl Render for RainstallerWindow {
                 if this.is_dialog_open(window, cx) || this.active_context_menu.is_some() {
                     return;
                 }
-                this.app.update(cx, |app, cx| {
+                this.update_view_with_cue(cx, |app| {
                     app.active_view = WorkspaceView::Game;
-                    cx.notify();
                 });
                 this.search_input.focus_handle(cx).focus(window, cx);
             }))
@@ -1200,10 +1227,7 @@ impl Render for RainstallerWindow {
                     if this.catalog_url_input.focus_handle(cx).is_focused(window) {
                         this.focus_handle.focus(window, cx);
                     } else {
-                        this.app.update(cx, |app, cx| {
-                            app.active_view = WorkspaceView::Home;
-                            cx.notify();
-                        });
+                        this.open_home(cx);
                     }
                     return;
                 }

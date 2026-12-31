@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
+    time::Duration,
 };
 
 use gpui_kit::{
@@ -16,7 +17,7 @@ use rainstaller_core::GameState;
 
 use crate::{
     controls::{self, Tone},
-    game_header,
+    game_header, motion,
     state::{self, AppModel, GameFolderInfo, ModFilter, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -159,7 +160,8 @@ pub fn render_home(
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
     card_focus_handles: &HashMap<String, FocusHandle>,
-    _window: &mut Window,
+    home_cards_cue: &motion::MotionCue,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let (catalog_loading, catalog_error, attention, cards) = {
@@ -350,12 +352,14 @@ pub fn render_home(
         None
     };
 
+    let base_dur = Duration::from_millis(motion::BASE_MS);
     let layer = p.layer;
     let layer_strong = p.layer_strong;
     let stroke_strong = p.stroke_strong;
     let card_elements: Vec<_> = cards
         .into_iter()
-        .map(|card| {
+        .enumerate()
+        .map(|(idx, card)| {
             let game_id = card.id;
             let nav_id = game_id.clone();
             let play_gid = game_id.clone();
@@ -396,7 +400,7 @@ pub fn render_home(
             let card_aria_label = SharedString::from(format!("Open {}", card.name));
             let accent = p.accent;
 
-            h_flex()
+            let card_el = h_flex()
                 .id(SharedString::from(format!("home-card-{game_id}")))
                 .when_some(card_focus, |this, handle| this.track_focus(&handle))
                 .role(Role::Button)
@@ -581,11 +585,32 @@ pub fn render_home(
                     ctx_view.update(cx, |this, cx| {
                         this.open_context_menu(event.position, items, window, cx);
                     });
-                })
+                });
+            home_cards_cue.apply_slide_fade(
+                card_el,
+                base_dur,
+                Duration::from_millis(motion::stagger_delay_ms(idx)),
+                motion::SLIDE_PX,
+                window,
+                cx,
+            )
         })
         .collect();
 
     let is_empty = card_elements.is_empty();
+    let header_summary = home_cards_cue.apply_slide_fade(
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(header_row)
+            .when_some(error_banner, |this, banner| this.child(banner))
+            .when_some(attention_banner, |this, banner| this.child(banner)),
+        base_dur,
+        Duration::ZERO,
+        motion::SLIDE_PX,
+        window,
+        cx,
+    );
 
     div()
         .id("home-scroll")
@@ -603,26 +628,31 @@ pub fn render_home(
                 .pt(px(16.0))
                 .pb(px(36.0))
                 .gap(px(12.0))
-                .child(header_row)
-                .when_some(error_banner, |this, banner| this.child(banner))
-                .when_some(attention_banner, |this, banner| this.child(banner))
+                .child(header_summary)
                 .when(is_empty, |this| {
                     this.child(
-                        div()
-                            .w_full()
-                            .px(px(16.0))
-                            .py(px(24.0))
-                            .rounded(theme::RADIUS_CARD)
-                            .bg(p.layer)
-                            .border_1()
-                            .border_color(p.stroke)
-                            .text_size(px(13.0))
-                            .text_color(p.faint)
-                            .child(if catalog_loading {
-                                "Loading games…"
-                            } else {
-                                "No games in catalog"
-                            }),
+                        home_cards_cue.apply_slide_fade(
+                            div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(24.0))
+                                .rounded(theme::RADIUS_CARD)
+                                .bg(p.layer)
+                                .border_1()
+                                .border_color(p.stroke)
+                                .text_size(px(13.0))
+                                .text_color(p.faint)
+                                .child(if catalog_loading {
+                                    "Loading games…"
+                                } else {
+                                    "No games in catalog"
+                                }),
+                            base_dur,
+                            Duration::ZERO,
+                            motion::SLIDE_PX,
+                            window,
+                            cx,
+                        ),
                     )
                 })
                 .when(!is_empty, |this| {

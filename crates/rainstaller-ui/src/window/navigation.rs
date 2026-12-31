@@ -1,25 +1,84 @@
+use std::time::Instant;
+
 use gpui_kit::{Context, FocusHandle, Window};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     bridge,
-    state::{ModFilter, ModRoleFilter, ModStateFilter, WorkspaceView},
+    motion::MotionCue,
+    state::{AppModel, ModFilter, ModRoleFilter, ModStateFilter, WorkspaceView},
 };
 
 use super::{RainstallerWindow, fetch_game_snapshot};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NavTarget {
+    Home,
+    Game(Option<String>),
+    Settings,
+}
+
+impl NavTarget {
+    pub(crate) fn from_state(active_view: WorkspaceView, selected_game_id: Option<&str>) -> Self {
+        match active_view {
+            WorkspaceView::Home => Self::Home,
+            WorkspaceView::Game => Self::Game(selected_game_id.map(str::to_owned)),
+            WorkspaceView::Settings => Self::Settings,
+        }
+    }
+}
+
+/// Fire workspace entrance cues only when the visible navigation target genuinely changes.
+pub(crate) fn fire_cues_for_transition(
+    prev: &NavTarget,
+    next: &NavTarget,
+    view_cue: &mut MotionCue,
+    home_cards_cue: &mut MotionCue,
+    now: Instant,
+) -> bool {
+    if prev == next {
+        return false;
+    }
+    match next {
+        NavTarget::Home => home_cards_cue.fire(now),
+        NavTarget::Game(_) | NavTarget::Settings => view_cue.fire(now),
+    }
+    true
+}
+
 impl RainstallerWindow {
-    pub fn open_home(&mut self, cx: &mut Context<Self>) {
-        self.app.update(cx, |app, cx| {
-            app.active_view = WorkspaceView::Home;
+    pub(super) fn update_view_with_cue<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut AppModel) -> R,
+    ) -> R {
+        let mut result = None;
+        let (prev, next) = self.app.update(cx, |app, cx| {
+            let prev = NavTarget::from_state(app.active_view, app.selected_game_id.as_deref());
+            result = Some(mutate(app));
+            let next = NavTarget::from_state(app.active_view, app.selected_game_id.as_deref());
             cx.notify();
+            (prev, next)
+        });
+        fire_cues_for_transition(
+            &prev,
+            &next,
+            &mut self.view_cue,
+            &mut self.home_cards_cue,
+            Instant::now(),
+        );
+        result.expect("view transition closure executes once")
+    }
+
+    pub fn open_home(&mut self, cx: &mut Context<Self>) {
+        self.update_view_with_cue(cx, |app| {
+            app.active_view = WorkspaceView::Home;
         });
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.app.update(cx, |app, cx| {
+        self.update_view_with_cue(cx, |app| {
             app.active_view = WorkspaceView::Settings;
-            cx.notify();
         });
     }
 
@@ -270,11 +329,7 @@ impl RainstallerWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut changed = false;
-        self.app.update(cx, |app, cx| {
-            changed = app.select_game(&game_id, filter);
-            cx.notify();
-        });
+        let changed = self.update_view_with_cue(cx, |app| app.select_game(&game_id, filter));
         if changed {
             self.inspector_files_open = false;
         }
@@ -303,5 +358,142 @@ impl RainstallerWindow {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crate::{
+        motion::MotionCue,
+        state::{ModFilter, ModRoleFilter, ModStateFilter, WorkspaceView},
+    };
+
+    use super::{NavTarget, fire_cues_for_transition};
+
+    #[test]
+    fn view_cue_fires_on_game_and_settings_transitions_without_touching_home_cue() {
+        let mut view_cue = MotionCue::new();
+        let mut home_cards_cue = MotionCue::new();
+        let now = Instant::now();
+
+        let home = NavTarget::from_state(WorkspaceView::Home, None);
+        let game_a = NavTarget::from_state(WorkspaceView::Game, Some("game-a"));
+        let game_b = NavTarget::from_state(WorkspaceView::Game, Some("game-b"));
+        let settings = NavTarget::from_state(WorkspaceView::Settings, Some("game-b"));
+
+        assert!(fire_cues_for_transition(
+            &home,
+            &game_a,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+        assert_eq!(view_cue.serial(), 1);
+        assert_eq!(home_cards_cue.serial(), 0);
+
+        assert!(fire_cues_for_transition(
+            &game_a,
+            &game_b,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+        assert_eq!(view_cue.serial(), 2);
+        assert_eq!(home_cards_cue.serial(), 0);
+
+        assert!(fire_cues_for_transition(
+            &game_b,
+            &settings,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+        assert_eq!(view_cue.serial(), 3);
+        assert_eq!(home_cards_cue.serial(), 0);
+    }
+
+    #[test]
+    fn view_cue_home_transition_fires_home_cards_cue_only() {
+        let mut view_cue = MotionCue::new();
+        let mut home_cards_cue = MotionCue::new();
+        let now = Instant::now();
+
+        let game_a = NavTarget::from_state(WorkspaceView::Game, Some("game-a"));
+        let settings = NavTarget::from_state(WorkspaceView::Settings, Some("game-a"));
+        let home = NavTarget::from_state(WorkspaceView::Home, Some("game-a"));
+
+        assert!(fire_cues_for_transition(
+            &game_a,
+            &home,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+        assert_eq!(view_cue.serial(), 0);
+        assert_eq!(home_cards_cue.serial(), 1);
+
+        assert!(fire_cues_for_transition(
+            &settings,
+            &home,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+        assert_eq!(view_cue.serial(), 0);
+        assert_eq!(home_cards_cue.serial(), 2);
+    }
+
+    #[test]
+    fn view_cue_ignores_same_view_reselect_and_mod_search_or_filter_mutations() {
+        let mut view_cue = MotionCue::new();
+        let mut home_cards_cue = MotionCue::new();
+        let now = Instant::now();
+
+        for target in [
+            NavTarget::from_state(WorkspaceView::Home, None),
+            NavTarget::from_state(WorkspaceView::Game, Some("game-a")),
+            NavTarget::from_state(WorkspaceView::Settings, Some("game-a")),
+        ] {
+            assert!(!fire_cues_for_transition(
+                &target,
+                &target,
+                &mut view_cue,
+                &mut home_cards_cue,
+                now
+            ));
+        }
+
+        // Catalog load setting selected_game_id while still on Home does not fire Home cue.
+        let home_none = NavTarget::from_state(WorkspaceView::Home, None);
+        let home_with_game = NavTarget::from_state(WorkspaceView::Home, Some("game-a"));
+        assert!(!fire_cues_for_transition(
+            &home_none,
+            &home_with_game,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+
+        // Filter, search, and mod-selection changes within the same game keep the target equal.
+        let before = NavTarget::from_state(WorkspaceView::Game, Some("game-a"));
+        let _filter_state = (
+            ModFilter::Installed,
+            ModRoleFilter::ModsOnly,
+            ModStateFilter::Enabled,
+            "bepinex",
+        );
+        let after = NavTarget::from_state(WorkspaceView::Game, Some("game-a"));
+        assert!(!fire_cues_for_transition(
+            &before,
+            &after,
+            &mut view_cue,
+            &mut home_cards_cue,
+            now
+        ));
+
+        assert_eq!(view_cue.serial(), 0);
+        assert_eq!(home_cards_cue.serial(), 0);
     }
 }
