@@ -1,3 +1,5 @@
+pub(crate) mod icon;
+
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
@@ -68,7 +70,6 @@ pub fn ease_move(t: f32) -> f32 {
 }
 
 /// Unclamped overshoot curve (`0.34, 1.56, 0.64, 1.0`) for expressive accents.
-#[allow(dead_code)]
 pub fn ease_overshoot(t: f32) -> f32 {
     bezier(0.34, 1.56, 0.64, 1.0, t)
 }
@@ -203,7 +204,9 @@ pub(crate) fn configure_motion_tokens(theme: &mut Theme) {
 /// Apply Fluent 2 motion policy and reduced-motion flag using a pre-read OS flag,
 /// preserving custom scrollbars.
 pub fn apply_motion_policy_with(animations_enabled: bool, os_reduced: bool, cx: &mut App) {
-    cx.set_reduce_motion(effective_reduce_motion(animations_enabled, os_reduced));
+    let reduced = effective_reduce_motion(animations_enabled, os_reduced);
+    cx.set_reduce_motion(reduced);
+    icon::IconMotions::sync_reduced_motion(cx, reduced);
     Theme::update(cx, configure_motion_tokens);
     theme::style_library_scrollbars(theme::shell_palette(cx).is_dark, cx);
 }
