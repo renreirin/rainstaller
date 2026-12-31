@@ -4,7 +4,7 @@ use gpui_kit::{
     App, BoxShadow, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    base::Button as BaseButton,
+    base::{Button as BaseButton, MotionReveal},
     component::{Icon, Sizable as _, Size, h_flex, progress::Progress, v_flex},
     div, point,
     prelude::FluentBuilder as _,
@@ -773,7 +773,7 @@ pub(super) fn render_files_card(
                         .text_color(p.faint),
                     ),
             )
-            .when(files_open, |this| {
+            .child({
                 let body = if files.is_empty() {
                     div()
                         .px(px(14.0))
@@ -852,7 +852,11 @@ pub(super) fn render_files_card(
                         }))
                         .into_any_element()
                 };
-                this.child(div().opacity(files_t).child(body))
+                MotionReveal::new(
+                    SharedString::from(format!("insp-files-reveal-{}", item.id)),
+                    files_t,
+                    div().opacity(files_t).child(body).into_any_element(),
+                )
             })
     })
 }

@@ -10,10 +10,12 @@ use gpui_kit::{
 use crate::{platform_win, theme};
 
 /// Unified Fluent 2 motion durations (ms).
+#[allow(dead_code)]
 pub const FAST_MS: u64 = 120;
 pub const MENU_MS: u64 = 150;
 pub const BASE_MS: u64 = 180;
 pub const SLOW_MS: u64 = 250;
+#[allow(dead_code)]
 pub const EXIT_MS: u64 = 120;
 
 /// Fluent 2 entrance travel distances (px) and Home card stagger timings (ms).
@@ -66,6 +68,7 @@ pub fn ease_move(t: f32) -> f32 {
 }
 
 /// Unclamped overshoot curve (`0.34, 1.56, 0.64, 1.0`) for expressive accents.
+#[allow(dead_code)]
 pub fn ease_overshoot(t: f32) -> f32 {
     bezier(0.34, 1.56, 0.64, 1.0, t)
 }
@@ -95,6 +98,7 @@ impl MotionCue {
         }
     }
 
+    #[allow(dead_code)]
     pub const fn serial(&self) -> u64 {
         self.serial
     }
