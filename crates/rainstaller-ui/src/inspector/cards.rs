@@ -14,7 +14,7 @@ use rainstaller_core::{APP_VERSION, AppUpdateStatus, VerifyResult};
 
 use crate::{
     controls::{self, Tone},
-    mod_list,
+    mod_list, motion,
     state::{self, MergedModItem, ModOpState, UpdateDialogMode},
     theme,
     window::RainstallerWindow,
@@ -522,10 +522,11 @@ pub(super) fn render_app_update_banner(
             )
             .child(
                 h_flex().justify_start().child(
-                    controls::button_small(
+                    controls::button_small_motion(
                         SharedString::from(format!("insp-app-update-cta-{}", item.id)),
                         cta.label,
                         Some(cta.icon),
+                        SharedString::from(format!("insp-app-update-cta-{}", item.id)),
                         cta.tone,
                         cta.loading,
                         cta.disabled,
@@ -719,6 +720,12 @@ pub(super) fn render_files_card(
     let files_toggle_view = ctx.view.clone();
 
     is_installed.then(|| {
+        let files_motion_key = SharedString::from(format!("insp-files-chevron-{}", item.id));
+        let files_chevron_icon = if files_open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
         v_flex()
             .rounded(theme::RADIUS_CARD)
             .bg(p.layer)
@@ -727,6 +734,7 @@ pub(super) fn render_files_card(
             .overflow_hidden()
             .child(
                 BaseButton::new(SharedString::from(format!("insp-files-toggle-{}", item.id)))
+                    .relative()
                     .accessibility_label(files_toggle_aria_label(files.len(), files_open))
                     .aria_expanded(files_open)
                     .w_full()
@@ -763,15 +771,14 @@ pub(super) fn render_files_card(
                                 cx,
                             )),
                     )
-                    .child(
-                        Icon::new(if files_open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(px(13.0))
-                        .text_color(p.faint),
-                    ),
+                    .child(div().flex_shrink_0().text_color(p.faint).child(
+                        motion::icon::MovingIcon::new(
+                            files_motion_key.clone(),
+                            files_chevron_icon,
+                            px(13.0),
+                        ),
+                    ))
+                    .child(motion::icon::icon_probe(files_motion_key)),
             )
             .child({
                 let body = if files.is_empty() {
@@ -1005,10 +1012,11 @@ pub(super) fn render_maintenance_card(
                 v_flex()
                     .gap(px(6.0))
                     .child(
-                        controls::button(
+                        controls::button_motion(
                             SharedString::from(format!("insp-verify-{}", item.id)),
                             "Verify integrity",
                             Some(IconName::ShieldCheck),
+                            SharedString::from(format!("insp-verify-{}", item.id)),
                             Tone::Plain,
                             is_verifying,
                             action_disabled && !is_verifying,
@@ -1028,10 +1036,11 @@ pub(super) fn render_maintenance_card(
                         }),
                     )
                     .child(
-                        controls::button(
+                        controls::button_motion(
                             SharedString::from(format!("insp-maint-repair-{}", item.id)),
                             "Repair",
                             Some(IconName::Wrench),
+                            SharedString::from(format!("insp-repair-{}", item.id)),
                             Tone::Plain,
                             is_repairing,
                             action_disabled && !is_repairing,
@@ -1051,10 +1060,11 @@ pub(super) fn render_maintenance_card(
                         }),
                     )
                     .child(
-                        controls::button(
+                        controls::button_motion(
                             SharedString::from(format!("insp-uninstall-{}", item.id)),
                             "Uninstall…",
                             Some(IconName::Trash),
+                            SharedString::from(format!("insp-uninstall-{}", item.id)),
                             Tone::Danger,
                             false,
                             action_disabled,

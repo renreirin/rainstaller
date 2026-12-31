@@ -6,7 +6,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, ElementExt as _, Tab, Tabs, motion::transition},
-    component::{Icon, h_flex, scroll::ScrollableElement as _, v_flex},
+    component::{h_flex, scroll::ScrollableElement as _, v_flex},
     div, point,
     prelude::FluentBuilder as _,
     px, relative,
@@ -374,8 +374,12 @@ pub fn render_sidebar(
             let item_geom = geom.clone();
             let aria_name = game_name.clone();
 
+            let nav_motion_key = SharedString::from(format!("nav-game-{game_id}"));
+            let game_icon =
+                motion::icon::moving_icon(nav_motion_key.clone(), IconName::Gamepad2, px(16.0), cx);
+
             let tab = sidebar_nav_tab(
-                SharedString::from(format!("nav-game-{game_id}")),
+                nav_motion_key.clone(),
                 is_active,
                 index + 2,
                 total_tabs,
@@ -398,27 +402,21 @@ pub fn render_sidebar(
                     this.select_game(game_id, window, cx);
                 });
             })
-            .child(
-                div()
-                    .relative()
-                    .flex_shrink_0()
-                    .child(
-                        Icon::new(IconName::Gamepad2)
-                            .size(px(16.0))
-                            .text_color(if is_active { ink } else { p.muted }),
+            .child(div().relative().flex_shrink_0().child(game_icon).when(
+                !show_labels && has_updates,
+                |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(px(-2.0))
+                            .right(px(-3.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(p.warning),
                     )
-                    .when(!show_labels && has_updates, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top(px(-2.0))
-                                .right(px(-3.0))
-                                .size(px(6.0))
-                                .rounded_full()
-                                .bg(p.warning),
-                        )
-                    }),
-            )
+                },
+            ))
+            .child(motion::icon::icon_probe(nav_motion_key))
             .when(show_labels, |this| {
                 this.child(
                     h_flex()
@@ -558,6 +556,10 @@ pub fn render_sidebar(
         })
         .child(splitter_grip);
 
+    let toggle_icon = motion::icon::moving_icon("nav-toggle", IconName::Menu, px(16.0), cx);
+    let home_icon = motion::icon::moving_icon("nav-home", IconName::House, px(16.0), cx);
+    let settings_icon = motion::icon::moving_icon("nav-settings", IconName::Settings, px(16.0), cx);
+
     v_flex()
         .relative()
         .w(px(width))
@@ -569,6 +571,7 @@ pub fn render_sidebar(
         .gap(px(4.0))
         .child(
             BaseButton::new("toggle-sidebar")
+                .relative()
                 .accessibility_label(toggle_aria)
                 .aria_expanded(expanded)
                 .w_full()
@@ -598,7 +601,8 @@ pub fn render_sidebar(
                         this.toggle_sidebar(cx);
                     });
                 })
-                .child(Icon::new(IconName::Menu).size(px(16.0)).flex_shrink_0()),
+                .child(toggle_icon)
+                .child(motion::icon::icon_probe("nav-toggle")),
         )
         .child(
             // Fluent 2 vertical Tabs rail: Home pinned top, scrollable Games list, active ops + Settings at bottom.
@@ -638,12 +642,8 @@ pub fn render_sidebar(
                             this.open_home(cx);
                         });
                     })
-                    .child(
-                        Icon::new(IconName::House)
-                            .size(px(16.0))
-                            .flex_shrink_0()
-                            .text_color(if home_active { ink } else { p.muted }),
-                    )
+                    .child(home_icon)
+                    .child(motion::icon::icon_probe("nav-home"))
                     .when(show_labels, |this| {
                         this.child(
                             div()
@@ -775,12 +775,8 @@ pub fn render_sidebar(
                             this.open_settings(cx);
                         });
                     })
-                    .child(
-                        Icon::new(IconName::Settings)
-                            .size(px(16.0))
-                            .flex_shrink_0()
-                            .text_color(if settings_active { ink } else { p.muted }),
-                    )
+                    .child(settings_icon)
+                    .child(motion::icon::icon_probe("nav-settings"))
                     .when(show_labels, |this| {
                         this.child(
                             div()

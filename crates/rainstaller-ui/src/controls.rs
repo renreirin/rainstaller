@@ -288,6 +288,35 @@ pub fn button(
         label.into(),
         icon,
         None,
+        None,
+        tone,
+        false,
+        false,
+        loading,
+        disabled,
+        true,
+        p,
+    )
+}
+
+/// Standard 32px Fluent 2 button with hover/swap icon micro-motion.
+#[allow(clippy::too_many_arguments)]
+pub fn button_motion(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    motion_key: impl Into<SharedString>,
+    tone: Tone,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        None,
+        Some(motion_key.into()),
         tone,
         false,
         false,
@@ -313,6 +342,35 @@ pub fn button_small(
         label.into(),
         icon,
         None,
+        None,
+        tone,
+        true,
+        false,
+        loading,
+        disabled,
+        true,
+        p,
+    )
+}
+
+/// Compact 24px Fluent 2 button with hover/swap icon micro-motion.
+#[allow(clippy::too_many_arguments)]
+pub fn button_small_motion(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    motion_key: impl Into<SharedString>,
+    tone: Tone,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        None,
+        Some(motion_key.into()),
         tone,
         true,
         false,
@@ -342,6 +400,38 @@ pub fn menu_trigger(
         label.into(),
         icon,
         trailing_icon,
+        None,
+        tone,
+        false,
+        false,
+        loading,
+        disabled,
+        false,
+        p,
+    )
+    .styles(move |s| s.selected(move |st| st.bg(press)))
+}
+
+/// Standard 32px Fluent 2 menu trigger with hover/swap icon micro-motion on the leading icon.
+#[allow(clippy::too_many_arguments)]
+pub fn menu_trigger_motion(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
+    motion_key: impl Into<SharedString>,
+    tone: Tone,
+    loading: bool,
+    disabled: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    let press = p.press;
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        trailing_icon,
+        Some(motion_key.into()),
         tone,
         false,
         false,
@@ -354,11 +444,12 @@ pub fn menu_trigger(
 }
 
 /// Fluent 2 `Filter` menu trigger matching `search_field`'s active accent wash when `active` is true.
-pub fn filter_menu_trigger(
+pub fn filter_menu_trigger_motion(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     icon: Option<IconName>,
     trailing_icon: Option<IconName>,
+    motion_key: impl Into<SharedString>,
     active: bool,
     p: &ShellPalette,
 ) -> BaseButton {
@@ -368,6 +459,7 @@ pub fn filter_menu_trigger(
         label.into(),
         icon,
         trailing_icon,
+        Some(motion_key.into()),
         Tone::Plain,
         false,
         active,
@@ -527,6 +619,7 @@ fn button_face(
     label: SharedString,
     icon: Option<IconName>,
     trailing_icon: Option<IconName>,
+    motion_key: Option<SharedString>,
     tone: Tone,
     small: bool,
     active_accent: bool,
@@ -607,14 +700,23 @@ fn button_face(
             b.child(spinner((id.clone(), "spin"), glyph_px, leading_fg))
         })
         .when(!loading, |b| {
-            b.when_some(icon, |b, name| {
-                b.child(Icon::new(name).size(px(glyph_px)).text_color(leading_fg))
+            b.when_some(icon, |b, name| match motion_key.clone() {
+                Some(key) => b.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(leading_fg)
+                        .child(motion::icon::MovingIcon::new(key, name, px(glyph_px))),
+                ),
+                None => b.child(Icon::new(name).size(px(glyph_px)).text_color(leading_fg)),
             })
         })
         .when(!label.is_empty(), |b| b.child(label))
         .when_some(trailing_icon, |b, name| {
             let trailing_fg = if tone == Tone::Plain { p.muted } else { fg };
             b.child(Icon::new(name).size(px(12.0)).text_color(trailing_fg))
+        })
+        .when(!inert && icon.is_some(), |b| {
+            b.when_some(motion_key, |b, key| b.child(motion::icon::icon_probe(key)))
         })
         .when(stop_mouse_down, |b| {
             b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -609,4 +609,80 @@ mod tests {
         }
         assert_eq!(motions.len(), 512);
     }
+
+    #[test]
+    fn poses_and_end_to_end_hover_swap_reduced_motion_lifecycle() {
+        // Verify Spin, Swing, Nudge, and Pop curves hit exact endpoints and mid-flight peaks.
+        let spin_end = IconMotionKind::Spin(-360.0).pose(1.0);
+        assert!((spin_end.rotation + std::f32::consts::TAU).abs() < 1e-3);
+        let _ = spin_end.into_transformation();
+
+        let swing_mid = IconMotionKind::Swing(-10.0).pose(0.25);
+        assert!(swing_mid.rotation < 0.0);
+        assert!(IconMotionKind::Swing(-10.0).pose(1.0).rotation.abs() < 1e-3);
+
+        let nudge_mid = IconMotionKind::Nudge(1.5, -1.5).pose(0.25);
+        assert!(nudge_mid.tx > 0.0 && nudge_mid.ty < 0.0);
+        let nudge_end = IconMotionKind::Nudge(1.5, -1.5).pose(1.0);
+        assert!(nudge_end.tx.abs() < 1e-3 && nudge_end.ty.abs() < 1e-3);
+
+        let pop_mid = IconMotionKind::Pop.pose(0.25);
+        assert!(pop_mid.scale > 1.0);
+        assert!((IconMotionKind::Pop.pose(1.0).scale - 1.0).abs() < 1e-3);
+
+        // End-to-end hover -> swap -> reduced-motion toggle -> resume lifecycle.
+        let mut motions = IconMotions::default();
+        let t0 = Instant::now();
+        assert!(
+            motions
+                .sample("hdr-update-all", IconName::ArrowDownToLine, t0)
+                .is_none()
+        );
+
+        assert!(motions.record_hover_at("hdr-update-all", t0 + Duration::from_millis(10)));
+        let hover = motions
+            .sample(
+                "hdr-update-all",
+                IconName::ArrowDownToLine,
+                t0 + Duration::from_millis(50),
+            )
+            .expect("hover motion active");
+        assert_eq!(hover.kind, IconMotionKind::Nudge(0.0, 2.0));
+
+        // Swapping ArrowDownToLine -> Close starts a new Enter play with incremented play id.
+        let swap = motions
+            .sample(
+                "hdr-update-all",
+                IconName::Close,
+                t0 + Duration::from_millis(80),
+            )
+            .expect("swap triggers Enter");
+        assert_eq!(swap.kind, IconMotionKind::Enter);
+        assert!(swap.plays > hover.plays);
+
+        // Turning reduced motion on clears in-flight motion and blocks new hovers/swaps.
+        motions.set_still(true);
+        assert!(
+            motions
+                .sample(
+                    "hdr-update-all",
+                    IconName::Close,
+                    t0 + Duration::from_millis(100),
+                )
+                .is_none()
+        );
+        assert!(!motions.record_hover_at("hdr-update-all", t0 + Duration::from_millis(110)));
+
+        // Turning reduced motion back off restores hover playback cleanly.
+        motions.set_still(false);
+        assert!(motions.record_hover_at("hdr-update-all", t0 + Duration::from_millis(120)));
+        let resumed = motions
+            .sample(
+                "hdr-update-all",
+                IconName::Close,
+                t0 + Duration::from_millis(150),
+            )
+            .expect("hover works again after reduced motion disabled");
+        assert_eq!(resumed.kind, IconMotionKind::Pop);
+    }
 }

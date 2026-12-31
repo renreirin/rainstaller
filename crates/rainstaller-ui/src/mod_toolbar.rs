@@ -3,14 +3,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::Button as BaseButton,
-    component::{Icon, h_flex, input::InputState},
+    component::{h_flex, input::InputState},
     div, px,
 };
 
 use crate::{
     controls, game_header,
     menus::{FlyoutItem, MenuEntry},
-    segmented,
+    motion, segmented,
     state::{AppModel, GameCounts, ModFilter, ModRoleFilter, ModStateFilter},
     theme,
     window::RainstallerWindow,
@@ -142,11 +142,12 @@ pub fn render_mod_toolbar(
     let trigger_label = filter_trigger_label(active_count, compact);
     let trigger_aria = filter_trigger_aria_label(role_filter, state_filter);
     let trigger_tip = filter_trigger_tooltip(role_filter, state_filter);
-    let filter_trigger = controls::filter_menu_trigger(
+    let filter_trigger = controls::filter_menu_trigger_motion(
         "mod-filter-trigger",
         trigger_label,
         Some(IconName::ListFilter),
         (!compact).then_some(IconName::ChevronDown),
+        "toolbar-filter",
         active_count > 0,
         &p,
     )
@@ -264,8 +265,15 @@ pub fn render_mod_toolbar(
                     let ink = p.ink;
                     let muted = p.muted;
                     let accent = p.accent;
+                    let reset_icon = motion::icon::moving_icon(
+                        "toolbar-filter-reset",
+                        FILTER_RESET_ICON,
+                        px(12.0),
+                        cx,
+                    );
                     filter_controls = filter_controls.child(
                         BaseButton::new("mod-filter-reset")
+                            .relative()
                             .w(px(layout.reset_button_width))
                             .h(px(32.0))
                             .flex()
@@ -288,7 +296,8 @@ pub fn render_mod_toolbar(
                                     this.reset_mod_filters_and_focus(&reset_focus, window, cx);
                                 });
                             })
-                            .child(Icon::new(FILTER_RESET_ICON).size(px(12.0))),
+                            .child(reset_icon)
+                            .child(motion::icon::icon_probe("toolbar-filter-reset")),
                     );
                 }
             }
