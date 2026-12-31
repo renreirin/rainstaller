@@ -31,7 +31,7 @@ gpui_kit::actions!(
 );
 
 pub const MENU_KEY_CONTEXT: &str = "FlyoutMenu";
-pub const MENU_ENTER_MS: u64 = motion::MOTION_MED_MS;
+pub const MENU_ENTER_MS: u64 = motion::MENU_MS;
 pub const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 
 /// Register keyboard navigation bindings for active `FlyoutMenu` overlays.
@@ -156,6 +156,12 @@ pub fn menu_enter_progress(elapsed: Duration, reduce_motion: bool) -> (f32, bool
     let duration_secs = MENU_ENTER_MS as f32 / 1000.0;
     let raw = (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
     (motion::ease_out(raw), raw < 1.0)
+}
+
+/// Vertical entrance nudge offset (`NUDGE_PX -> 0px`) paired with `menu_enter_progress`.
+pub fn menu_enter_offset_y(elapsed: Duration, reduce_motion: bool) -> f32 {
+    let (progress, _) = menu_enter_progress(elapsed, reduce_motion);
+    motion::NUDGE_PX * (1.0 - progress)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,7 +433,10 @@ impl Render for FlyoutMenu {
             return div().into_any_element();
         }
         let p = theme::shell_palette(cx);
-        let (progress, animating) = menu_enter_progress(self.opened.elapsed(), cx.reduce_motion());
+        let elapsed = self.opened.elapsed();
+        let reduce_motion = cx.reduce_motion();
+        let (progress, animating) = menu_enter_progress(elapsed, reduce_motion);
+        let offset_y = menu_enter_offset_y(elapsed, reduce_motion);
         if animating {
             window.request_animation_frame();
         }
@@ -586,6 +595,7 @@ impl Render for FlyoutMenu {
             .border_1()
             .border_color(p.stroke_strong)
             .rounded(theme::RADIUS_SURFACE)
+            .when(animating, |d| d.relative().top(px(offset_y)))
             .opacity(progress)
             .font_family(theme::SANS_FONT)
             .font_weight(FontWeight::NORMAL)
@@ -712,6 +722,30 @@ mod tests {
 
         let (reduced, anim_reduced) = menu_enter_progress(Duration::ZERO, true);
         assert!((reduced - 1.0).abs() < 1e-4 && !anim_reduced);
+    }
+
+    #[test]
+    fn flyout_menu_uses_menu_ms_and_nudge_offset() {
+        assert_eq!(MENU_ENTER_MS, motion::MENU_MS);
+        assert_eq!(MENU_ENTER_MS, 150);
+
+        let start = menu_enter_offset_y(Duration::ZERO, false);
+        assert!(
+            (start - motion::NUDGE_PX).abs() < 1e-4,
+            "expected 4px start offset, got {start}"
+        );
+
+        let mid = menu_enter_offset_y(Duration::from_millis(MENU_ENTER_MS / 2), false);
+        assert!(mid > 0.0 && mid < motion::NUDGE_PX, "mid offset {mid}");
+
+        let end = menu_enter_offset_y(Duration::from_millis(MENU_ENTER_MS), false);
+        assert!(end.abs() < 1e-4, "expected 0px settled offset, got {end}");
+
+        let reduced = menu_enter_offset_y(Duration::ZERO, true);
+        assert!(
+            reduced.abs() < 1e-4,
+            "expected 0px reduced-motion offset, got {reduced}"
+        );
     }
 
     #[test]
