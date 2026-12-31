@@ -768,7 +768,10 @@ impl RainstallerWindow {
                 .active_game()
                 .map(|g| app.counts_for_game(&g.id))
                 .unwrap_or_default();
-            (counts, !app.search_query.trim().is_empty())
+            (
+                counts,
+                !app.search_query.trim().is_empty() || app.has_active_mod_filters(),
+            )
         };
         let content_width = self.content_width(window);
         let header_el = game_header::render_game_header(
@@ -785,6 +788,7 @@ impl RainstallerWindow {
             &self.app,
             &self.search_input,
             counts,
+            content_width,
             window,
             cx,
         );
@@ -826,7 +830,7 @@ impl RainstallerWindow {
                     .mx(px(16.0))
                     .mb(px(4.0))
                     .flex()
-                    // 3px outer accent ring when search narrows the list.
+                    // 3px outer accent ring when search or filter facets narrow the list.
                     .when(filtered, |d| {
                         d.child(
                             div()

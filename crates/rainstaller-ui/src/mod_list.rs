@@ -649,6 +649,33 @@ pub(crate) fn render_contextual_action(
     None
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModListEmptyState {
+    UpToDate,
+    NoneInstalled,
+    NoMatches { facets_only: bool },
+}
+
+pub(crate) fn resolve_mod_list_empty_state(
+    filter: ModFilter,
+    role_filter: crate::state::ModRoleFilter,
+    state_filter: crate::state::ModStateFilter,
+    search_query: &str,
+) -> ModListEmptyState {
+    let query_empty = search_query.trim().is_empty();
+    let facets_default = role_filter == crate::state::ModRoleFilter::All
+        && state_filter == crate::state::ModStateFilter::All;
+    if filter == ModFilter::Updates && query_empty && facets_default {
+        ModListEmptyState::UpToDate
+    } else if filter == ModFilter::Installed && query_empty && facets_default {
+        ModListEmptyState::NoneInstalled
+    } else {
+        ModListEmptyState::NoMatches {
+            facets_only: query_empty && !facets_default,
+        }
+    }
+}
+
 pub fn render_mod_list(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
@@ -665,6 +692,8 @@ pub fn render_mod_list(
         catalog_error,
         offline_error,
         filter,
+        role_filter,
+        state_filter,
         search_query,
         selected_id,
         focused_id,
@@ -691,6 +720,8 @@ pub fn render_mod_list(
             app.catalog_error.clone(),
             app.offline_error.clone(),
             app.filter,
+            app.role_filter,
+            app.state_filter,
             app.search_query.clone(),
             selected_id,
             focused_id,
@@ -893,10 +924,33 @@ pub fn render_mod_list(
             )
             .into_any_element()
     } else if rows.is_empty() {
-        let query_empty = search_query.trim().is_empty();
-        let show_up_to_date = filter == ModFilter::Updates && query_empty;
-        let show_none_installed = filter == ModFilter::Installed && query_empty;
+        let empty_state =
+            resolve_mod_list_empty_state(filter, role_filter, state_filter, &search_query);
         let clear_view = view;
+        let (empty_icon, icon_color, message, cta_label) = match empty_state {
+            ModListEmptyState::UpToDate => (
+                IconName::CircleCheck,
+                p.success,
+                "All mods are up to date",
+                None,
+            ),
+            ModListEmptyState::NoneInstalled => (
+                IconName::Package,
+                p.faint,
+                "No mods installed yet",
+                Some("Browse all mods"),
+            ),
+            ModListEmptyState::NoMatches { facets_only } => (
+                if facets_only {
+                    IconName::ListFilter
+                } else {
+                    IconName::Search
+                },
+                p.faint,
+                "No matching mods",
+                Some("Reset filters"),
+            ),
+        };
         v_flex()
             .flex_1()
             .min_w_0()
@@ -907,49 +961,16 @@ pub fn render_mod_list(
             .items_center()
             .justify_center()
             .opacity(empty_t)
-            .child(
-                Icon::new(if show_up_to_date {
-                    IconName::CircleCheck
-                } else if show_none_installed {
-                    IconName::Package
-                } else {
-                    IconName::Search
-                })
-                .size(px(22.0))
-                .text_color(if show_up_to_date { p.success } else { p.faint }),
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(p.muted)
-                    .child(if show_up_to_date {
-                        "All mods are up to date"
-                    } else if show_none_installed {
-                        "No mods installed yet"
-                    } else {
-                        "No mods match your filter"
-                    }),
-            )
-            .when(!show_up_to_date, |this| {
+            .child(Icon::new(empty_icon).size(px(22.0)).text_color(icon_color))
+            .child(div().text_size(px(13.0)).text_color(p.muted).child(message))
+            .when_some(cta_label, |this, label| {
                 this.child(
-                    controls::button(
-                        "clear-filters",
-                        if show_none_installed {
-                            "Browse all mods"
-                        } else {
-                            "Clear filters"
-                        },
-                        None,
-                        Tone::Plain,
-                        false,
-                        false,
-                        &p,
-                    )
-                    .on_click(move |_, window, cx| {
-                        clear_view.update(cx, |this, cx| {
-                            this.clear_filters(window, cx);
-                        });
-                    }),
+                    controls::button("clear-filters", label, None, Tone::Plain, false, false, &p)
+                        .on_click(move |_, window, cx| {
+                            clear_view.update(cx, |this, cx| {
+                                this.clear_filters(window, cx);
+                            });
+                        }),
                 )
             })
             .into_any_element()
@@ -1759,6 +1780,57 @@ mod tests {
         assert_eq!(
             disabled_action_tooltip(false, false, true, &item, &conflicts, false).as_deref(),
             Some("Wait for active mod operation to finish")
+        );
+    }
+
+    #[test]
+    fn empty_state_gates_installed_and_updates_when_facets_narrow_list() {
+        use crate::state::{ModRoleFilter, ModStateFilter};
+
+        assert_eq!(
+            resolve_mod_list_empty_state(
+                ModFilter::Updates,
+                ModRoleFilter::All,
+                ModStateFilter::All,
+                "",
+            ),
+            ModListEmptyState::UpToDate
+        );
+        assert_eq!(
+            resolve_mod_list_empty_state(
+                ModFilter::Installed,
+                ModRoleFilter::All,
+                ModStateFilter::All,
+                "   ",
+            ),
+            ModListEmptyState::NoneInstalled
+        );
+        assert_eq!(
+            resolve_mod_list_empty_state(
+                ModFilter::Updates,
+                ModRoleFilter::ModsOnly,
+                ModStateFilter::All,
+                "",
+            ),
+            ModListEmptyState::NoMatches { facets_only: true }
+        );
+        assert_eq!(
+            resolve_mod_list_empty_state(
+                ModFilter::Installed,
+                ModRoleFilter::All,
+                ModStateFilter::NeedsAttention,
+                "",
+            ),
+            ModListEmptyState::NoMatches { facets_only: true }
+        );
+        assert_eq!(
+            resolve_mod_list_empty_state(
+                ModFilter::All,
+                ModRoleFilter::All,
+                ModStateFilter::All,
+                "missing",
+            ),
+            ModListEmptyState::NoMatches { facets_only: false }
         );
     }
 }

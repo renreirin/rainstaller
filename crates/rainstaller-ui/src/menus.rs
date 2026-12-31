@@ -48,10 +48,14 @@ pub fn bind_menu_keys(cx: &mut App) {
 }
 
 pub type MenuClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type MenuItemsBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Vec<FlyoutItem>>;
 
 pub struct MenuEntry {
     pub label: SharedString,
     pub icon: Option<IconName>,
+    pub checked: bool,
+    pub meta: Option<SharedString>,
+    pub keep_open: bool,
     pub disabled: bool,
     pub danger: bool,
     pub on_click: Option<MenuClickHandler>,
@@ -62,6 +66,9 @@ impl MenuEntry {
         Self {
             label: label.into(),
             icon: None,
+            checked: false,
+            meta: None,
+            keep_open: false,
             disabled: false,
             danger: false,
             on_click: None,
@@ -70,6 +77,21 @@ impl MenuEntry {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    pub fn keep_open(mut self, keep_open: bool) -> Self {
+        self.keep_open = keep_open;
         self
     }
 
@@ -91,24 +113,37 @@ impl MenuEntry {
 
 pub enum FlyoutItem {
     Action(MenuEntry),
+    Section(SharedString),
     Separator,
 }
 
-/// Drop leading, trailing, and consecutive separators.
+/// Drop empty sections and leading, trailing, or consecutive separators.
 pub fn normalize_items(items: Vec<FlyoutItem>) -> Vec<FlyoutItem> {
     let mut out = Vec::with_capacity(items.len());
+    let mut pending_section: Option<SharedString> = None;
+    let mut pending_separator = false;
     for item in items {
         match item {
             FlyoutItem::Separator => {
-                if matches!(out.last(), Some(FlyoutItem::Action(_))) {
-                    out.push(FlyoutItem::Separator);
+                pending_section = None;
+                if !out.is_empty() {
+                    pending_separator = true;
                 }
             }
-            FlyoutItem::Action(entry) => out.push(FlyoutItem::Action(entry)),
+            FlyoutItem::Section(title) => {
+                pending_section = Some(title);
+            }
+            FlyoutItem::Action(entry) => {
+                if pending_separator {
+                    out.push(FlyoutItem::Separator);
+                    pending_separator = false;
+                }
+                if let Some(title) = pending_section.take() {
+                    out.push(FlyoutItem::Section(title));
+                }
+                out.push(FlyoutItem::Action(entry));
+            }
         }
-    }
-    while matches!(out.last(), Some(FlyoutItem::Separator)) {
-        out.pop();
     }
     out
 }
@@ -192,6 +227,27 @@ pub(crate) fn sync_hover_selection(
     false
 }
 
+/// Replace menu items in place for `keep_open` toggles while keeping keyboard selection valid.
+pub(crate) fn apply_keep_open_refresh(
+    items: &mut Vec<FlyoutItem>,
+    selected_index: &mut Option<usize>,
+    keyboard_nav: bool,
+    next_items: Vec<FlyoutItem>,
+) {
+    *items = normalize_items(next_items);
+    if let Some(ix) = *selected_index
+        && !items.get(ix).is_some_and(is_enabled_action)
+    {
+        *selected_index = if keyboard_nav {
+            let clamped = ix.min(items.len().saturating_sub(1));
+            step_selection(items, Some(clamped), MenuNavStep::Prev)
+                .or_else(|| step_selection(items, None, MenuNavStep::First))
+        } else {
+            None
+        };
+    }
+}
+
 /// Estimate rendered menu dimensions for viewport-edge anchor flipping before layout.
 pub fn estimate_menu_size(items: &[FlyoutItem]) -> Size<Pixels> {
     let mut height = 8.0_f32;
@@ -200,7 +256,12 @@ pub fn estimate_menu_size(items: &[FlyoutItem]) -> Size<Pixels> {
         match item {
             FlyoutItem::Action(entry) => {
                 height += 30.0;
-                max_chars = max_chars.max(entry.label.chars().count());
+                let meta_chars = entry.meta.as_ref().map_or(0, |m| m.chars().count() + 3);
+                max_chars = max_chars.max(entry.label.chars().count() + meta_chars);
+            }
+            FlyoutItem::Section(title) => {
+                height += 24.0;
+                max_chars = max_chars.max(title.chars().count());
             }
             FlyoutItem::Separator => {
                 height += 9.0;
@@ -256,20 +317,41 @@ pub fn resolve_context_menu_anchor(
 
 pub struct FlyoutMenu {
     items: Vec<FlyoutItem>,
+    rebuild: Option<MenuItemsBuilder>,
     opened: Instant,
     focus_handle: FocusHandle,
     selected_index: Option<usize>,
     keyboard_nav: bool,
+    dismissed_by_key: bool,
 }
 
 impl FlyoutMenu {
     pub fn new(items: Vec<FlyoutItem>, cx: &mut Context<Self>) -> Self {
         Self {
             items: normalize_items(items),
+            rebuild: None,
             opened: Instant::now(),
             focus_handle: cx.focus_handle(),
             selected_index: None,
             keyboard_nav: false,
+            dismissed_by_key: false,
+        }
+    }
+
+    pub fn new_dynamic(
+        builder: MenuItemsBuilder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let items = normalize_items((builder)(window, cx));
+        Self {
+            items,
+            rebuild: Some(builder),
+            opened: Instant::now(),
+            focus_handle: cx.focus_handle(),
+            selected_index: None,
+            keyboard_nav: false,
+            dismissed_by_key: false,
         }
     }
 
@@ -281,6 +363,10 @@ impl FlyoutMenu {
         &self.items
     }
 
+    pub(crate) fn dismissed_by_key(&self) -> bool {
+        self.dismissed_by_key
+    }
+
     fn move_selection(&mut self, step: MenuNavStep, cx: &mut Context<Self>) {
         if let Some(next) = step_selection(&self.items, self.selected_index, step) {
             self.selected_index = Some(next);
@@ -289,11 +375,36 @@ impl FlyoutMenu {
         }
     }
 
-    fn activate_index(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let on_click = match self.items.get(ix) {
-            Some(FlyoutItem::Action(entry)) if !entry.disabled => entry.on_click.clone(),
+    fn activate_index(
+        &mut self,
+        ix: usize,
+        from_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (on_click, keep_open) = match self.items.get(ix) {
+            Some(FlyoutItem::Action(entry)) if !entry.disabled => {
+                (entry.on_click.clone(), entry.keep_open)
+            }
             _ => return,
         };
+        if keep_open {
+            if let Some(handler) = on_click {
+                handler(window, cx);
+            }
+            if let Some(rebuild) = self.rebuild.clone() {
+                let next = (rebuild)(window, cx);
+                apply_keep_open_refresh(
+                    &mut self.items,
+                    &mut self.selected_index,
+                    self.keyboard_nav,
+                    next,
+                );
+            }
+            cx.notify();
+            return;
+        }
+        self.dismissed_by_key = from_keyboard;
         // Dismiss before running on_click so restored focus never overwrites a dialog opened by the action.
         cx.emit(DismissEvent);
         if let Some(handler) = on_click {
@@ -321,10 +432,9 @@ impl Render for FlyoutMenu {
             window.request_animation_frame();
         }
 
-        let has_any_icon = self
-            .items
-            .iter()
-            .any(|item| matches!(item, FlyoutItem::Action(entry) if entry.icon.is_some()));
+        let has_leading_col = self.items.iter().any(|item| {
+            matches!(item, FlyoutItem::Action(entry) if entry.icon.is_some() || entry.checked)
+        });
         let action_count = self
             .items
             .iter()
@@ -342,6 +452,17 @@ impl Render for FlyoutMenu {
                     .my(px(4.0))
                     .mx(px(6.0))
                     .bg(p.stroke)
+                    .into_any_element(),
+                FlyoutItem::Section(title) => div()
+                    .h(px(24.0))
+                    .px(px(10.0))
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .text_color(p.muted)
+                    .child(title.clone())
                     .into_any_element(),
                 FlyoutItem::Action(entry) => {
                     action_pos += 1;
@@ -363,8 +484,15 @@ impl Render for FlyoutMenu {
                     } else {
                         p.ink
                     };
+                    let leading_icon = if entry.checked {
+                        Some(IconName::Check)
+                    } else {
+                        entry.icon
+                    };
                     let icon_color = if disabled {
                         p.faint
+                    } else if entry.checked {
+                        p.accent
                     } else if entry.danger {
                         p.danger
                     } else {
@@ -403,10 +531,10 @@ impl Render for FlyoutMenu {
                         })
                         .when(!disabled, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
-                                this.activate_index(ix, window, cx);
+                                this.activate_index(ix, false, window, cx);
                             }))
                         })
-                        .when(has_any_icon, |d| {
+                        .when(has_leading_col, |d| {
                             d.child(
                                 div()
                                     .w(px(14.0))
@@ -415,7 +543,7 @@ impl Render for FlyoutMenu {
                                     .flex_shrink_0()
                                     .items_center()
                                     .justify_center()
-                                    .when_some(entry.icon, |slot, icon| {
+                                    .when_some(leading_icon, |slot, icon| {
                                         slot.child(
                                             Icon::new(icon).size(px(14.0)).text_color(icon_color),
                                         )
@@ -429,6 +557,16 @@ impl Render for FlyoutMenu {
                                 .truncate()
                                 .child(entry.label.clone()),
                         )
+                        .when_some(entry.meta.clone(), |d, meta| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_features(theme::tabular())
+                                    .text_size(px(11.0))
+                                    .text_color(if disabled { p.faint } else { p.muted })
+                                    .child(meta),
+                            )
+                        })
                         .a11y_disabled(disabled)
                         .into_any_element()
                 }
@@ -452,7 +590,10 @@ impl Render for FlyoutMenu {
             .font_family(theme::SANS_FONT)
             .font_weight(FontWeight::NORMAL)
             .text_size(px(13.0))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.dismissed_by_key = false;
+                cx.emit(DismissEvent);
+            }))
             .on_action(cx.listener(|this, _: &FlyoutMenuUp, _, cx| {
                 this.move_selection(MenuNavStep::Prev, cx);
             }))
@@ -467,10 +608,11 @@ impl Render for FlyoutMenu {
             }))
             .on_action(cx.listener(|this, _: &FlyoutMenuConfirm, window, cx| {
                 if let Some(ix) = this.selected_index {
-                    this.activate_index(ix, window, cx);
+                    this.activate_index(ix, true, window, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &FlyoutMenuDismiss, _, cx| {
+            .on_action(cx.listener(|this, _: &FlyoutMenuDismiss, _, cx| {
+                this.dismissed_by_key = true;
                 cx.emit(DismissEvent);
             }))
             .children(rows)
@@ -680,5 +822,95 @@ mod tests {
         let (pos, anchor) = resolve_context_menu_anchor(point(px(110.0), px(70.0)), menu, tiny, m);
         assert_eq!(anchor, Anchor::TopLeft);
         assert_eq!(pos, point(px(32.0), px(22.0)));
+    }
+
+    #[test]
+    fn normalize_items_handles_sections_and_drops_empty_sections() {
+        let items = vec![
+            FlyoutItem::Section("EMPTY".into()),
+            FlyoutItem::Separator,
+            FlyoutItem::Section("TYPE".into()),
+            FlyoutItem::Action(MenuEntry::new("All types").checked(true).meta("5")),
+            FlyoutItem::Separator,
+            FlyoutItem::Section("STATE".into()),
+            FlyoutItem::Action(MenuEntry::new("Any state").checked(true).meta("5")),
+            FlyoutItem::Separator,
+            FlyoutItem::Section("TRAILING_EMPTY".into()),
+        ];
+        let normalized = normalize_items(items);
+        assert_eq!(normalized.len(), 5);
+        assert!(matches!(&normalized[0], FlyoutItem::Section(s) if s == "TYPE"));
+        assert!(
+            matches!(&normalized[1], FlyoutItem::Action(e) if e.label == "All types" && e.checked && e.meta.as_deref() == Some("5"))
+        );
+        assert!(matches!(&normalized[2], FlyoutItem::Separator));
+        assert!(matches!(&normalized[3], FlyoutItem::Section(s) if s == "STATE"));
+        assert!(matches!(&normalized[4], FlyoutItem::Action(e) if e.label == "Any state"));
+    }
+
+    #[test]
+    fn step_selection_skips_section_rows_on_all_nav_steps() {
+        let items = vec![
+            FlyoutItem::Section("TYPE".into()),
+            FlyoutItem::Action(MenuEntry::new("All types")),
+            FlyoutItem::Action(MenuEntry::new("Mods only")),
+            FlyoutItem::Separator,
+            FlyoutItem::Section("STATE".into()),
+            FlyoutItem::Action(MenuEntry::new("Any state")),
+            FlyoutItem::Action(MenuEntry::new("Needs attention").disabled(true)),
+        ];
+        assert_eq!(step_selection(&items, None, MenuNavStep::First), Some(1));
+        assert_eq!(step_selection(&items, None, MenuNavStep::Last), Some(5));
+        assert_eq!(step_selection(&items, None, MenuNavStep::Next), Some(1));
+        assert_eq!(step_selection(&items, Some(1), MenuNavStep::Next), Some(2));
+        assert_eq!(step_selection(&items, Some(2), MenuNavStep::Next), Some(5));
+        assert_eq!(step_selection(&items, Some(5), MenuNavStep::Next), Some(1));
+        assert_eq!(step_selection(&items, Some(5), MenuNavStep::Prev), Some(2));
+        assert_eq!(step_selection(&items, Some(1), MenuNavStep::Prev), Some(5));
+    }
+
+    #[test]
+    fn keep_open_refresh_updates_items_in_place_and_clamps_selection() {
+        let mut items = normalize_items(vec![
+            FlyoutItem::Section("TYPE".into()),
+            FlyoutItem::Action(MenuEntry::new("All types").checked(true).keep_open(true)),
+            FlyoutItem::Action(MenuEntry::new("Mods only").keep_open(true)),
+        ]);
+        let mut selected = Some(2);
+
+        // Selecting "Mods only" refreshes items in place; index 2 stays valid and checked flips.
+        let refreshed = vec![
+            FlyoutItem::Section("TYPE".into()),
+            FlyoutItem::Action(MenuEntry::new("All types").keep_open(true)),
+            FlyoutItem::Action(MenuEntry::new("Mods only").checked(true).keep_open(true)),
+            FlyoutItem::Separator,
+            FlyoutItem::Action(MenuEntry::new("Reset filters")),
+        ];
+        apply_keep_open_refresh(&mut items, &mut selected, true, refreshed);
+        assert_eq!(selected, Some(2));
+        assert!(matches!(&items[2], FlyoutItem::Action(e) if e.checked));
+        assert_eq!(items.len(), 5);
+
+        // If the selected row becomes disabled after refresh, keyboard selection clamps cleanly.
+        let disabled_refreshed = vec![
+            FlyoutItem::Section("TYPE".into()),
+            FlyoutItem::Action(MenuEntry::new("All types").checked(true).keep_open(true)),
+            FlyoutItem::Action(MenuEntry::new("Mods only").disabled(true).keep_open(true)),
+        ];
+        apply_keep_open_refresh(&mut items, &mut selected, true, disabled_refreshed);
+        assert_eq!(selected, Some(1));
+
+        // In pointer mode (keyboard_nav = false), invalid selection clears to None.
+        let mut ptr_selected = Some(4);
+        apply_keep_open_refresh(
+            &mut items,
+            &mut ptr_selected,
+            false,
+            vec![
+                FlyoutItem::Section("TYPE".into()),
+                FlyoutItem::Action(MenuEntry::new("All types").checked(true).keep_open(true)),
+            ],
+        );
+        assert_eq!(ptr_selected, None);
     }
 }
