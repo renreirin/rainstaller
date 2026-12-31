@@ -42,7 +42,7 @@ Get-Content .\Rainstaller.exe.sha256
 ## Features
 
 - Opens to a `Home` dashboard with game cards, enabled mod counts, an `Import loadout` action in the header, and an attention banner for missing folders or pending updates.
-- Shares co-op mod lists offline using compact `RAIN1-...` loadout codes. Copy a game's active mods from the game header or import a code from Home or any game view, preview exact installs/updates/enables/disables, and optionally keep extra mods enabled.
+- Shares co-op mod lists offline using compact `RAIN1-...` loadout codes. Open the `Loadout` menu in the game header (or `...` on narrow windows) or right-click a game to copy active mods or import a code, preview exact installs/updates/enables/disables, and optionally keep extra mods enabled. Home also has an `Import loadout` button.
 - Launches installed games with the `Play` button directly via the executable, falling back to `steam://rungameid/<appId>` if direct launch fails and a Steam App ID is configured, with launch status feedback and cooldown.
 - One-click reversible vanilla switch: `Disable all` stashes every enabled mod in dependency order and remembers the snapshot; `Restore (N)` re-enables that set cleanly.
 - Fetches a schema v2 JSON catalog over HTTPS from Cloudflare R2, saves a local copy for offline use, and revalidates with `ETag` / `If-None-Match`. Default URL: `https://dl.reir.in/rainstaller/v2/catalog.json` (editable in Settings).
@@ -51,11 +51,12 @@ Get-Content .\Rainstaller.exe.sha256
 - Stages downloads and extracts in `<game>/.rainstaller/tmp/<op-id>/`, removes temp folders on exit/error/cancel (and prunes empty `<game>/.rainstaller/tmp/` on cleanup and reconcile), moves disabled files to `<game>/.rainstaller/disabled/<mod-id>/`, and backs up overwritten originals in `<game>/.rainstaller/backups/`.
 - Blocks cross-mod file collisions and declared mod conflicts (`conflicts[]`) before committing, guards entries with `minAppVersion` until the app updates, and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
 - Keeps user-modified files matching `BepInEx/config/**` or `preservePaths` across disable and update. Uninstall keeps them unless you opt in.
-- Supports Update, Update All, drift detection on game open, deep SHA-256 verification, and repair.
+- Supports Update, cancellable per-game Update All with atomic update-time dependency resolution, drift detection on game open, deep SHA-256 verification, and repair (including recovery of preserved configs deleted while disabled).
+- Adds right-click context menus on mod rows, sidebar games, and Home cards, animated Fluent 2 dropdown menus, a slide-over inspector below `860px`, hover tooltips explaining disabled controls and blocked status pills, and direct recovery actions in the inspector and conflict, missing-dependency, and locked-file dialogs.
 - Detects Steam libraries across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), with manual overrides and open-in-Explorer. Switching or resetting a deleted game folder clears orphaned mod records instead of deadlocking.
 - Remembers window position/size, sidebar width and collapsed state, theme (`System`, `Light`, `Dark`), Windows 11 backdrop (`Mica`, `Mica Alt`, `Solid`) with system accent colors, and animation preferences across restarts.
 - Automatic background updates check `renreirin/Rainstaller` stable GitHub Releases using `ETag` revalidation, pre-download and triple-verify `Rainstaller.exe.sha256`, swap via a hidden detached script, and show a What's New dialog after relaunching (all toggles configurable in Settings → Updates).
-- Compact bottom status bar in the content area: click the version pill (`v0.1.6`) to open What's New or right-click to copy the version; click the update pill to review or restart (right-click for `View` / `Dismiss`); click the right-hand catalog status pill (`Online` / `Offline copy` / `Saved copy`) to refresh the catalog.
+- Compact bottom status bar in the content area: click the version pill (`v0.1.7`) to open What's New or right-click to copy the version; click the update pill to review or restart (right-click for `View` / `Dismiss`); click the right-hand catalog status pill (`Online` / `Offline copy` / `Saved copy`) to refresh the catalog.
 
 ## Storage layout
 
@@ -97,7 +98,7 @@ Catalog, mod download, redirect, and self-update requests require `https://` (ma
 
 Full schema v2 validation rules and Cloudflare R2 hosting layout live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-2).
 
-## Current limitations (`v0.1.6`)
+## Current limitations (`v0.1.7`)
 
 - Windows 10/11 only at runtime.
 - No public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), local drag-and-drop imports, or named modpack profiles (co-op sharing uses `RAIN1-...` codes against the active catalog).
@@ -126,7 +127,7 @@ crates/
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
 ├── DESIGN.md                 # architecture, mod lifecycle, and Windows Fluent 2 UI tokens
-├── PRODUCT.md                # v0.1.6 scope and user journeys
+├── PRODUCT.md                # v0.1.7 scope and user journeys
 ├── appicon.png               # icon rendered above
 └── screenshots/              # Home dashboard and game mod list screenshots
 ```
