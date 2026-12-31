@@ -67,6 +67,7 @@ pub struct RainstallerWindow {
     side_nav: sidebar::SideNav,
     side_width: f32,
     sidebar_drag: Option<(Point<Pixels>, f32)>,
+    sidebar_save: chrome::SidebarSaveSlot<Task<()>>,
     pub active_dialog_id: Option<DialogId>,
     pub update_dialog_id: Option<DialogId>,
     pub import_loadout_dialog_id: Option<DialogId>,
@@ -203,9 +204,7 @@ impl RainstallerWindow {
             this.on_window_bounds_changed(window, cx);
         }));
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.close_context_menu(window, cx);
-            }
+            this.on_window_activation_changed(window.is_window_active(), window, cx);
         }));
         let close_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -217,6 +216,8 @@ impl RainstallerWindow {
                 if let Some(token) = this.loadout_apply_cancel.take() {
                     token.cancel();
                 }
+                this.finish_sidebar_drag_for_close();
+                this.flush_sidebar_prefs(cx, true);
                 this.record_window_bounds(window);
                 this.flush_window_bounds(cx, true);
             });
@@ -622,6 +623,7 @@ impl RainstallerWindow {
             side_nav,
             side_width,
             sidebar_drag: None,
+            sidebar_save: chrome::SidebarSaveSlot::default(),
             active_dialog_id: None,
             update_dialog_id: None,
             import_loadout_dialog_id: None,

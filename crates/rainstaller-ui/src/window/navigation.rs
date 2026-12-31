@@ -1,4 +1,4 @@
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, FocusHandle, Window};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -71,6 +71,25 @@ impl RainstallerWindow {
                 cx.notify();
             }
         });
+    }
+
+    pub fn reset_mod_filters_and_focus(
+        &mut self,
+        return_focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut restore = false;
+        self.app.update(cx, |app, cx| {
+            if crate::mod_toolbar::activate_filter_quick_reset(app, || {
+                restore = true;
+            }) {
+                cx.notify();
+            }
+        });
+        if restore {
+            return_focus.focus(window, cx);
+        }
     }
 
     pub fn clear_keyboard_nav(&mut self, cx: &mut Context<Self>) {
