@@ -758,4 +758,71 @@ mod tests {
             OverlayFocusTransition::ClearReturnOnly
         );
     }
+
+    #[test]
+    fn inspector_card_interactive_surfaces_use_base_button_and_aria_expanded() {
+        let src = include_str!("cards.rs");
+        assert!(
+            !src.contains("insp-conflict-disable-wrap-"),
+            "conflict inspect and disable actions must be sibling buttons, not nested"
+        );
+        assert!(
+            src.contains(".aria_expanded(files_open)"),
+            "insp-files-toggle-* must expose aria_expanded(files_open)"
+        );
+        for prefix in [
+            "insp-dep",
+            "insp-rec",
+            "insp-conflict-",
+            "insp-files-toggle-",
+        ] {
+            assert!(
+                src.contains(prefix),
+                "expected inspector surface prefix `{prefix}` in inspector/cards.rs"
+            );
+        }
+        let base_buttons = src.matches("BaseButton::new(").count();
+        let control_buttons = src.matches("controls::button(").count()
+            + src.matches("controls::button_small(").count();
+        let on_clicks = src.matches(".on_click(").count();
+        assert!(
+            base_buttons >= 3,
+            "expected BaseButton for related-mod rows, conflict inspect, and files toggle; found {base_buttons}"
+        );
+        assert_eq!(
+            on_clicks,
+            base_buttons + control_buttons,
+            "every .on_click in inspector/cards.rs must belong to BaseButton or controls::button*"
+        );
+        assert_eq!(
+            src.matches(".focus_visible(").count(),
+            base_buttons,
+            "every BaseButton in inspector/cards.rs must define a focus_visible ring"
+        );
+        assert_eq!(
+            src.matches(".accessibility_label(").count(),
+            base_buttons,
+            "every BaseButton in inspector/cards.rs must define an accessibility_label"
+        );
+    }
+
+    #[test]
+    fn files_toggle_aria_label_reflects_count_and_expanded_state() {
+        assert_eq!(
+            cards::files_toggle_aria_label(0, false),
+            "Expand deployed files (0 files)"
+        );
+        assert_eq!(
+            cards::files_toggle_aria_label(1, false),
+            "Expand deployed files (1 file)"
+        );
+        assert_eq!(
+            cards::files_toggle_aria_label(1, true),
+            "Collapse deployed files (1 file)"
+        );
+        assert_eq!(
+            cards::files_toggle_aria_label(4, true),
+            "Collapse deployed files (4 files)"
+        );
+    }
 }
