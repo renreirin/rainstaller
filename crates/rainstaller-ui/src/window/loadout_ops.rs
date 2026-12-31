@@ -20,10 +20,10 @@ impl RainstallerWindow {
                 .find(|g| g.id == game_id)
                 .map(|g| g.name.clone())
                 .unwrap_or_else(|| game_id.clone());
-            match app.catalog.as_ref() {
+            match app.catalog() {
                 Some(cat) => {
                     let default_gs = GameState::default();
-                    let gs = app.game_states.get(&game_id).unwrap_or(&default_gs);
+                    let gs = app.game_state(&game_id).unwrap_or(&default_gs);
                     rainstaller_core::export_game_loadout(cat, gs, &game_id)
                         .map(|res| (game_name, res))
                         .map_err(|err| err.to_string())
@@ -205,7 +205,7 @@ impl RainstallerWindow {
             let dlg = app.import_loadout_dialog.as_ref();
             let decoded = dlg.and_then(|d| d.decoded.as_ref());
             let keep_extra = dlg.is_some_and(|d| d.keep_extra_mods);
-            match (decoded, app.catalog.as_ref()) {
+            match (decoded, app.catalog()) {
                 (Some(code), Some(catalog)) => {
                     let plan_state = loadout_dialog::build_state_for_plan(app, &code.game_id);
                     let plan =

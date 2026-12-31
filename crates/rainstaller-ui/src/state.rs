@@ -1,6 +1,8 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gpui_kit::{App, KeyBinding};
@@ -573,6 +575,39 @@ pub fn resolve_updated_launch(
     }
 }
 
+struct ModSearchKey {
+    name_lower: String,
+    summary_lower: String,
+    author_lower: Option<String>,
+    id_lower: String,
+    tags_lower: Vec<String>,
+}
+
+struct CachedMergedGame {
+    revision: u64,
+    counts: GameCounts,
+    items: Arc<[MergedModItem]>,
+    search_keys: Vec<ModSearchKey>,
+}
+
+struct CachedFilteredGame {
+    game_id: String,
+    revision: u64,
+    filter: ModFilter,
+    query_trimmed: String,
+    items: Arc<[MergedModItem]>,
+}
+
+#[derive(Default)]
+struct DerivedModCache {
+    merged_by_game: HashMap<String, CachedMergedGame>,
+    filtered: Option<CachedFilteredGame>,
+    #[cfg(test)]
+    merged_builds: u64,
+    #[cfg(test)]
+    filtered_builds: u64,
+}
+
 pub struct AppModel {
     pub engine: CoreEngine,
     pub config: Config,
@@ -581,13 +616,15 @@ pub struct AppModel {
     pub system_prefers_reduced_motion: bool,
     pub requested_backdrop: BackdropMode,
     pub effective_backdrop: BackdropMode,
-    pub catalog: Option<Catalog>,
+    catalog: Option<Catalog>,
     pub catalog_source: CatalogSource,
     pub catalog_meta: Option<CatalogMeta>,
     pub catalog_loading: bool,
     pub catalog_error: Option<String>,
     pub offline_error: Option<String>,
-    pub game_states: BTreeMap<String, GameState>,
+    game_states: BTreeMap<String, GameState>,
+    state_revision: u64,
+    derived_cache: RefCell<DerivedModCache>,
     pub game_folders: BTreeMap<String, GameFolderInfo>,
     pub active_view: WorkspaceView,
     pub selected_game_id: Option<String>,
@@ -623,6 +660,8 @@ impl AppModel {
             catalog_error: None,
             offline_error: None,
             game_states: BTreeMap::new(),
+            state_revision: 0,
+            derived_cache: RefCell::new(DerivedModCache::default()),
             game_folders: BTreeMap::new(),
             active_view: WorkspaceView::Home,
             selected_game_id: None,
@@ -640,6 +679,49 @@ impl AppModel {
             announced_update_version: None,
             current_release_notes: None,
         }
+    }
+
+    pub fn catalog(&self) -> Option<&Catalog> {
+        self.catalog.as_ref()
+    }
+
+    pub fn game_state(&self, game_id: &str) -> Option<&GameState> {
+        self.game_states.get(game_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_revision(&self) -> u64 {
+        self.state_revision
+    }
+
+    fn invalidate_derived_cache(&mut self) {
+        self.state_revision = self.state_revision.wrapping_add(1);
+        let mut cache = self.derived_cache.borrow_mut();
+        cache.merged_by_game.clear();
+        cache.filtered = None;
+    }
+
+    pub fn set_game_state(&mut self, game_id: String, state: GameState) {
+        self.game_states.insert(game_id, state);
+        self.invalidate_derived_cache();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn catalog_mut(&mut self) -> Option<&mut Catalog> {
+        self.invalidate_derived_cache();
+        self.catalog.as_mut()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn game_state_mut(&mut self, game_id: &str) -> Option<&mut GameState> {
+        self.invalidate_derived_cache();
+        self.game_states.get_mut(game_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> (u64, u64) {
+        let cache = self.derived_cache.borrow();
+        (cache.merged_builds, cache.filtered_builds)
     }
 
     pub fn is_dialog_open(&self) -> bool {
@@ -682,6 +764,7 @@ impl AppModel {
             self.selected_game_id = catalog.games.first().map(|g| g.id.clone());
         }
         self.catalog = Some(catalog);
+        self.invalidate_derived_cache();
         self.sync_focused_mod_for_active_game();
     }
 
@@ -707,8 +790,8 @@ impl AppModel {
             return Vec::new();
         };
         self.filtered_mods(gid)
-            .into_iter()
-            .map(|item| item.id)
+            .iter()
+            .map(|item| item.id.clone())
             .collect()
     }
 
@@ -748,7 +831,7 @@ impl AppModel {
         self.game_folders.get(game_id).cloned().unwrap_or_default()
     }
 
-    pub fn merged_mods(&self, game_id: &str) -> Vec<MergedModItem> {
+    fn build_merged_entry(&self, game_id: &str) -> CachedMergedGame {
         let game_state = self.game_states.get(game_id);
         let mut conflict_adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         if let Some(catalog) = &self.catalog {
@@ -794,12 +877,14 @@ impl AppModel {
                 .cloned()
                 .collect()
         };
+        let mut counts = GameCounts::default();
         let mut seen = BTreeSet::new();
-        let mut items = Vec::new();
+        let mut paired: Vec<(MergedModItem, ModSearchKey)> = Vec::new();
 
         if let Some(catalog) = &self.catalog {
             for m in catalog.mods.iter().filter(|m| m.game_id == game_id) {
                 seen.insert(m.id.as_str());
+                counts.all += 1;
                 let installed = game_state.and_then(|gs| gs.mods.get(&m.id)).cloned();
                 let installed_version = installed.as_ref().map(|i| i.version.clone());
                 let enabled = installed.as_ref().is_some_and(|i| i.enabled);
@@ -807,126 +892,54 @@ impl AppModel {
                 let has_update = installed_version
                     .as_deref()
                     .is_some_and(|ver| ver != m.version);
-                items.push(MergedModItem {
-                    id: m.id.clone(),
-                    game_id: m.game_id.clone(),
-                    name: if m.name.is_empty() {
-                        m.id.clone()
-                    } else {
-                        m.name.clone()
-                    },
-                    summary: m.summary.clone(),
-                    description: m.description.clone(),
-                    author: m.author.clone(),
-                    version: m.version.clone(),
-                    installed_version,
-                    role: m.role.clone(),
-                    tags: m.tags.clone(),
-                    requires: m.requires.clone(),
-                    min_app_version: m.min_app_version.clone(),
-                    requires_app_update: m.requires_app_update,
-                    recommends: m.recommends.clone(),
-                    active_conflicts: active_conflicts_for(&m.id),
-                    download_size: Some(m.download.size_bytes),
-                    installed,
-                    enabled,
-                    status,
-                    has_update,
-                    unlisted: false,
-                    unsupported_strategy: m.unsupported_strategy,
-                });
-            }
-        }
-
-        if let Some(gs) = game_state {
-            for (id, inst) in &gs.mods {
-                if seen.contains(id.as_str()) {
-                    continue;
-                }
-                items.push(MergedModItem {
-                    id: inst.id.clone(),
-                    game_id: inst.game_id.clone(),
-                    name: if inst.name.is_empty() {
-                        inst.id.clone()
-                    } else {
-                        inst.name.clone()
-                    },
-                    summary: String::new(),
-                    description: None,
-                    author: None,
-                    version: inst.version.clone(),
-                    installed_version: Some(inst.version.clone()),
-                    role: (!inst.role.is_empty()).then(|| inst.role.clone()),
-                    tags: Vec::new(),
-                    requires: inst.requires.clone(),
-                    min_app_version: None,
-                    requires_app_update: false,
-                    recommends: Vec::new(),
-                    active_conflicts: active_conflicts_for(&inst.id),
-                    download_size: None,
-                    installed: Some(inst.clone()),
-                    enabled: inst.enabled,
-                    status: inst.status,
-                    has_update: false,
-                    unlisted: true,
-                    unsupported_strategy: false,
-                });
-            }
-        }
-
-        items.sort_by(|a, b| {
-            role_rank(a.role.as_deref())
-                .cmp(&role_rank(b.role.as_deref()))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-
-        items
-    }
-
-    pub fn filtered_mods(&self, game_id: &str) -> Vec<MergedModItem> {
-        let query = self.search_query.trim().to_lowercase();
-        self.merged_mods(game_id)
-            .into_iter()
-            .filter(|item| match self.filter {
-                ModFilter::All => true,
-                ModFilter::Installed => item.installed.is_some(),
-                ModFilter::Updates => item.has_update,
-            })
-            .filter(|item| {
-                if query.is_empty() {
-                    return true;
-                }
-                item.name.to_lowercase().contains(&query)
-                    || item.summary.to_lowercase().contains(&query)
-                    || item
-                        .author
-                        .as_deref()
-                        .is_some_and(|a| a.to_lowercase().contains(&query))
-                    || item.id.to_lowercase().contains(&query)
-                    || item.tags.iter().any(|t| t.to_lowercase().contains(&query))
-            })
-            .collect()
-    }
-
-    pub fn counts_for_game(&self, game_id: &str) -> GameCounts {
-        let mut counts = GameCounts::default();
-        let game_state = self.game_states.get(game_id);
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-
-        if let Some(catalog) = &self.catalog {
-            for m in catalog.mods.iter().filter(|m| m.game_id == game_id) {
-                seen.insert(m.id.as_str());
-                counts.all += 1;
-                if let Some(inst) = game_state.and_then(|gs| gs.mods.get(&m.id)) {
+                if installed.is_some() {
                     counts.installed += 1;
-                    if inst.enabled {
+                    if enabled {
                         counts.enabled += 1;
                     }
-                    if inst.version != m.version {
+                    if has_update {
                         counts.updates += 1;
                     }
                 }
+                let name = if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                };
+                let key = ModSearchKey {
+                    name_lower: name.to_lowercase(),
+                    summary_lower: m.summary.to_lowercase(),
+                    author_lower: m.author.as_deref().map(str::to_lowercase),
+                    id_lower: m.id.to_lowercase(),
+                    tags_lower: m.tags.iter().map(|t| t.to_lowercase()).collect(),
+                };
+                paired.push((
+                    MergedModItem {
+                        id: m.id.clone(),
+                        game_id: m.game_id.clone(),
+                        name,
+                        summary: m.summary.clone(),
+                        description: m.description.clone(),
+                        author: m.author.clone(),
+                        version: m.version.clone(),
+                        installed_version,
+                        role: m.role.clone(),
+                        tags: m.tags.clone(),
+                        requires: m.requires.clone(),
+                        min_app_version: m.min_app_version.clone(),
+                        requires_app_update: m.requires_app_update,
+                        recommends: m.recommends.clone(),
+                        active_conflicts: active_conflicts_for(&m.id),
+                        download_size: Some(m.download.size_bytes),
+                        installed,
+                        enabled,
+                        status,
+                        has_update,
+                        unlisted: false,
+                        unsupported_strategy: m.unsupported_strategy,
+                    },
+                    key,
+                ));
             }
         }
 
@@ -940,10 +953,178 @@ impl AppModel {
                 if inst.enabled {
                     counts.enabled += 1;
                 }
+                let name = if inst.name.is_empty() {
+                    inst.id.clone()
+                } else {
+                    inst.name.clone()
+                };
+                let key = ModSearchKey {
+                    name_lower: name.to_lowercase(),
+                    summary_lower: String::new(),
+                    author_lower: None,
+                    id_lower: inst.id.to_lowercase(),
+                    tags_lower: Vec::new(),
+                };
+                paired.push((
+                    MergedModItem {
+                        id: inst.id.clone(),
+                        game_id: inst.game_id.clone(),
+                        name,
+                        summary: String::new(),
+                        description: None,
+                        author: None,
+                        version: inst.version.clone(),
+                        installed_version: Some(inst.version.clone()),
+                        role: (!inst.role.is_empty()).then(|| inst.role.clone()),
+                        tags: Vec::new(),
+                        requires: inst.requires.clone(),
+                        min_app_version: None,
+                        requires_app_update: false,
+                        recommends: Vec::new(),
+                        active_conflicts: active_conflicts_for(&inst.id),
+                        download_size: None,
+                        installed: Some(inst.clone()),
+                        enabled: inst.enabled,
+                        status: inst.status,
+                        has_update: false,
+                        unlisted: true,
+                        unsupported_strategy: false,
+                    },
+                    key,
+                ));
             }
         }
 
-        counts
+        paired.sort_by(|(a, ka), (b, kb)| {
+            role_rank(a.role.as_deref())
+                .cmp(&role_rank(b.role.as_deref()))
+                .then_with(|| ka.name_lower.cmp(&kb.name_lower))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut items = Vec::with_capacity(paired.len());
+        let mut search_keys = Vec::with_capacity(paired.len());
+        for (item, key) in paired {
+            items.push(item);
+            search_keys.push(key);
+        }
+
+        CachedMergedGame {
+            revision: self.state_revision,
+            counts,
+            items: Arc::from(items),
+            search_keys,
+        }
+    }
+
+    fn ensure_merged_cached(&self, game_id: &str) {
+        let hit = {
+            let cache = self.derived_cache.borrow();
+            cache
+                .merged_by_game
+                .get(game_id)
+                .is_some_and(|entry| entry.revision == self.state_revision)
+        };
+        if hit {
+            return;
+        }
+        let built = self.build_merged_entry(game_id);
+        let mut cache = self.derived_cache.borrow_mut();
+        #[cfg(test)]
+        {
+            cache.merged_builds += 1;
+        }
+        cache.merged_by_game.insert(game_id.to_string(), built);
+    }
+
+    pub fn merged_mods(&self, game_id: &str) -> Arc<[MergedModItem]> {
+        self.ensure_merged_cached(game_id);
+        let cache = self.derived_cache.borrow();
+        Arc::clone(
+            &cache
+                .merged_by_game
+                .get(game_id)
+                .expect("merged entry populated")
+                .items,
+        )
+    }
+
+    pub fn filtered_mods(&self, game_id: &str) -> Arc<[MergedModItem]> {
+        let query_trimmed = self.search_query.trim();
+        {
+            let cache = self.derived_cache.borrow();
+            if let Some(entry) = cache.filtered.as_ref()
+                && entry.game_id == game_id
+                && entry.revision == self.state_revision
+                && entry.filter == self.filter
+                && entry.query_trimmed == query_trimmed
+            {
+                return Arc::clone(&entry.items);
+            }
+        }
+
+        self.ensure_merged_cached(game_id);
+        let items: Arc<[MergedModItem]> = {
+            let cache = self.derived_cache.borrow();
+            let merged = cache
+                .merged_by_game
+                .get(game_id)
+                .expect("merged entry populated");
+            if self.filter == ModFilter::All && query_trimmed.is_empty() {
+                Arc::clone(&merged.items)
+            } else {
+                let query = query_trimmed.to_lowercase();
+                let filtered: Vec<MergedModItem> = merged
+                    .items
+                    .iter()
+                    .zip(merged.search_keys.iter())
+                    .filter(|(item, _)| match self.filter {
+                        ModFilter::All => true,
+                        ModFilter::Installed => item.installed.is_some(),
+                        ModFilter::Updates => item.has_update,
+                    })
+                    .filter(|(_, key)| {
+                        if query.is_empty() {
+                            return true;
+                        }
+                        key.name_lower.contains(&query)
+                            || key.summary_lower.contains(&query)
+                            || key
+                                .author_lower
+                                .as_deref()
+                                .is_some_and(|a| a.contains(&query))
+                            || key.id_lower.contains(&query)
+                            || key.tags_lower.iter().any(|t| t.contains(&query))
+                    })
+                    .map(|(item, _)| item.clone())
+                    .collect();
+                Arc::from(filtered)
+            }
+        };
+
+        let mut cache = self.derived_cache.borrow_mut();
+        #[cfg(test)]
+        {
+            cache.filtered_builds += 1;
+        }
+        cache.filtered = Some(CachedFilteredGame {
+            game_id: game_id.to_string(),
+            revision: self.state_revision,
+            filter: self.filter,
+            query_trimmed: query_trimmed.to_string(),
+            items: Arc::clone(&items),
+        });
+        items
+    }
+
+    pub fn counts_for_game(&self, game_id: &str) -> GameCounts {
+        self.ensure_merged_cached(game_id);
+        self.derived_cache
+            .borrow()
+            .merged_by_game
+            .get(game_id)
+            .expect("merged entry populated")
+            .counts
     }
 
     pub fn has_selected_mod(&self) -> bool {
@@ -1548,7 +1729,7 @@ mod tests {
                 ModStatus::MissingPayload,
             ),
         );
-        model.game_states.insert("gtfo".into(), gs);
+        model.set_game_state("gtfo".into(), gs);
         (model, dir)
     }
 
@@ -1585,16 +1766,16 @@ mod tests {
         model.filter = ModFilter::Installed;
         let ids: Vec<_> = model
             .filtered_mods("gtfo")
-            .into_iter()
-            .map(|m| m.id)
+            .iter()
+            .map(|m| m.id.clone())
             .collect();
         assert_eq!(ids, vec!["b-fw", "unlisted-x", "z-plugin"]);
 
         model.filter = ModFilter::Updates;
         let ids: Vec<_> = model
             .filtered_mods("gtfo")
-            .into_iter()
-            .map(|m| m.id)
+            .iter()
+            .map(|m| m.id.clone())
             .collect();
         assert_eq!(ids, vec!["z-plugin"]);
 
@@ -2048,7 +2229,7 @@ mod tests {
         let (mut model, dir) = sample_model();
         assert_eq!(model.vanilla_snapshot_count("gtfo"), 0);
 
-        let gs = model.game_states.get_mut("gtfo").expect("gtfo state");
+        let gs = model.game_state_mut("gtfo").expect("gtfo state");
         for m in gs.mods.values_mut() {
             m.enabled = false;
         }
@@ -3223,7 +3404,7 @@ mod tests {
         gs.mods.insert("m2".into(), mk_inst("m2", false));
         gs.mods.insert("unlisted".into(), mk_inst("unlisted", true));
         gs.mods.insert("other".into(), mk_inst("other", true));
-        model.game_states.insert("gtfo".into(), gs);
+        model.set_game_state("gtfo".into(), gs);
 
         assert_eq!(model.enabled_catalog_mod_count("gtfo"), 1);
         assert_eq!(model.enabled_catalog_mod_count("ror2"), 0);
@@ -3341,5 +3522,201 @@ mod tests {
 
         assert!(!mod_row_keys_blocked(false, false, true));
         assert!(mod_row_keys_blocked(true, false, false));
+    }
+
+    #[test]
+    fn derived_cache_reuses_arc_and_counts_without_rebuilding() {
+        let (mut model, dir) = sample_model();
+        let (merged_before, filtered_before) = model.cache_stats();
+
+        let merged1 = model.merged_mods("gtfo");
+        assert_eq!(model.cache_stats(), (merged_before + 1, filtered_before));
+
+        let counts1 = model.counts_for_game("gtfo");
+        let merged2 = model.merged_mods("gtfo");
+        assert!(std::sync::Arc::ptr_eq(&merged1, &merged2));
+        assert_eq!(model.cache_stats(), (merged_before + 1, filtered_before));
+        assert_eq!(
+            counts1,
+            GameCounts {
+                all: 5,
+                installed: 3,
+                enabled: 2,
+                updates: 1,
+            }
+        );
+
+        let filtered1 = model.filtered_mods("gtfo");
+        let filtered2 = model.filtered_mods("gtfo");
+        assert!(std::sync::Arc::ptr_eq(&merged1, &filtered1));
+        assert!(std::sync::Arc::ptr_eq(&filtered1, &filtered2));
+        assert_eq!(model.cache_stats().0, merged_before + 1);
+
+        model.search_query = "  ALICE  ".into();
+        let search1 = model.filtered_mods("gtfo");
+        let builds_after_search = model.cache_stats();
+        assert_eq!(search1.len(), 1);
+        assert_eq!(search1[0].id, "z-plugin");
+
+        model.search_query = "ALICE".into();
+        let search2 = model.filtered_mods("gtfo");
+        assert!(std::sync::Arc::ptr_eq(&search1, &search2));
+        assert_eq!(model.cache_stats(), builds_after_search);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derived_cache_invalidates_on_catalog_game_state_filter_search_and_game_id() {
+        let (mut model, dir) = sample_model();
+        let initial_rev = model.state_revision();
+        let initial_merged = model.merged_mods("gtfo");
+        let initial_filtered = model.filtered_mods("gtfo");
+        assert_eq!(model.cache_stats().0, 1);
+
+        // Filter change invalidates filtered cache without rebuilding merged cache.
+        model.filter = ModFilter::Updates;
+        let updates_only = model.filtered_mods("gtfo");
+        assert!(!std::sync::Arc::ptr_eq(&initial_filtered, &updates_only));
+        assert_eq!(updates_only.len(), 1);
+        assert_eq!(updates_only[0].id, "z-plugin");
+        assert_eq!(model.cache_stats().0, 1);
+
+        // Search change invalidates filtered cache without rebuilding merged cache.
+        model.filter = ModFilter::All;
+        model.search_query = "coop".into();
+        let coop_only = model.filtered_mods("gtfo");
+        assert_eq!(coop_only.len(), 1);
+        assert_eq!(coop_only[0].id, "m-other");
+        assert_eq!(model.cache_stats().0, 1);
+
+        // GameState mutation bumps revision and invalidates merged + counts + filtered.
+        model.search_query.clear();
+        let mut updated_gs = model.game_state("gtfo").cloned().unwrap_or_default();
+        updated_gs.mods.insert(
+            "z-plugin".into(),
+            installed_mod("z-plugin", "Zeta", "2.0.0", "plugin", false, ModStatus::Ok),
+        );
+        let mut middle_inst = installed_mod(
+            "m-other",
+            "Beta Mod",
+            "1.2.0",
+            "plugin",
+            true,
+            ModStatus::MissingPayload,
+        );
+        middle_inst.conflicts = vec!["z-plugin".into()];
+        updated_gs.mods.insert("m-other".into(), middle_inst);
+        model.set_game_state("gtfo".into(), updated_gs);
+        assert!(model.state_revision() > initial_rev);
+
+        let rev_after_gs = model.state_revision();
+        let merged_after_gs = model.merged_mods("gtfo");
+        assert!(!std::sync::Arc::ptr_eq(&initial_merged, &merged_after_gs));
+        assert_eq!(
+            model.counts_for_game("gtfo"),
+            GameCounts {
+                all: 5,
+                installed: 4,
+                enabled: 2,
+                updates: 0,
+            }
+        );
+        let middle = merged_after_gs
+            .iter()
+            .find(|m| m.id == "m-other")
+            .expect("m-other");
+        assert_eq!(middle.status, ModStatus::MissingPayload);
+        let zeta = merged_after_gs
+            .iter()
+            .find(|m| m.id == "z-plugin")
+            .expect("z-plugin");
+        assert_eq!(zeta.active_conflicts, vec!["m-other".to_string()]);
+
+        // Catalog mutation bumps revision and updates another game independently.
+        let mut next_cat = model.catalog().cloned().expect("catalog");
+        next_cat.games.push(Game {
+            id: "ror2".into(),
+            name: "Risk of Rain 2".into(),
+            detect: GameDetect {
+                steam_app_id: Some(632360),
+                steam_folder_name: Some("Risk of Rain 2".into()),
+                executable: "Risk of Rain 2.exe".into(),
+            },
+        });
+        let mut ror2_core = catalog_mod(
+            "r-core",
+            "RoR2 Core",
+            "1.0.0",
+            Some("framework"),
+            "Core framework",
+            Some("Dev"),
+            &["core"],
+        );
+        ror2_core.game_id = "ror2".into();
+        next_cat.mods.push(ror2_core);
+        if let Some(z) = next_cat.mods.iter_mut().find(|m| m.id == "z-plugin") {
+            z.version = "3.0.0".into();
+        }
+        model.apply_catalog(next_cat);
+        assert!(model.state_revision() > rev_after_gs);
+        assert_eq!(model.counts_for_game("gtfo").updates, 1);
+
+        let ror2_filtered = model.filtered_mods("ror2");
+        assert_eq!(ror2_filtered.len(), 1);
+        assert_eq!(ror2_filtered[0].id, "r-core");
+        assert_eq!(model.counts_for_game("ror2").all, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derived_cache_preserves_case_insensitive_sort_order_and_unicode_search() {
+        let (engine, dir) = test_engine();
+        let mut model = AppModel::new(engine);
+        let mk_g1 = |id, name, role, author, tags| {
+            let mut m = catalog_mod(id, name, "1.0.0", role, "", author, tags);
+            m.game_id = "g1".into();
+            m
+        };
+        model.apply_catalog(Catalog {
+            schema_version: 2,
+            catalog_id: "cat".into(),
+            catalog_name: "SortTest".into(),
+            updated_at: String::new(),
+            min_app_version: None,
+            games: vec![Game {
+                id: "g1".into(),
+                name: "Game 1".into(),
+                detect: GameDetect {
+                    steam_app_id: Some(1),
+                    steam_folder_name: None,
+                    executable: "g1.exe".into(),
+                },
+            }],
+            mods: vec![
+                mk_g1("p-z", "beta", None, Some("Élodie"), &["Café"]),
+                mk_g1("p-b", "Alpha", None, None, &[]),
+                mk_g1("p-a", "alpha", None, None, &[]),
+                mk_g1("l-1", "ZebraLib", Some("library"), None, &[]),
+                mk_g1("f-1", "ZuluFW", Some("framework"), None, &[]),
+            ],
+        });
+
+        let merged = model.merged_mods("g1");
+        let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["f-1", "l-1", "p-a", "p-b", "p-z"]);
+
+        model.search_query = "élodie".into();
+        let by_author = model.filtered_mods("g1");
+        assert_eq!(by_author.len(), 1);
+        assert_eq!(by_author[0].id, "p-z");
+
+        model.search_query = "CAFÉ".into();
+        let by_tag = model.filtered_mods("g1");
+        assert_eq!(by_tag.len(), 1);
+        assert_eq!(by_tag[0].id, "p-z");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

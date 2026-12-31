@@ -441,6 +441,7 @@ pub fn render_game_header(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
+    counts: crate::state::GameCounts,
     content_width: f32,
     window: &mut Window,
     cx: &mut App,
@@ -448,7 +449,6 @@ pub fn render_game_header(
     let (
         game_id,
         title,
-        counts,
         enabled_catalog_mods,
         snapshot_count,
         folder,
@@ -470,10 +470,6 @@ pub fn render_game_header(
         let title = active_game
             .map(|g| g.name.clone())
             .unwrap_or_else(|| "Rainstaller".to_string());
-        let counts = game_id
-            .as_deref()
-            .map(|id| app.counts_for_game(id))
-            .unwrap_or_default();
         let enabled_catalog_mods = game_id
             .as_deref()
             .map(|id| app.enabled_catalog_mod_count(id))
@@ -501,7 +497,6 @@ pub fn render_game_header(
         (
             game_id,
             title,
-            counts,
             enabled_catalog_mods,
             snapshot_count,
             folder,

@@ -191,9 +191,8 @@ pub fn render_inspector(
         let ops = ops_entity.read(cx);
         let game_id = app.selected_game_id.as_deref()?;
         let mod_id = app.selected_mod_id.as_deref()?;
-        let mut merged = app.merged_mods(game_id);
-        let pos = merged.iter().position(|m| m.id == mod_id)?;
-        let item = merged.swap_remove(pos);
+        let merged = app.merged_mods(game_id);
+        let item = merged.iter().find(|m| m.id == mod_id)?.clone();
         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
         let game_locked = ops.is_game_locked(&item.game_id);
         let game_launching = ops.is_launching(&item.game_id);
@@ -203,7 +202,11 @@ pub fn render_inspector(
         {
             HashMap::new()
         } else {
-            merged.into_iter().map(|m| (m.id.clone(), m)).collect()
+            merged
+                .iter()
+                .filter(|m| m.id != item.id)
+                .map(|m| (m.id.clone(), m.clone()))
+                .collect()
         };
         let verify_result = app.verify_result(&item.game_id, &item.id).cloned();
         let app_update_status = app.app_update_status.clone();

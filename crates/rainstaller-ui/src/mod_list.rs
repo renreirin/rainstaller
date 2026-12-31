@@ -28,8 +28,8 @@ use crate::{
 pub const MOD_ROW_HEIGHT: Pixels = px(74.0);
 const SKELETON_ROW_COUNT: usize = 6;
 
-struct RowSnapshot {
-    item: MergedModItem,
+struct RowSnapshot<'a> {
+    item: &'a MergedModItem,
     op: Option<ModOpState>,
     game_locked: bool,
     game_launching: bool,
@@ -340,11 +340,8 @@ fn build_mod_context_menu(
         let win = view.read(cx);
         let app = win.app.read(cx);
         let ops = win.ops.read(cx);
-        let Some(item) = app
-            .merged_mods(&game_id)
-            .into_iter()
-            .find(|m| m.id == mod_id)
-        else {
+        let merged = app.merged_mods(&game_id);
+        let Some(item) = merged.iter().find(|m| m.id == mod_id) else {
             return Vec::new();
         };
         let op = ops.op_for_game(&game_id, &mod_id);
@@ -352,7 +349,7 @@ fn build_mod_context_menu(
             installed: item.installed.is_some(),
             enabled: item.enabled,
             has_update: item.has_update,
-            blocked: is_blocked(&item),
+            blocked: is_blocked(item),
             mod_busy: op.is_some(),
             mod_downloading: op.is_some_and(|op| {
                 op.progress.is_some() || op.stage.eq_ignore_ascii_case("downloading")
@@ -656,10 +653,12 @@ pub fn render_mod_list(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
+    counts: crate::state::GameCounts,
     list_scroll: &UniformListScrollHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
+    let all_count = counts.all;
     let (
         catalog_loading,
         has_catalog,
@@ -667,68 +666,34 @@ pub fn render_mod_list(
         offline_error,
         filter,
         search_query,
-        all_count,
+        selected_id,
+        focused_id,
         rows,
     ) = {
         let app = app_entity.read(cx);
-        let ops = ops_entity.read(cx);
         let active_game_id = app.active_game().map(|g| g.id.as_str());
-        let all_count = active_game_id
-            .map(|gid| app.counts_for_game(gid).all)
-            .unwrap_or(0);
-        let filtered = active_game_id
+        let rows: Arc<[MergedModItem]> = active_game_id
             .map(|gid| app.filtered_mods(gid))
-            .unwrap_or_default();
+            .unwrap_or_else(|| Arc::from(Vec::new()));
         let selected_id = if app.inspector_open {
-            app.selected_mod_id.as_deref()
+            app.selected_mod_id.clone()
         } else {
             None
         };
         let focused_id = if app.keyboard_nav_active {
-            app.focused_mod_id.as_deref()
+            app.focused_mod_id.clone()
         } else {
             None
         };
-        let total = filtered.len();
-        let rows: Arc<Vec<RowSnapshot>> = Arc::new(
-            filtered
-                .into_iter()
-                .enumerate()
-                .map(|(ix, item)| {
-                    let op = ops.op_for_game(&item.game_id, &item.id).cloned();
-                    let game_locked = ops.is_game_locked(&item.game_id);
-                    let game_launching = ops.is_launching(&item.game_id);
-                    let conflict_names = if item.active_conflicts.is_empty() {
-                        Vec::new()
-                    } else {
-                        item.active_conflicts
-                            .iter()
-                            .map(|id| app.mod_display_name(&item.game_id, id))
-                            .collect()
-                    };
-                    let selected = selected_id == Some(item.id.as_str());
-                    let keyboard_focused = focused_id == Some(item.id.as_str());
-                    RowSnapshot {
-                        item,
-                        op,
-                        game_locked,
-                        game_launching,
-                        conflict_names,
-                        selected,
-                        keyboard_focused,
-                        is_last: ix + 1 == total,
-                    }
-                })
-                .collect(),
-        );
         (
             app.catalog_loading,
-            app.catalog.is_some(),
+            app.catalog().is_some(),
             app.catalog_error.clone(),
             app.offline_error.clone(),
             app.filter,
             app.search_query.clone(),
-            all_count,
+            selected_id,
+            focused_id,
             rows,
         )
     };
@@ -991,6 +956,8 @@ pub fn render_mod_list(
     } else {
         let count = rows.len();
         let list_rows = Arc::clone(&rows);
+        let list_app = app_entity.clone();
+        let list_ops = ops_entity.clone();
         let list_view = view;
 
         div()
@@ -1003,9 +970,35 @@ pub fn render_mod_list(
                 uniform_list("mod-list", count, move |range, window, cx| {
                     range
                         .filter_map(|ix| {
-                            let snap = list_rows.get(ix)?;
+                            let item = list_rows.get(ix)?;
+                            let (op, game_locked, game_launching, conflict_names) = {
+                                let app = list_app.read(cx);
+                                let ops = list_ops.read(cx);
+                                let op = ops.op_for_game(&item.game_id, &item.id).cloned();
+                                let game_locked = ops.is_game_locked(&item.game_id);
+                                let game_launching = ops.is_launching(&item.game_id);
+                                let conflict_names = if item.active_conflicts.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    item.active_conflicts
+                                        .iter()
+                                        .map(|id| app.mod_display_name(&item.game_id, id))
+                                        .collect()
+                                };
+                                (op, game_locked, game_launching, conflict_names)
+                            };
+                            let snap = RowSnapshot {
+                                item,
+                                op,
+                                game_locked,
+                                game_launching,
+                                conflict_names,
+                                selected: selected_id.as_deref() == Some(item.id.as_str()),
+                                keyboard_focused: focused_id.as_deref() == Some(item.id.as_str()),
+                                is_last: ix + 1 == count,
+                            };
                             Some(
-                                render_mod_row(list_view.clone(), snap, window, cx)
+                                render_mod_row(list_view.clone(), &snap, window, cx)
                                     .into_any_element(),
                             )
                         })
@@ -1030,14 +1023,14 @@ pub fn render_mod_list(
 
 fn render_mod_row(
     view: Entity<RainstallerWindow>,
-    snap: &RowSnapshot,
+    snap: &RowSnapshot<'_>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let p = theme::shell_palette(cx);
     let mono_family = cx.theme().mono_font_family.clone();
 
-    let item = &snap.item;
+    let item = snap.item;
     let op = snap.op.as_ref();
     let is_busy = op.is_some();
     let has_progress = op.is_some_and(|op| op.progress.is_some());

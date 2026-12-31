@@ -196,7 +196,7 @@ impl RainstallerWindow {
                     for (gid, (folder, state, _err)) in snapshots {
                         app.game_folders.insert(gid.clone(), folder);
                         if let Some(gs) = state {
-                            app.game_states.insert(gid, gs);
+                            app.set_game_state(gid, gs);
                         }
                     }
                     app.sync_focused_mod_for_active_game();
@@ -244,7 +244,7 @@ impl RainstallerWindow {
             };
             let _ = this.update(cx, |this, cx| {
                 this.app.update(cx, |app, cx| {
-                    app.game_states.insert(game_id, gs);
+                    app.set_game_state(game_id, gs);
                     app.sync_focused_mod_for_active_game();
                     cx.notify();
                 });

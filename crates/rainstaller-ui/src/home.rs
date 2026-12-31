@@ -109,7 +109,7 @@ pub fn compute_home_attention(app: &AppModel) -> HomeAttention {
     let mut attention = HomeAttention::default();
     for game in app.games() {
         let folder = app.folder_info(&game.id);
-        let gs = app.game_states.get(&game.id);
+        let gs = app.game_state(&game.id);
         if game_has_missing_configured_folder(&folder, gs) {
             attention.missing_folder_games.push(game.name.clone());
             if attention.first_missing_folder_game_id.is_none() {
@@ -171,7 +171,7 @@ pub fn render_home(
             .iter()
             .map(|game| {
                 let folder = app.folder_info(&game.id);
-                let gs = app.game_states.get(&game.id);
+                let gs = app.game_state(&game.id);
                 let counts = app.counts_for_game(&game.id);
                 let path = folder.active_path().map(Path::to_path_buf);
                 let is_verified = path.is_some() && folder.is_verified();
@@ -754,7 +754,7 @@ mod tests {
             deployed_root: Some(PathBuf::from(r"D:\Gone\GTFO")),
             ..GameState::default()
         };
-        model.game_states.insert("gtfo".into(), gs.clone());
+        model.set_game_state("gtfo".into(), gs.clone());
         assert!(compute_home_attention(&model).needs_attention());
 
         // Verified folder + pending update -> attention banner shown.
@@ -783,7 +783,7 @@ mod tests {
                 files: vec![],
             },
         );
-        model.game_states.insert("gtfo".into(), gs);
+        model.set_game_state("gtfo".into(), gs);
         let attn = compute_home_attention(&model);
         assert!(attn.needs_attention());
         assert_eq!(attn.pending_update_count, 1);
@@ -813,7 +813,7 @@ mod tests {
      {
         let (mut model, dir) = test_model();
         // Add a second game so routing must select the specific affected game, not just games[0].
-        if let Some(cat) = model.catalog.as_mut() {
+        if let Some(cat) = model.catalog_mut() {
             cat.games.push(Game {
                 id: "ror2".into(),
                 name: "Risk of Rain 2".into(),
@@ -889,7 +889,7 @@ mod tests {
                 files: vec![],
             },
         );
-        model.game_states.insert("ror2".into(), ror2_gs);
+        model.set_game_state("ror2".into(), ror2_gs);
         assert_eq!(
             compute_home_attention(&model).primary_route(),
             Some(HomeAttentionRoute {
