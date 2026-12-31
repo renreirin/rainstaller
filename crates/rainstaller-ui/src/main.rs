@@ -114,6 +114,7 @@ fn main() -> anyhow::Result<()> {
     let app = gpui_kit::application().with_assets(AppAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.set_global(motion::icon::IconMotions::default());
         theme::install_transparent_root(cx);
         state::bind_app_keys(cx);
         menus::bind_menu_keys(cx);

@@ -218,10 +218,11 @@ pub fn render_home(
                 .child("Home"),
         )
         .child(
-            controls::button(
+            controls::button_motion(
                 "home-import-loadout",
                 "Import loadout",
                 Some(IconName::Import),
+                "home-import-loadout",
                 Tone::Plain,
                 false,
                 false,
@@ -400,8 +401,13 @@ pub fn render_home(
             let card_aria_label = SharedString::from(format!("Open {}", card.name));
             let accent = p.accent;
 
+            let card_icon_key = SharedString::from(format!("home-card-icon-{game_id}"));
+            let card_game_icon =
+                motion::icon::moving_icon(card_icon_key.clone(), IconName::Gamepad2, px(18.0), cx);
+
             let card_el = h_flex()
                 .id(SharedString::from(format!("home-card-{game_id}")))
+                .relative()
                 .when_some(card_focus, |this, handle| this.track_focus(&handle))
                 .role(Role::Button)
                 .aria_label(card_aria_label)
@@ -450,11 +456,8 @@ pub fn render_home(
                                 .bg(p.layer_strong)
                                 .border_1()
                                 .border_color(p.stroke)
-                                .child(
-                                    Icon::new(IconName::Gamepad2)
-                                        .size(px(18.0))
-                                        .text_color(p.ink),
-                                ),
+                                .text_color(p.ink)
+                                .child(card_game_icon),
                         )
                         .child(
                             v_flex()
@@ -548,10 +551,11 @@ pub fn render_home(
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(
-                                    controls::button(
+                                    controls::button_motion(
                                         SharedString::from(format!("home-play-{game_id}")),
                                         "Play",
                                         Some(IconName::Play),
+                                        SharedString::from(format!("home-play-{game_id}")),
                                         Tone::Accent,
                                         card.launching,
                                         play_disabled,
@@ -578,6 +582,7 @@ pub fn render_home(
                                 .text_color(p.muted),
                         ),
                 )
+                .child(motion::icon::icon_probe(card_icon_key))
                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     cx.stop_propagation();
                     let items =

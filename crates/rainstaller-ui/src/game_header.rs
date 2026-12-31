@@ -700,16 +700,22 @@ pub fn render_game_header(
                                             .child(path_label),
                                     )
                                     .when(has_path, |this| {
-                                        this.child(
-                                            Icon::new(IconName::ExternalLink)
-                                                .size(px(12.0))
-                                                .flex_shrink_0()
-                                                .text_color(p.faint),
-                                        )
+                                        let open_key =
+                                            SharedString::from(format!("hdr-folder-open-{gid}"));
+                                        this.child(div().flex_shrink_0().text_color(p.faint).child(
+                                            motion::icon::MovingIcon::new(
+                                                open_key.clone(),
+                                                IconName::ExternalLink,
+                                                px(12.0),
+                                            ),
+                                        ))
+                                        .when(!chip_disabled, |this| {
+                                            this.child(motion::icon::icon_probe(open_key))
+                                        })
                                     }),
                             )
                             .child(
-                                controls::button_small(
+                                controls::button_small_motion(
                                     SharedString::from(format!("folder-pick-{gid}")),
                                     "",
                                     Some(if has_path {
@@ -717,6 +723,7 @@ pub fn render_game_header(
                                     } else {
                                         IconName::FolderOpen
                                     }),
+                                    SharedString::from(format!("hdr-folder-pick-{gid}")),
                                     Tone::Ghost,
                                     false,
                                     game_locked,
@@ -760,10 +767,11 @@ pub fn render_game_header(
                     let vanilla_view = vanilla_view.clone();
                     let vanilla_action = vanilla_action.clone();
                     this.child(
-                        controls::button(
+                        controls::button_motion(
                             "refresh-catalog",
                             "Refresh",
                             Some(IconName::RefreshCw),
+                            "hdr-refresh",
                             Tone::Plain,
                             catalog_loading,
                             false,
@@ -856,10 +864,11 @@ pub fn render_game_header(
                             VanillaAction::Restore(_) => format!("vanilla-restore-{gid}"),
                         };
                         this.child(
-                            controls::button(
+                            controls::button_motion(
                                 SharedString::from(btn_id),
                                 label,
                                 icon,
+                                SharedString::from(format!("hdr-vanilla-{gid}")),
                                 Tone::Plain,
                                 false,
                                 vanilla_disabled,
@@ -885,11 +894,12 @@ pub fn render_game_header(
                     let copy_loadout_view = copy_loadout_view.clone();
                     let import_loadout_view = import_loadout_view.clone();
                     let vanilla_view = vanilla_view.clone();
-                    let trigger = controls::menu_trigger(
+                    let trigger = controls::menu_trigger_motion(
                         "header-overflow-trigger",
                         "",
                         Some(IconName::Ellipsis),
                         None,
+                        "hdr-overflow",
                         Tone::Plain,
                         false,
                         false,
@@ -982,10 +992,11 @@ pub fn render_game_header(
                 })
                 .when_some(play_game_id, |this, gid| {
                     this.child(
-                        controls::button(
+                        controls::button_motion(
                             SharedString::from(format!("game-play-{gid}")),
                             "Play",
                             Some(IconName::Play),
+                            SharedString::from(format!("hdr-play-{gid}")),
                             play_tone,
                             is_launching,
                             play_disabled,
@@ -1002,27 +1013,35 @@ pub fn render_game_header(
                 })
                 .when(show_update_all, |this| {
                     let update_gid = update_all_game_id.clone();
+                    let update_motion_key = SharedString::from(format!(
+                        "hdr-update-all-{}",
+                        update_all_game_id.as_deref().unwrap_or("active")
+                    ));
                     let btn = match update_all_state {
-                        UpdateAllButtonState::Idle { updates, disabled } => controls::button(
-                            "update-all",
-                            format!("Update All ({updates})"),
-                            Some(IconName::ArrowDownToLine),
-                            Tone::Accent,
-                            false,
-                            disabled,
-                            &p,
-                        )
-                        .on_click(move |_, _, cx| {
-                            if let Some(gid) = update_gid.clone() {
-                                update_all_view.update(cx, |this, cx| {
-                                    this.update_all(gid, cx);
-                                });
-                            }
-                        }),
-                        UpdateAllButtonState::Cancel => controls::button(
+                        UpdateAllButtonState::Idle { updates, disabled } => {
+                            controls::button_motion(
+                                "update-all",
+                                format!("Update All ({updates})"),
+                                Some(IconName::ArrowDownToLine),
+                                update_motion_key,
+                                Tone::Accent,
+                                false,
+                                disabled,
+                                &p,
+                            )
+                            .on_click(move |_, _, cx| {
+                                if let Some(gid) = update_gid.clone() {
+                                    update_all_view.update(cx, |this, cx| {
+                                        this.update_all(gid, cx);
+                                    });
+                                }
+                            })
+                        }
+                        UpdateAllButtonState::Cancel => controls::button_motion(
                             "update-all",
                             "Cancel",
                             Some(IconName::Close),
+                            update_motion_key,
                             Tone::Plain,
                             false,
                             false,

@@ -309,10 +309,11 @@ pub fn render_inspector(
                         ),
                 )
                 .child(
-                    controls::button_small(
+                    controls::button_small_motion(
                         "close-inspector",
                         "",
                         Some(IconName::Close),
+                        "insp-close",
                         Tone::Ghost,
                         false,
                         false,
@@ -787,7 +788,9 @@ mod tests {
         }
         let base_buttons = src.matches("BaseButton::new(").count();
         let control_buttons = src.matches("controls::button(").count()
-            + src.matches("controls::button_small(").count();
+            + src.matches("controls::button_motion(").count()
+            + src.matches("controls::button_small(").count()
+            + src.matches("controls::button_small_motion(").count();
         let on_clicks = src.matches(".on_click(").count();
         assert!(
             base_buttons >= 3,
