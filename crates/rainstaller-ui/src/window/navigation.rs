@@ -3,7 +3,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     bridge,
-    state::{ModFilter, WorkspaceView},
+    state::{ModFilter, ModRoleFilter, ModStateFilter, WorkspaceView},
 };
 
 use super::{RainstallerWindow, fetch_game_snapshot};
@@ -28,6 +28,9 @@ impl RainstallerWindow {
             let mut changed = false;
             if app.filter != filter {
                 app.filter = filter;
+                if filter != ModFilter::All && app.state_filter == ModStateFilter::NotInstalled {
+                    app.state_filter = ModStateFilter::All;
+                }
                 app.sync_focused_mod_for_active_game();
                 changed = true;
             }
@@ -36,6 +39,35 @@ impl RainstallerWindow {
                 changed = true;
             }
             if changed {
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn set_role_filter(&mut self, role_filter: ModRoleFilter, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.role_filter != role_filter {
+                app.role_filter = role_filter;
+                app.sync_focused_mod_for_active_game();
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn set_state_filter(&mut self, state_filter: ModStateFilter, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.state_filter != state_filter {
+                app.state_filter = state_filter;
+                app.sync_focused_mod_for_active_game();
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn reset_mod_filters(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if app.reset_mod_filters() {
+                app.sync_focused_mod_for_active_game();
                 cx.notify();
             }
         });
@@ -114,6 +146,7 @@ impl RainstallerWindow {
     pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
             app.filter = ModFilter::All;
+            app.reset_mod_filters();
             app.search_query.clear();
             app.sync_focused_mod_for_active_game();
             cx.notify();

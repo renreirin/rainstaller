@@ -278,6 +278,76 @@ pub enum ModFilter {
     Updates,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ModRoleFilter {
+    #[default]
+    All,
+    ModsOnly,
+    LibrariesAndFrameworks,
+}
+
+impl ModRoleFilter {
+    pub fn matches(self, item: &MergedModItem) -> bool {
+        match self {
+            Self::All => true,
+            Self::ModsOnly => !is_library_or_framework(item.role.as_deref()),
+            Self::LibrariesAndFrameworks => is_library_or_framework(item.role.as_deref()),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All types",
+            Self::ModsOnly => "Mods only",
+            Self::LibrariesAndFrameworks => "Frameworks & libraries",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ModStateFilter {
+    #[default]
+    All,
+    Enabled,
+    Disabled,
+    NotInstalled,
+    NeedsAttention,
+}
+
+impl ModStateFilter {
+    pub fn matches(self, item: &MergedModItem) -> bool {
+        match self {
+            Self::All => true,
+            Self::Enabled => item.installed.is_some() && item.enabled,
+            Self::Disabled => item.installed.is_some() && !item.enabled,
+            Self::NotInstalled => item.installed.is_none(),
+            Self::NeedsAttention => item.needs_attention(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Any state",
+            Self::Enabled => "Enabled",
+            Self::Disabled => "Disabled",
+            Self::NotInstalled => "Not installed",
+            Self::NeedsAttention => "Needs attention",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FacetCounts {
+    pub all_types: usize,
+    pub mods_only: usize,
+    pub libraries_and_frameworks: usize,
+    pub all_states: usize,
+    pub enabled: usize,
+    pub disabled: usize,
+    pub not_installed: usize,
+    pub needs_attention: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GameFolderInfo {
     pub override_path: Option<PathBuf>,
@@ -337,6 +407,16 @@ pub struct MergedModItem {
     pub has_update: bool,
     pub unlisted: bool,
     pub unsupported_strategy: bool,
+}
+
+impl MergedModItem {
+    pub fn needs_attention(&self) -> bool {
+        self.has_update
+            || (self.installed.is_some() && self.status != ModStatus::Ok)
+            || !self.active_conflicts.is_empty()
+            || self.requires_app_update
+            || self.unsupported_strategy
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -594,6 +674,8 @@ struct CachedFilteredGame {
     game_id: String,
     revision: u64,
     filter: ModFilter,
+    role_filter: ModRoleFilter,
+    state_filter: ModStateFilter,
     query_trimmed: String,
     items: Arc<[MergedModItem]>,
 }
@@ -633,6 +715,8 @@ pub struct AppModel {
     pub keyboard_nav_active: bool,
     pub inspector_open: bool,
     pub filter: ModFilter,
+    pub role_filter: ModRoleFilter,
+    pub state_filter: ModStateFilter,
     pub search_query: String,
     pub verify_results: BTreeMap<String, VerifyResult>,
     pub pending_dialog: Option<PendingDialog>,
@@ -670,6 +754,8 @@ impl AppModel {
             keyboard_nav_active: false,
             inspector_open: false,
             filter: ModFilter::All,
+            role_filter: ModRoleFilter::All,
+            state_filter: ModStateFilter::All,
             search_query: String::new(),
             verify_results: BTreeMap::new(),
             pending_dialog: None,
@@ -768,11 +854,28 @@ impl AppModel {
         self.sync_focused_mod_for_active_game();
     }
 
+    pub fn has_active_mod_filters(&self) -> bool {
+        self.role_filter != ModRoleFilter::All || self.state_filter != ModStateFilter::All
+    }
+
+    pub fn active_mod_filter_count(&self) -> usize {
+        usize::from(self.role_filter != ModRoleFilter::All)
+            + usize::from(self.state_filter != ModStateFilter::All)
+    }
+
+    pub fn reset_mod_filters(&mut self) -> bool {
+        let changed = self.has_active_mod_filters();
+        self.role_filter = ModRoleFilter::All;
+        self.state_filter = ModStateFilter::All;
+        changed
+    }
+
     pub fn select_game(&mut self, game_id: &str, filter: ModFilter) -> bool {
         let changed = self.selected_game_id.as_deref() != Some(game_id);
         self.active_view = WorkspaceView::Game;
         self.selected_game_id = Some(game_id.to_string());
         self.filter = filter;
+        self.reset_mod_filters();
         self.search_query.clear();
         if changed {
             self.selected_mod_id = None;
@@ -1057,6 +1160,8 @@ impl AppModel {
                 && entry.game_id == game_id
                 && entry.revision == self.state_revision
                 && entry.filter == self.filter
+                && entry.role_filter == self.role_filter
+                && entry.state_filter == self.state_filter
                 && entry.query_trimmed == query_trimmed
             {
                 return Arc::clone(&entry.items);
@@ -1070,32 +1175,23 @@ impl AppModel {
                 .merged_by_game
                 .get(game_id)
                 .expect("merged entry populated");
-            if self.filter == ModFilter::All && query_trimmed.is_empty() {
+            if self.filter == ModFilter::All
+                && !self.has_active_mod_filters()
+                && query_trimmed.is_empty()
+            {
                 Arc::clone(&merged.items)
             } else {
-                let query = query_trimmed.to_lowercase();
+                let query = (!query_trimmed.is_empty()).then(|| query_trimmed.to_lowercase());
                 let filtered: Vec<MergedModItem> = merged
                     .items
                     .iter()
                     .zip(merged.search_keys.iter())
-                    .filter(|(item, _)| match self.filter {
-                        ModFilter::All => true,
-                        ModFilter::Installed => item.installed.is_some(),
-                        ModFilter::Updates => item.has_update,
+                    .filter(|(item, _)| {
+                        matches_tab(self.filter, item)
+                            && self.role_filter.matches(item)
+                            && self.state_filter.matches(item)
                     })
-                    .filter(|(_, key)| {
-                        if query.is_empty() {
-                            return true;
-                        }
-                        key.name_lower.contains(&query)
-                            || key.summary_lower.contains(&query)
-                            || key
-                                .author_lower
-                                .as_deref()
-                                .is_some_and(|a| a.contains(&query))
-                            || key.id_lower.contains(&query)
-                            || key.tags_lower.iter().any(|t| t.contains(&query))
-                    })
+                    .filter(|(_, key)| query.as_deref().is_none_or(|q| matches_search_key(key, q)))
                     .map(|(item, _)| item.clone())
                     .collect();
                 Arc::from(filtered)
@@ -1111,10 +1207,59 @@ impl AppModel {
             game_id: game_id.to_string(),
             revision: self.state_revision,
             filter: self.filter,
+            role_filter: self.role_filter,
+            state_filter: self.state_filter,
             query_trimmed: query_trimmed.to_string(),
             items: Arc::clone(&items),
         });
         items
+    }
+
+    /// Live cross-facet counts from cached `CachedMergedGame` without per-item lowercasing.
+    pub fn facet_counts(&self, game_id: &str) -> FacetCounts {
+        self.ensure_merged_cached(game_id);
+        let query_trimmed = self.search_query.trim();
+        let query = (!query_trimmed.is_empty()).then(|| query_trimmed.to_lowercase());
+        let cache = self.derived_cache.borrow();
+        let merged = cache
+            .merged_by_game
+            .get(game_id)
+            .expect("merged entry populated");
+        let mut counts = FacetCounts::default();
+        for (item, key) in merged.items.iter().zip(merged.search_keys.iter()) {
+            if !matches_tab(self.filter, item) {
+                continue;
+            }
+            if let Some(q) = query.as_deref()
+                && !matches_search_key(key, q)
+            {
+                continue;
+            }
+            if self.state_filter.matches(item) {
+                counts.all_types += 1;
+                if is_library_or_framework(item.role.as_deref()) {
+                    counts.libraries_and_frameworks += 1;
+                } else {
+                    counts.mods_only += 1;
+                }
+            }
+            if self.role_filter.matches(item) {
+                counts.all_states += 1;
+                if item.installed.is_some() {
+                    if item.enabled {
+                        counts.enabled += 1;
+                    } else {
+                        counts.disabled += 1;
+                    }
+                } else {
+                    counts.not_installed += 1;
+                }
+                if item.needs_attention() {
+                    counts.needs_attention += 1;
+                }
+            }
+        }
+        counts
     }
 
     pub fn counts_for_game(&self, game_id: &str) -> GameCounts {
@@ -1182,8 +1327,32 @@ impl AppModel {
     }
 }
 
+fn matches_tab(filter: ModFilter, item: &MergedModItem) -> bool {
+    match filter {
+        ModFilter::All => true,
+        ModFilter::Installed => item.installed.is_some(),
+        ModFilter::Updates => item.has_update,
+    }
+}
+
+fn matches_search_key(key: &ModSearchKey, query_lower: &str) -> bool {
+    key.name_lower.contains(query_lower)
+        || key.summary_lower.contains(query_lower)
+        || key
+            .author_lower
+            .as_deref()
+            .is_some_and(|a| a.contains(query_lower))
+        || key.id_lower.contains(query_lower)
+        || key.tags_lower.iter().any(|t| t.contains(query_lower))
+}
+
+pub(crate) fn is_library_or_framework(role: Option<&str>) -> bool {
+    role.map(str::trim)
+        .is_some_and(|r| r.eq_ignore_ascii_case("framework") || r.eq_ignore_ascii_case("library"))
+}
+
 fn role_rank(role: Option<&str>) -> u8 {
-    match role {
+    match role.map(str::trim) {
         Some(r) if r.eq_ignore_ascii_case("framework") => 0,
         Some(r) if r.eq_ignore_ascii_case("library") => 1,
         _ => 2,
@@ -3716,6 +3885,252 @@ mod tests {
         let by_tag = model.filtered_mods("g1");
         assert_eq!(by_tag.len(), 1);
         assert_eq!(by_tag[0].id, "p-z");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_role_filter_classifies_known_none_and_unrecognized_roles() {
+        let mk = |role: Option<&str>| {
+            let mut item = MergedModItem {
+                id: "m".into(),
+                game_id: "gtfo".into(),
+                name: "M".into(),
+                summary: String::new(),
+                description: None,
+                author: None,
+                version: "1.0.0".into(),
+                installed_version: None,
+                role: role.map(Into::into),
+                tags: Vec::new(),
+                requires: Vec::new(),
+                min_app_version: None,
+                requires_app_update: false,
+                recommends: Vec::new(),
+                active_conflicts: Vec::new(),
+                download_size: None,
+                installed: None,
+                enabled: false,
+                status: ModStatus::Ok,
+                has_update: false,
+                unlisted: false,
+                unsupported_strategy: false,
+            };
+            item.role = role.map(Into::into);
+            item
+        };
+
+        for dep_role in [Some("framework"), Some("LIBRARY"), Some("  Library ")] {
+            let item = mk(dep_role);
+            assert!(ModRoleFilter::All.matches(&item));
+            assert!(!ModRoleFilter::ModsOnly.matches(&item));
+            assert!(ModRoleFilter::LibrariesAndFrameworks.matches(&item));
+        }
+
+        for mod_role in [
+            Some("plugin"),
+            Some("PLUGIN"),
+            None,
+            Some(""),
+            Some("custom-role"),
+        ] {
+            let item = mk(mod_role);
+            assert!(ModRoleFilter::All.matches(&item));
+            assert!(ModRoleFilter::ModsOnly.matches(&item));
+            assert!(!ModRoleFilter::LibrariesAndFrameworks.matches(&item));
+        }
+    }
+
+    #[test]
+    fn mod_state_filter_matches_enabled_disabled_not_installed_and_attention_reasons() {
+        let base = || MergedModItem {
+            id: "m".into(),
+            game_id: "gtfo".into(),
+            name: "M".into(),
+            summary: String::new(),
+            description: None,
+            author: None,
+            version: "1.0.0".into(),
+            installed_version: None,
+            role: Some("plugin".into()),
+            tags: Vec::new(),
+            requires: Vec::new(),
+            min_app_version: None,
+            requires_app_update: false,
+            recommends: Vec::new(),
+            active_conflicts: Vec::new(),
+            download_size: None,
+            installed: None,
+            enabled: false,
+            status: ModStatus::Ok,
+            has_update: false,
+            unlisted: false,
+            unsupported_strategy: false,
+        };
+
+        let not_installed = base();
+        assert!(ModStateFilter::All.matches(&not_installed));
+        assert!(ModStateFilter::NotInstalled.matches(&not_installed));
+        assert!(!ModStateFilter::Enabled.matches(&not_installed));
+        assert!(!ModStateFilter::Disabled.matches(&not_installed));
+        assert!(!ModStateFilter::NeedsAttention.matches(&not_installed));
+
+        let mut enabled_clean = base();
+        enabled_clean.installed = Some(installed_mod(
+            "m",
+            "M",
+            "1.0.0",
+            "plugin",
+            true,
+            ModStatus::Ok,
+        ));
+        enabled_clean.enabled = true;
+        assert!(ModStateFilter::Enabled.matches(&enabled_clean));
+        assert!(!ModStateFilter::Disabled.matches(&enabled_clean));
+        assert!(!ModStateFilter::NotInstalled.matches(&enabled_clean));
+        assert!(!ModStateFilter::NeedsAttention.matches(&enabled_clean));
+
+        let mut disabled_clean = base();
+        disabled_clean.installed = Some(installed_mod(
+            "m",
+            "M",
+            "1.0.0",
+            "plugin",
+            false,
+            ModStatus::Ok,
+        ));
+        assert!(ModStateFilter::Disabled.matches(&disabled_clean));
+        assert!(!ModStateFilter::Enabled.matches(&disabled_clean));
+        assert!(!ModStateFilter::NeedsAttention.matches(&disabled_clean));
+
+        let mut with_update = enabled_clean.clone();
+        with_update.has_update = true;
+        assert!(ModStateFilter::NeedsAttention.matches(&with_update));
+
+        let mut missing_payload = disabled_clean.clone();
+        missing_payload.status = ModStatus::MissingPayload;
+        assert!(ModStateFilter::NeedsAttention.matches(&missing_payload));
+
+        let mut drifted = enabled_clean.clone();
+        drifted.status = ModStatus::Drifted;
+        assert!(ModStateFilter::NeedsAttention.matches(&drifted));
+
+        let mut conflicted = base();
+        conflicted.active_conflicts = vec!["other".into()];
+        assert!(ModStateFilter::NeedsAttention.matches(&conflicted));
+
+        let mut app_update = base();
+        app_update.requires_app_update = true;
+        assert!(ModStateFilter::NeedsAttention.matches(&app_update));
+
+        let mut unsupported = base();
+        unsupported.unsupported_strategy = true;
+        assert!(ModStateFilter::NeedsAttention.matches(&unsupported));
+    }
+
+    #[test]
+    fn facet_counts_and_derived_cache_invalidation_and_reuse() {
+        let (mut model, dir) = sample_model();
+
+        // Default counts across all 5 sample mods:
+        // b-fw (framework, enabled, Drifted), a-lib (library, not installed),
+        // z-plugin (plugin, enabled, has_update), m-other (None, not installed),
+        // unlisted-x (unlisted, disabled, MissingPayload).
+        let c0 = model.facet_counts("gtfo");
+        assert_eq!(
+            c0,
+            FacetCounts {
+                all_types: 5,
+                mods_only: 3,
+                libraries_and_frameworks: 2,
+                all_states: 5,
+                enabled: 2,
+                disabled: 1,
+                not_installed: 2,
+                needs_attention: 3,
+            }
+        );
+
+        let initial_filtered = model.filtered_mods("gtfo");
+        let stats_initial = model.cache_stats();
+
+        // Changing role_filter invalidates filtered cache without rebuilding merged cache.
+        model.role_filter = ModRoleFilter::ModsOnly;
+        let mods_only = model.filtered_mods("gtfo");
+        assert!(!std::sync::Arc::ptr_eq(&initial_filtered, &mods_only));
+        assert_eq!(mods_only.len(), 3);
+        let stats_after_role = model.cache_stats();
+        assert_eq!(stats_after_role.0, stats_initial.0);
+        assert_eq!(stats_after_role.1, stats_initial.1 + 1);
+
+        // Repeated call with unchanged facets reuses cached Arc without rebuild.
+        let mods_only_again = model.filtered_mods("gtfo");
+        assert!(std::sync::Arc::ptr_eq(&mods_only, &mods_only_again));
+        assert_eq!(model.cache_stats(), stats_after_role);
+
+        // Cross-facet counts: with role=ModsOnly and state=Enabled,
+        // Type counts reflect tab + state=Enabled + search (b-fw + z-plugin = 2 total: 1 mod, 1 fw/lib),
+        // State counts reflect tab + role=ModsOnly + search (z-plugin enabled, unlisted-x disabled, m-other not installed).
+        model.state_filter = ModStateFilter::Enabled;
+        let mods_enabled = model.filtered_mods("gtfo");
+        assert_eq!(mods_enabled.len(), 1);
+        assert_eq!(mods_enabled[0].id, "z-plugin");
+        assert_eq!(model.cache_stats().0, stats_initial.0);
+        assert_eq!(model.cache_stats().1, stats_after_role.1 + 1);
+
+        let cross = model.facet_counts("gtfo");
+        assert_eq!(
+            cross,
+            FacetCounts {
+                all_types: 2,
+                mods_only: 1,
+                libraries_and_frameworks: 1,
+                all_states: 3,
+                enabled: 1,
+                disabled: 1,
+                not_installed: 1,
+                needs_attention: 2,
+            }
+        );
+
+        // Search query narrows both cross-facet groups without breaking counts.
+        model.search_query = "bepinex".into();
+        let search_cross = model.facet_counts("gtfo");
+        assert_eq!(
+            search_cross,
+            FacetCounts {
+                all_types: 1,
+                mods_only: 0,
+                libraries_and_frameworks: 1,
+                all_states: 0,
+                enabled: 0,
+                disabled: 0,
+                not_installed: 0,
+                needs_attention: 0,
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn select_game_and_reset_mod_filters_clear_active_facets() {
+        let (mut model, dir) = sample_model();
+        model.role_filter = ModRoleFilter::LibrariesAndFrameworks;
+        model.state_filter = ModStateFilter::NeedsAttention;
+        assert!(model.has_active_mod_filters());
+        assert_eq!(model.active_mod_filter_count(), 2);
+
+        assert!(model.reset_mod_filters());
+        assert!(!model.has_active_mod_filters());
+        assert_eq!(model.active_mod_filter_count(), 0);
+        assert!(!model.reset_mod_filters());
+
+        model.role_filter = ModRoleFilter::ModsOnly;
+        model.state_filter = ModStateFilter::Disabled;
+        model.select_game("gtfo", ModFilter::Updates);
+        assert_eq!(model.role_filter, ModRoleFilter::All);
+        assert_eq!(model.state_filter, ModStateFilter::All);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

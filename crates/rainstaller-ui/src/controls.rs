@@ -289,6 +289,7 @@ pub fn button(
         None,
         tone,
         false,
+        false,
         loading,
         disabled,
         true,
@@ -313,6 +314,7 @@ pub fn button_small(
         None,
         tone,
         true,
+        false,
         loading,
         disabled,
         true,
@@ -341,6 +343,7 @@ pub fn menu_trigger(
         trailing_icon,
         tone,
         false,
+        false,
         loading,
         disabled,
         false,
@@ -349,11 +352,38 @@ pub fn menu_trigger(
     .styles(move |s| s.selected(move |st| st.bg(press)))
 }
 
+/// Fluent 2 `Filter` menu trigger matching `search_field`'s active accent wash when `active` is true.
+pub fn filter_menu_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
+    active: bool,
+    p: &ShellPalette,
+) -> BaseButton {
+    let press = p.press;
+    button_face(
+        id.into(),
+        label.into(),
+        icon,
+        trailing_icon,
+        Tone::Plain,
+        false,
+        active,
+        false,
+        false,
+        false,
+        p,
+    )
+    .font_features(theme::tabular())
+    .styles(move |s| s.selected(move |st| st.bg(press)))
+}
+
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Vec<FlyoutItem>>;
 
-#[derive(Default)]
 struct MenuButtonState {
     menu: Option<Entity<FlyoutMenu>>,
+    trigger_focus: FocusHandle,
 }
 
 #[derive(IntoElement)]
@@ -367,13 +397,17 @@ struct MenuButtonPopover {
 impl RenderOnce for MenuButtonPopover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let builder = self.builder;
-        let menu_state =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| MenuButtonState::default());
+        let menu_state = window.use_keyed_state(self.id.clone(), cx, |_, cx| MenuButtonState {
+            menu: None,
+            trigger_focus: cx.focus_handle(),
+        });
+        let trigger_focus = menu_state.read(cx).trigger_focus.clone();
+        let trigger = self.trigger.track_focus(&trigger_focus);
 
         Popover::new(SharedString::from(format!("popover:{:?}", self.id)))
             .appearance(false)
             .overlay_closable(false)
-            .trigger(self.trigger)
+            .trigger(trigger)
             .anchor(self.anchor)
             .on_open_change({
                 let menu_state = menu_state.clone();
@@ -389,8 +423,8 @@ impl RenderOnce for MenuButtonPopover {
                 move |_, window, cx| match menu_state.read(cx).menu.clone() {
                     Some(menu) => menu,
                     None => {
-                        let items = (builder)(window, cx);
-                        let menu = cx.new(|cx| FlyoutMenu::new(items, cx));
+                        let menu =
+                            cx.new(|cx| FlyoutMenu::new_dynamic(builder.clone(), window, cx));
                         menu_state.update(cx, |state, _| {
                             state.menu = Some(menu.clone());
                         });
@@ -398,17 +432,26 @@ impl RenderOnce for MenuButtonPopover {
 
                         let popover_state = cx.entity().downgrade();
                         let weak_menu_state = menu_state.downgrade();
+                        let trigger_focus = trigger_focus.clone();
                         window
-                            .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-                                if let Some(popover_state) = popover_state.upgrade() {
-                                    popover_state.update(cx, |state, cx| {
-                                        state.dismiss(window, cx);
+                            .subscribe(
+                                &menu,
+                                cx,
+                                move |menu_entity, _: &DismissEvent, window, cx| {
+                                    let restore_trigger = menu_entity.read(cx).dismissed_by_key();
+                                    if let Some(popover_state) = popover_state.upgrade() {
+                                        popover_state.update(cx, |state, cx| {
+                                            state.dismiss(window, cx);
+                                        });
+                                    }
+                                    if restore_trigger && trigger_focus.is_rendered(window) {
+                                        trigger_focus.focus(window, cx);
+                                    }
+                                    let _ = weak_menu_state.update(cx, |state, _| {
+                                        state.menu = None;
                                     });
-                                }
-                                let _ = weak_menu_state.update(cx, |state, _| {
-                                    state.menu = None;
-                                });
-                            })
+                                },
+                            )
                             .detach();
 
                         menu
@@ -447,6 +490,7 @@ fn button_face(
     trailing_icon: Option<IconName>,
     tone: Tone,
     small: bool,
+    active_accent: bool,
     loading: bool,
     disabled: bool,
     stop_mouse_down: bool,
@@ -455,10 +499,20 @@ fn button_face(
     let p = *p;
     let clear = Hsla::transparent_black();
     let (bg, fg, border) = match tone {
+        Tone::Plain if active_accent => (
+            theme::mix(p.control_face, p.accent, 0.09),
+            p.ink,
+            p.accent.opacity(0.55),
+        ),
         Tone::Plain => (p.control_face, p.ink, p.stroke),
         Tone::Accent => (p.accent, p.on_accent, clear),
         Tone::Danger => (p.danger, p.on_danger, clear),
         Tone::Ghost => (clear, p.ink, clear),
+    };
+    let leading_fg = if tone == Tone::Plain && active_accent {
+        p.accent
+    } else {
+        fg
     };
     let icon_only = label.is_empty() && trailing_icon.is_none() && (icon.is_some() || loading);
     let height = if small { px(24.0) } else { px(32.0) };
@@ -486,6 +540,9 @@ fn button_face(
         .when(!inert, |b| {
             b.cursor_pointer()
                 .hover(move |s| match tone {
+                    Tone::Plain if active_accent => {
+                        s.bg(theme::mix(p.control_hover, p.accent, 0.14))
+                    }
                     Tone::Plain => s.bg(p.control_hover),
                     Tone::Ghost => s.bg(p.hover),
                     Tone::Accent => s.bg(brighter(p.accent)),
@@ -498,16 +555,21 @@ fn button_face(
                 })
         })
         .focus_visible(move |s| s.shadow(focus_ring(p.accent)))
-        .when(tone == Tone::Plain, |b| b.child(control_edge(&p)))
+        .when(tone == Tone::Plain && !active_accent, |b| {
+            b.child(control_edge(&p))
+        })
+        .when(tone == Tone::Plain && active_accent, |b| {
+            b.child(accent_edge(p.accent, px(1.0)))
+        })
         .disabled(inert)
         .when(disabled && !loading, |b| b.opacity(0.5))
         .when(!label.is_empty(), |b| b.accessibility_label(label.clone()))
         .when(loading, |b| {
-            b.child(spinner((id.clone(), "spin"), glyph_px, fg))
+            b.child(spinner((id.clone(), "spin"), glyph_px, leading_fg))
         })
         .when(!loading, |b| {
             b.when_some(icon, |b, name| {
-                b.child(Icon::new(name).size(px(glyph_px)).text_color(fg))
+                b.child(Icon::new(name).size(px(glyph_px)).text_color(leading_fg))
             })
         })
         .when(!label.is_empty(), |b| b.child(label))
