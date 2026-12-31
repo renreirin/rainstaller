@@ -94,8 +94,15 @@ impl RainstallerWindow {
                 cx.notify();
             }
         });
-        if closed && !self.is_dialog_open(window, cx) && !self.is_text_input_focused(window, cx) {
-            self.focus_handle.focus(window, cx);
+        if closed {
+            self.inspector_overlay_active = false;
+            let return_focus = self.inspector_return_focus.take();
+            if !self.is_dialog_open(window, cx) && !self.is_text_input_focused(window, cx) {
+                let target = return_focus
+                    .filter(|h| h.is_rendered(window))
+                    .unwrap_or_else(|| self.focus_handle.clone());
+                target.focus(window, cx);
+            }
         }
     }
 

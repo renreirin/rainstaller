@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
     assets::IconName,
     component::{
@@ -169,6 +169,59 @@ fn resolve_update_dialog_details(
     UpdateDialogDetails::default()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateDialogInitialFocus {
+    Primary,
+    Close,
+    Later,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateDialogEnterBehavior {
+    Ignore,
+    Close,
+    Download,
+    RestartToUpdate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UpdateDialogFocusPolicy {
+    initial_focus: UpdateDialogInitialFocus,
+    enter: UpdateDialogEnterBehavior,
+}
+
+fn resolve_update_dialog_policy(
+    is_whats_new: bool,
+    primary: UpdatePrimaryAction,
+) -> UpdateDialogFocusPolicy {
+    if is_whats_new {
+        return UpdateDialogFocusPolicy {
+            initial_focus: UpdateDialogInitialFocus::Close,
+            enter: UpdateDialogEnterBehavior::Close,
+        };
+    }
+    match primary {
+        UpdatePrimaryAction::None => UpdateDialogFocusPolicy {
+            initial_focus: UpdateDialogInitialFocus::Close,
+            enter: UpdateDialogEnterBehavior::Close,
+        },
+        UpdatePrimaryAction::DownloadAndInstall => UpdateDialogFocusPolicy {
+            initial_focus: UpdateDialogInitialFocus::Primary,
+            enter: UpdateDialogEnterBehavior::Download,
+        },
+        UpdatePrimaryAction::RestartToUpdate { disabled: false } => UpdateDialogFocusPolicy {
+            initial_focus: UpdateDialogInitialFocus::Primary,
+            enter: UpdateDialogEnterBehavior::RestartToUpdate,
+        },
+        UpdatePrimaryAction::RestartToUpdate { disabled: true }
+        | UpdatePrimaryAction::CancelDownload
+        | UpdatePrimaryAction::Installing => UpdateDialogFocusPolicy {
+            initial_focus: UpdateDialogInitialFocus::Later,
+            enter: UpdateDialogEnterBehavior::Ignore,
+        },
+    }
+}
+
 /// Whether Escape and backdrop clicks may dismiss the update dialog in its current state.
 pub fn is_update_dialog_closable(mode: &UpdateDialogMode, status: &AppUpdateStatus) -> bool {
     match mode {
@@ -196,14 +249,27 @@ pub fn sync_update_dialog(
 
     if has_dialog && active_id.is_none() {
         let id = open_update_dialog(window_entity.clone(), window, cx);
+        let initial_focus = window_entity.read(cx).update_dialog_initial_focus.clone();
         window_entity.update(cx, |this, _| {
             this.update_dialog_id = Some(id);
+        });
+        let win_entity = window_entity.clone();
+        window.defer(cx, move |window, cx| {
+            let still_open = {
+                let win = win_entity.read(cx);
+                win.update_dialog_id == Some(id) && win.app.read(cx).update_dialog.is_some()
+            };
+            if still_open {
+                initial_focus.focus(window, cx);
+            }
         });
     } else if !has_dialog && let Some(id) = active_id {
         window_entity.update(cx, |this, _| {
             this.update_dialog_id = None;
         });
         window.close_dialog_by_id(id, cx);
+        let fallback = window_entity.read(cx).focus_handle.clone();
+        controls::ensure_focus_after_dialog_close(&fallback, window, cx);
     }
 }
 
@@ -233,7 +299,7 @@ fn open_update_dialog(
     let id = window.open_dialog(cx, move |dialog, _window, cx| {
         let p = theme::shell_palette(cx);
 
-        let (active_id, live_mode, status, active_ops) = {
+        let (active_id, live_mode, status, active_ops, initial_focus) = {
             let win = render_entity.read(cx);
             let app = win.app.read(cx);
             (
@@ -241,6 +307,7 @@ fn open_update_dialog(
                 app.update_dialog.clone(),
                 app.app_update_status.clone(),
                 win.ops.read(cx).active_summary().0,
+                win.update_dialog_initial_focus.clone(),
             )
         };
         let expected_id = render_id_slot.get();
@@ -300,6 +367,7 @@ fn open_update_dialog(
                 details,
                 active_ops,
             },
+            initial_focus,
             render_entity.clone(),
             cx,
         )
@@ -370,6 +438,7 @@ struct UpdateDialogState {
 fn render_update_dialog(
     dialog: Dialog,
     state: UpdateDialogState,
+    initial_focus: FocusHandle,
     window_entity: Entity<RainstallerWindow>,
     cx: &mut App,
 ) -> Dialog {
@@ -428,6 +497,7 @@ fn render_update_dialog(
                     ),
                 );
             }
+            let policy = resolve_update_dialog_policy(true, UpdatePrimaryAction::None);
             footer = footer.child(
                 controls::button(
                     "whats-new-got-it",
@@ -439,6 +509,10 @@ fn render_update_dialog(
                     &p,
                 )
                 .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                .when(
+                    policy.initial_focus == UpdateDialogInitialFocus::Close,
+                    |b| b.track_focus(&initial_focus),
+                )
                 .on_click(move |_, _, cx| {
                     close_entity.update(cx, |this, cx| {
                         this.close_update_dialog(cx);
@@ -447,6 +521,7 @@ fn render_update_dialog(
             );
 
             dialog
+                .on_ok(move |_, _, _| policy.enter == UpdateDialogEnterBehavior::Close)
                 .child(
                     controls::dialog_body()
                         .gap(px(14.0))
@@ -487,6 +562,7 @@ fn render_update_dialog(
             };
 
             let primary = resolve_update_primary_action(&status, active_ops);
+            let policy = resolve_update_dialog_policy(false, primary);
             let is_installing = matches!(status, AppUpdateStatus::Installing);
 
             let mut body = v_flex().gap(px(12.0));
@@ -704,6 +780,7 @@ fn render_update_dialog(
             }
 
             let later_entity = window_entity.clone();
+            let ok_entity = window_entity.clone();
             match primary {
                 UpdatePrimaryAction::None => {
                     footer = footer.child(
@@ -717,6 +794,10 @@ fn render_update_dialog(
                             &p,
                         )
                         .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                        .when(
+                            policy.initial_focus == UpdateDialogInitialFocus::Close,
+                            |b| b.track_focus(&initial_focus),
+                        )
                         .on_click(move |_, _, cx| {
                             later_entity.update(cx, |this, cx| {
                                 this.close_update_dialog(cx);
@@ -727,6 +808,7 @@ fn render_update_dialog(
                 action => {
                     let action_entity = window_entity;
                     let label = action.label().unwrap_or_default();
+                    let track_primary = policy.initial_focus == UpdateDialogInitialFocus::Primary;
                     let primary_btn = match action {
                         UpdatePrimaryAction::RestartToUpdate { disabled } => {
                             let btn = controls::button(
@@ -739,6 +821,7 @@ fn render_update_dialog(
                                 &p,
                             )
                             .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                            .when(track_primary, |b| b.track_focus(&initial_focus))
                             .on_click(move |_, _, cx| {
                                 action_entity.update(cx, |this, cx| {
                                     this.install_pending_update(cx);
@@ -762,6 +845,7 @@ fn render_update_dialog(
                             &p,
                         )
                         .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                        .when(track_primary, |b| b.track_focus(&initial_focus))
                         .on_click(move |_, _, cx| {
                             action_entity.update(cx, |this, cx| {
                                 this.download_app_update(cx);
@@ -805,6 +889,11 @@ fn render_update_dialog(
                             &p,
                         )
                         .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                        .when(
+                            policy.initial_focus == UpdateDialogInitialFocus::Later
+                                && !is_installing,
+                            |b| b.track_focus(&initial_focus),
+                        )
                         .on_click(move |_, _, cx| {
                             later_entity.update(cx, |this, cx| {
                                 this.close_update_dialog(cx);
@@ -815,6 +904,22 @@ fn render_update_dialog(
             }
 
             dialog
+                .on_ok(move |_, _, cx| match policy.enter {
+                    UpdateDialogEnterBehavior::Close => true,
+                    UpdateDialogEnterBehavior::Download => {
+                        ok_entity.update(cx, |this, cx| {
+                            this.download_app_update(cx);
+                        });
+                        false
+                    }
+                    UpdateDialogEnterBehavior::RestartToUpdate => {
+                        ok_entity.update(cx, |this, cx| {
+                            this.install_pending_update(cx);
+                        });
+                        false
+                    }
+                    UpdateDialogEnterBehavior::Ignore => false,
+                })
                 .child(
                     controls::dialog_body()
                         .gap(px(14.0))
@@ -1037,5 +1142,64 @@ mod tests {
         let empty = resolve_whats_new_presentation("", false);
         assert_eq!(empty.title, "Rainstaller");
         assert_eq!(empty.github_url, None);
+    }
+
+    #[test]
+    fn update_dialog_policy_covers_whats_new_and_all_primary_states() {
+        assert_eq!(
+            resolve_update_dialog_policy(true, UpdatePrimaryAction::None),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Close,
+                enter: UpdateDialogEnterBehavior::Close,
+            }
+        );
+        assert_eq!(
+            resolve_update_dialog_policy(false, UpdatePrimaryAction::None),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Close,
+                enter: UpdateDialogEnterBehavior::Close,
+            }
+        );
+        assert_eq!(
+            resolve_update_dialog_policy(false, UpdatePrimaryAction::DownloadAndInstall),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Primary,
+                enter: UpdateDialogEnterBehavior::Download,
+            }
+        );
+        assert_eq!(
+            resolve_update_dialog_policy(
+                false,
+                UpdatePrimaryAction::RestartToUpdate { disabled: false },
+            ),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Primary,
+                enter: UpdateDialogEnterBehavior::RestartToUpdate,
+            }
+        );
+        assert_eq!(
+            resolve_update_dialog_policy(
+                false,
+                UpdatePrimaryAction::RestartToUpdate { disabled: true },
+            ),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Later,
+                enter: UpdateDialogEnterBehavior::Ignore,
+            }
+        );
+        assert_eq!(
+            resolve_update_dialog_policy(false, UpdatePrimaryAction::CancelDownload),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Later,
+                enter: UpdateDialogEnterBehavior::Ignore,
+            }
+        );
+        assert_eq!(
+            resolve_update_dialog_policy(false, UpdatePrimaryAction::Installing),
+            UpdateDialogFocusPolicy {
+                initial_focus: UpdateDialogInitialFocus::Later,
+                enter: UpdateDialogEnterBehavior::Ignore,
+            }
+        );
     }
 }

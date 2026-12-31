@@ -197,6 +197,11 @@ pub fn format_apply_loadout_toast(game_name: &str, res: &LoadoutApplyResult) -> 
     }
 }
 
+/// Whether pressing Enter in the Import Loadout dialog should submit the plan.
+fn should_apply_loadout_on_enter(applying: bool, cta_disabled: bool) -> bool {
+    !applying && !cta_disabled
+}
+
 /// Build a minimal in-memory `State` for live `plan_loadout` recomputation without touching disk.
 pub fn build_state_for_plan(app: &AppModel, game_id: &str) -> State {
     let mut state = State::default();
@@ -242,6 +247,8 @@ pub fn sync_import_loadout_dialog(
             this.import_loadout_dialog_id = None;
         });
         window.close_dialog_by_id(id, cx);
+        let fallback = window_entity.read(cx).focus_handle.clone();
+        controls::ensure_focus_after_dialog_close(&fallback, window, cx);
     }
 }
 
@@ -949,6 +956,17 @@ fn attach_footer(
     window_entity: Entity<RainstallerWindow>,
     p: &ShellPalette,
 ) -> Dialog {
+    let apply_on_enter = should_apply_loadout_on_enter(applying, cta.disabled);
+    let ok_entity = window_entity.clone();
+    let dialog = dialog.on_ok(move |_, window, cx| {
+        if apply_on_enter {
+            ok_entity.update(cx, |this, cx| {
+                this.apply_import_loadout(window, cx);
+            });
+        }
+        // Keep the dialog open to show progress when applying and avoid silent dismiss otherwise.
+        false
+    });
     if applying {
         let cancel_entity = window_entity;
         dialog.footer(
@@ -1531,5 +1549,13 @@ mod tests {
         unknown_mods.target_mod_ids.clear();
         let mods_msg = no_known_targets_heading(&unknown_mods);
         assert!(mods_msg.contains("references mods not found"));
+    }
+
+    #[test]
+    fn loadout_dialog_enter_applies_only_when_idle_and_enabled() {
+        assert!(should_apply_loadout_on_enter(false, false));
+        assert!(!should_apply_loadout_on_enter(false, true));
+        assert!(!should_apply_loadout_on_enter(true, false));
+        assert!(!should_apply_loadout_on_enter(true, true));
     }
 }

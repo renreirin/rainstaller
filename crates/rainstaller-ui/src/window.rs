@@ -5,7 +5,7 @@ mod mod_ops;
 mod navigation;
 mod updater_ops;
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
@@ -29,7 +29,7 @@ use rainstaller_core::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    APP_ICON_ASSET_PATH, action_dialog, bridge, caption, game_header, home, inspector,
+    APP_ICON_ASSET_PATH, action_dialog, bridge, caption, controls, game_header, home, inspector,
     loadout_dialog, menus, mod_list, mod_toolbar, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
@@ -55,6 +55,13 @@ pub struct RainstallerWindow {
     pub loadout_code_input: Entity<InputState>,
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
+    inspector_overlay_focus: FocusHandle,
+    inspector_close_focus: FocusHandle,
+    inspector_overlay_active: bool,
+    inspector_return_focus: Option<FocusHandle>,
+    pub action_dialog_initial_focus: FocusHandle,
+    pub update_dialog_initial_focus: FocusHandle,
+    home_card_focus: HashMap<String, FocusHandle>,
     pub inspector_files_open: bool,
     inspector_overlay: Option<bool>,
     side_nav: sidebar::SideNav,
@@ -182,6 +189,10 @@ impl RainstallerWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste RAIN1-… share code"));
         let list_scroll = UniformListScrollHandle::new();
         let focus_handle = cx.focus_handle();
+        let inspector_overlay_focus = cx.focus_handle();
+        let inspector_close_focus = cx.focus_handle().tab_stop(true);
+        let action_dialog_initial_focus = cx.focus_handle().tab_stop(true);
+        let update_dialog_initial_focus = cx.focus_handle().tab_stop(true);
         focus_handle.focus(window, cx);
         let window_handle = window.window_handle();
 
@@ -598,6 +609,13 @@ impl RainstallerWindow {
             loadout_code_input,
             list_scroll,
             focus_handle,
+            inspector_overlay_focus,
+            inspector_close_focus,
+            inspector_overlay_active: false,
+            inspector_return_focus: None,
+            action_dialog_initial_focus,
+            update_dialog_initial_focus,
+            home_card_focus: HashMap::new(),
             inspector_files_open: false,
             inspector_overlay: None,
             side_nav,
@@ -783,6 +801,8 @@ impl RainstallerWindow {
             &self.ops,
             self.inspector_files_open,
             self.is_inspector_overlay(window),
+            &self.inspector_overlay_focus,
+            &self.inspector_close_focus,
             window,
             cx,
         );
@@ -841,13 +861,96 @@ impl RainstallerWindow {
             )
     }
 
+    fn sync_inspector_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (active_view, inspector_open, has_selected) = {
+            let app = self.app.read(cx);
+            (app.active_view, app.inspector_open, app.has_selected_mod())
+        };
+        let inspector_still_open =
+            active_view == WorkspaceView::Game && inspector_open && has_selected;
+        let now_overlay_open = inspector_still_open && self.is_inspector_overlay(window);
+        let dialog_open = self.is_dialog_open(window, cx);
+
+        match inspector::resolve_overlay_focus_transition(
+            self.inspector_overlay_active,
+            now_overlay_open,
+            inspector_still_open,
+            dialog_open,
+        ) {
+            inspector::OverlayFocusTransition::None => {}
+            inspector::OverlayFocusTransition::CaptureAndFocusOverlay => {
+                self.inspector_overlay_active = true;
+                if self.inspector_return_focus.is_none() {
+                    let prior = window
+                        .focused(cx)
+                        .filter(|_| !self.inspector_overlay_focus.contains_focused(window, cx))
+                        .unwrap_or_else(|| self.focus_handle.clone());
+                    self.inspector_return_focus = Some(prior);
+                }
+                let entity = cx.entity();
+                let overlay_focus = self.inspector_overlay_focus.clone();
+                let close_focus = self.inspector_close_focus.clone();
+                window.defer(cx, move |window, cx| {
+                    let (overlay_active, dialog_tracked) = {
+                        let win = entity.read(cx);
+                        (
+                            win.inspector_overlay_active,
+                            win.active_dialog_id.is_some()
+                                || win.update_dialog_id.is_some()
+                                || win.import_loadout_dialog_id.is_some()
+                                || win.app.read(cx).is_dialog_open(),
+                        )
+                    };
+                    let still_overlay =
+                        overlay_active && !dialog_tracked && !window.has_active_dialog(cx);
+                    if still_overlay && !overlay_focus.contains_focused(window, cx) {
+                        close_focus.focus(window, cx);
+                    }
+                });
+            }
+            inspector::OverlayFocusTransition::RestoreAndClearReturn => {
+                self.inspector_overlay_active = false;
+                let return_focus = self.inspector_return_focus.take();
+                if self.inspector_overlay_focus.contains_focused(window, cx)
+                    || window.focused(cx).is_none()
+                {
+                    let target = return_focus
+                        .filter(|h| h.is_rendered(window))
+                        .unwrap_or_else(|| self.focus_handle.clone());
+                    target.focus(window, cx);
+                }
+            }
+            inspector::OverlayFocusTransition::ClearReturnOnly => {
+                self.inspector_overlay_active = false;
+                self.inspector_return_focus = None;
+            }
+        }
+    }
+
     fn render_home_workspace(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let game_ids: Vec<String> = self
+            .app
+            .read(cx)
+            .games()
+            .iter()
+            .map(|g| g.id.clone())
+            .collect();
+        home::reconcile_card_focus_handles(&mut self.home_card_focus, &game_ids, || {
+            cx.focus_handle().tab_stop(true)
+        });
         let view = cx.entity();
-        home::render_home(view, &self.app, &self.ops, window, cx)
+        home::render_home(
+            view,
+            &self.app,
+            &self.ops,
+            &self.home_card_focus,
+            window,
+            cx,
+        )
     }
 
     fn render_settings_workspace(
@@ -875,6 +978,7 @@ impl Render for RainstallerWindow {
             self.inspector_overlay,
             content_width,
         ));
+        self.sync_inspector_overlay_focus(window, cx);
         let palette = theme::shell_palette(cx);
         let view = cx.entity();
         let active_view = self.app.read(cx).active_view;
@@ -1003,6 +1107,7 @@ impl Render for RainstallerWindow {
                 }
                 if let Some(id) = this.active_dialog_id.take() {
                     window.close_dialog_by_id(id, cx);
+                    controls::ensure_focus_after_dialog_close(&this.focus_handle, window, cx);
                     this.app.update(cx, |app, cx| {
                         app.pending_dialog = None;
                         cx.notify();
@@ -1021,6 +1126,7 @@ impl Render for RainstallerWindow {
                     }
                     if let Some(id) = this.update_dialog_id.take() {
                         window.close_dialog_by_id(id, cx);
+                        controls::ensure_focus_after_dialog_close(&this.focus_handle, window, cx);
                     }
                     this.app.update(cx, |app, cx| {
                         app.update_dialog = None;
@@ -1043,6 +1149,7 @@ impl Render for RainstallerWindow {
                     }
                     if let Some(id) = this.import_loadout_dialog_id.take() {
                         window.close_dialog_by_id(id, cx);
+                        controls::ensure_focus_after_dialog_close(&this.focus_handle, window, cx);
                     }
                     this.app.update(cx, |app, cx| {
                         app.import_loadout_dialog = None;

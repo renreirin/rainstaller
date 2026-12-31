@@ -1,8 +1,11 @@
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    App, ClickEvent, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
     div,
@@ -137,10 +140,25 @@ struct HomeGameCardData {
     can_play: bool,
 }
 
+/// Reconcile persistent keyed card focus handles against the current game list:
+/// preserves existing handles across repaints/reorders and prunes removed games.
+pub fn reconcile_card_focus_handles<T>(
+    handles: &mut HashMap<String, T>,
+    game_ids: &[String],
+    mut make_handle: impl FnMut() -> T,
+) {
+    let active: HashSet<&str> = game_ids.iter().map(String::as_str).collect();
+    handles.retain(|id, _| active.contains(id.as_str()));
+    for id in game_ids {
+        handles.entry(id.clone()).or_insert_with(&mut make_handle);
+    }
+}
+
 pub fn render_home(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
+    card_focus_handles: &HashMap<String, FocusHandle>,
     _window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -373,9 +391,16 @@ pub fn render_home(
             } else {
                 format!("{} updates", card.updates)
             };
+            let card_focus = card_focus_handles.get(&game_id).cloned();
+            let card_focus_click = card_focus.clone();
+            let card_aria_label = SharedString::from(format!("Open {}", card.name));
+            let accent = p.accent;
 
             h_flex()
                 .id(SharedString::from(format!("home-card-{game_id}")))
+                .when_some(card_focus, |this, handle| this.track_focus(&handle))
+                .role(Role::Button)
+                .aria_label(card_aria_label)
                 .w_full()
                 .min_h(px(72.0))
                 .px(px(16.0))
@@ -390,7 +415,15 @@ pub fn render_home(
                 .cursor_pointer()
                 .hover(move |s| s.bg(layer_strong).border_color(stroke_strong))
                 .active(move |s| s.bg(layer))
-                .on_click(move |_, window, cx| {
+                .focus_visible(move |s| s.shadow(controls::focus_ring(accent)))
+                .on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_))
+                        && !card_focus_click
+                            .as_ref()
+                            .is_some_and(|handle| handle.is_focused(window))
+                    {
+                        return;
+                    }
                     let gid = nav_id.clone();
                     card_view.update(cx, |this, cx| {
                         this.select_game(gid, window, cx);
@@ -885,5 +918,43 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_card_focus_handles_inserts_preserves_and_prunes_keys() {
+        let mut handles: HashMap<String, usize> = HashMap::new();
+        let next_id = std::cell::Cell::new(1usize);
+        let mut alloc = || {
+            let id = next_id.get();
+            next_id.set(id + 1);
+            id
+        };
+
+        let initial = vec!["ror2".to_string(), "valheim".to_string()];
+        reconcile_card_focus_handles(&mut handles, &initial, &mut alloc);
+        assert_eq!(handles.len(), 2);
+        let ror2_handle = handles["ror2"];
+        let valheim_handle = handles["valheim"];
+
+        // Reordering and adding a new game preserves existing handles without reallocation.
+        let updated = vec![
+            "valheim".to_string(),
+            "ror2".to_string(),
+            "hades2".to_string(),
+            "ror2".to_string(),
+        ];
+        reconcile_card_focus_handles(&mut handles, &updated, &mut alloc);
+        assert_eq!(handles.len(), 3);
+        assert_eq!(handles["ror2"], ror2_handle);
+        assert_eq!(handles["valheim"], valheim_handle);
+        assert_eq!(next_id.get(), 4);
+
+        // Removing a game prunes its handle while keeping remaining handles intact.
+        let pruned = vec!["hades2".to_string()];
+        reconcile_card_focus_handles(&mut handles, &pruned, &mut alloc);
+        assert_eq!(handles.len(), 1);
+        assert!(handles.contains_key("hades2"));
+        assert!(!handles.contains_key("ror2"));
+        assert!(!handles.contains_key("valheim"));
     }
 }

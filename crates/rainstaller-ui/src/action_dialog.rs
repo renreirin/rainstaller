@@ -9,13 +9,14 @@ use gpui_kit::{
     App, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
+    base::Button as BaseButton,
     component::{
         ActiveTheme as _, Icon, WindowExt as _, checkbox::Checkbox, dialog::DialogId, h_flex,
         scroll::ScrollableElement as _, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, relative,
 };
 use rainstaller_core::GameState;
 
@@ -26,6 +27,60 @@ use crate::{
     theme,
     window::RainstallerWindow,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionDialogPolicyKind {
+    DestructiveConfirm,
+    FolderSwitchConfirm,
+    RecoveryConfirm { primary_disabled: bool },
+    InfoDismiss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionDialogInitialFocus {
+    Primary,
+    Dismiss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionDialogEnterBehavior {
+    Ignore,
+    Dismiss,
+    ConfirmPrimary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActionDialogFocusPolicy {
+    initial_focus: ActionDialogInitialFocus,
+    enter: ActionDialogEnterBehavior,
+}
+
+fn resolve_action_dialog_policy(kind: ActionDialogPolicyKind) -> ActionDialogFocusPolicy {
+    match kind {
+        ActionDialogPolicyKind::DestructiveConfirm
+        | ActionDialogPolicyKind::FolderSwitchConfirm => ActionDialogFocusPolicy {
+            initial_focus: ActionDialogInitialFocus::Dismiss,
+            enter: ActionDialogEnterBehavior::Ignore,
+        },
+        ActionDialogPolicyKind::RecoveryConfirm { primary_disabled } => {
+            if primary_disabled {
+                ActionDialogFocusPolicy {
+                    initial_focus: ActionDialogInitialFocus::Dismiss,
+                    enter: ActionDialogEnterBehavior::Ignore,
+                }
+            } else {
+                ActionDialogFocusPolicy {
+                    initial_focus: ActionDialogInitialFocus::Primary,
+                    enter: ActionDialogEnterBehavior::ConfirmPrimary,
+                }
+            }
+        }
+        ActionDialogPolicyKind::InfoDismiss => ActionDialogFocusPolicy {
+            initial_focus: ActionDialogInitialFocus::Dismiss,
+            enter: ActionDialogEnterBehavior::Dismiss,
+        },
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ConflictDialogRecovery {
@@ -176,14 +231,27 @@ pub fn sync_pending_dialog(
 
     if has_pending && active_id.is_none() {
         let id = open_pending_dialog(window_entity.clone(), window, cx);
+        let initial_focus = window_entity.read(cx).action_dialog_initial_focus.clone();
         window_entity.update(cx, |this, _| {
             this.active_dialog_id = Some(id);
+        });
+        let win_entity = window_entity.clone();
+        window.defer(cx, move |window, cx| {
+            let still_open = {
+                let win = win_entity.read(cx);
+                win.active_dialog_id == Some(id) && win.app.read(cx).pending_dialog.is_some()
+            };
+            if still_open {
+                initial_focus.focus(window, cx);
+            }
         });
     } else if !has_pending && let Some(id) = active_id {
         window_entity.update(cx, |this, _| {
             this.active_dialog_id = None;
         });
         window.close_dialog_by_id(id, cx);
+        let fallback = window_entity.read(cx).focus_handle.clone();
+        controls::ensure_focus_after_dialog_close(&fallback, window, cx);
     }
 }
 
@@ -210,9 +278,13 @@ pub fn open_pending_dialog(
         let p = theme::shell_palette(cx);
         let mono_family = cx.theme().mono_font_family.clone();
 
-        let (active_id, live_pending) = {
+        let (active_id, live_pending, initial_focus) = {
             let win = render_entity.read(cx);
-            (win.active_dialog_id, win.app.read(cx).pending_dialog.clone())
+            (
+                win.active_dialog_id,
+                win.app.read(cx).pending_dialog.clone(),
+                win.action_dialog_initial_focus.clone(),
+            )
         };
         let expected_id = render_id_slot.get();
         let pending = if expected_id.is_some()
@@ -251,16 +323,20 @@ pub fn open_pending_dialog(
         };
 
         let dismiss_entity = render_entity.clone();
-        let dismiss_btn = move |id: &'static str, label: &'static str, tone: Tone| {
-            let entity = dismiss_entity.clone();
-            controls::button(id, label, None, tone, false, false, &p)
-                .min_w(px(controls::DIALOG_ACTION_MIN_W))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.dismiss_pending_dialog(cx);
-                    });
-                })
-        };
+        let dismiss_focus = initial_focus.clone();
+        let dismiss_btn =
+            move |id: &'static str, label: &'static str, tone: Tone, focus_on_open: bool| {
+                let entity = dismiss_entity.clone();
+                let focus_handle = dismiss_focus.clone();
+                controls::button(id, label, None, tone, false, false, &p)
+                    .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                    .when(focus_on_open, |b| b.track_focus(&focus_handle))
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.dismiss_pending_dialog(cx);
+                        });
+                    })
+            };
 
         let resolve_name = |game_id: &str, mod_id: &str| -> String {
             render_entity
@@ -287,7 +363,10 @@ pub fn open_pending_dialog(
                 let confirm_gid = game_id.clone();
                 let confirm_mid = mod_id.clone();
 
-                base.child(
+                let policy =
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::DestructiveConfirm);
+                base.on_ok(move |_, _, _| policy.enter != ActionDialogEnterBehavior::Ignore)
+                    .child(
                     controls::dialog_body()
                         .gap(px(10.0))
                         .child(controls::dialog_title(
@@ -326,7 +405,12 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-cancel-dep-disable", "Cancel", Tone::Plain)),
+                        .child(dismiss_btn(
+                            "dlg-cancel-dep-disable",
+                            "Cancel",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        )),
                 )
             }
             PendingDialog::DependentUninstall {
@@ -346,7 +430,10 @@ pub fn open_pending_dialog(
                 let confirm_gid = game_id.clone();
                 let confirm_mid = mod_id.clone();
 
-                base.child(
+                let policy =
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::DestructiveConfirm);
+                base.on_ok(move |_, _, _| policy.enter != ActionDialogEnterBehavior::Ignore)
+                    .child(
                     controls::dialog_body()
                         .gap(px(10.0))
                         .child(controls::dialog_title(
@@ -404,7 +491,12 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-cancel-dep-uninstall", "Cancel", Tone::Plain)),
+                        .child(dismiss_btn(
+                            "dlg-cancel-dep-uninstall",
+                            "Cancel",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        )),
                 )
             }
             PendingDialog::MissingDepsEnable {
@@ -472,7 +564,34 @@ pub fn open_pending_dialog(
                 let confirm_gid = game_id.clone();
                 let confirm_mid = mod_id.clone();
 
-                base.child(
+                let policy = if can_enable_all || can_install_missing {
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::RecoveryConfirm {
+                        primary_disabled: game_locked,
+                    })
+                } else {
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::InfoDismiss)
+                };
+                let ok_entity = render_entity.clone();
+                let ok_gid = game_id.clone();
+                let ok_mid = mod_id.clone();
+
+                base.on_ok(move |_, _, cx| match policy.enter {
+                    ActionDialogEnterBehavior::ConfirmPrimary => {
+                        let gid = ok_gid.clone();
+                        let mid = ok_mid.clone();
+                        ok_entity.update(cx, |this, cx| {
+                            if can_enable_all {
+                                this.toggle_mod(gid, mid, true, true, cx);
+                            } else {
+                                this.install_mod(gid, mid, cx);
+                            }
+                        });
+                        true
+                    }
+                    ActionDialogEnterBehavior::Dismiss => true,
+                    ActionDialogEnterBehavior::Ignore => false,
+                })
+                .child(
                     controls::dialog_body()
                         .gap(px(12.0))
                         .child(controls::dialog_title("Enable required dependencies?", &p))
@@ -563,6 +682,10 @@ pub fn open_pending_dialog(
                                 &p,
                             )
                             .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                            .when(
+                                policy.initial_focus == ActionDialogInitialFocus::Primary,
+                                |b| b.track_focus(&initial_focus),
+                            )
                             .when_some(locked_tip, |b, tip| {
                                 b.tooltip(move |window, cx| controls::tooltip(tip, window, cx))
                             })
@@ -575,7 +698,12 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-cancel-missing-deps", "Cancel", Tone::Plain))
+                        .child(dismiss_btn(
+                            "dlg-cancel-missing-deps",
+                            "Cancel",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        ))
                 } else if can_install_missing {
                     controls::dialog_footer(&p)
                         .child(
@@ -589,6 +717,10 @@ pub fn open_pending_dialog(
                                 &p,
                             )
                             .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                            .when(
+                                policy.initial_focus == ActionDialogInitialFocus::Primary,
+                                |b| b.track_focus(&initial_focus),
+                            )
                             .when_some(locked_tip, |b, tip| {
                                 b.tooltip(move |window, cx| controls::tooltip(tip, window, cx))
                             })
@@ -601,12 +733,18 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-cancel-missing-deps", "Cancel", Tone::Plain))
+                        .child(dismiss_btn(
+                            "dlg-cancel-missing-deps",
+                            "Cancel",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        ))
                 } else {
                     controls::dialog_footer(&p).child(dismiss_btn(
                         "dlg-close-missing-deps",
                         "Close",
                         Tone::Accent,
+                        policy.initial_focus == ActionDialogInitialFocus::Dismiss,
                     ))
                 })
             }
@@ -645,22 +783,57 @@ pub fn open_pending_dialog(
                 let disable_mid = conflict_mod_id.clone();
                 let hover = p.hover;
                 let press = p.press;
+                let accent = p.accent;
+                let policy = if recovery.show_disable_cta {
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::RecoveryConfirm {
+                        primary_disabled: recovery.disable_cta_disabled,
+                    })
+                } else {
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::InfoDismiss)
+                };
+                let ok_entity = render_entity.clone();
+                let ok_gid = game_id.clone();
+                let ok_mid = conflict_mod_id.clone();
 
-                let mut owner_row = h_flex()
-                    .id("dlg-conflict-owner-row")
-                    .w_full()
-                    .justify_between()
-                    .items_center()
+                let owner_content = h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap(px(8.0))
-                    .rounded(theme::RADIUS_CONTROL)
-                    .px(px(6.0))
-                    .py(px(4.0))
-                    .mx(px(-6.0));
-                if recovery.can_inspect_owner {
-                    owner_row = owner_row
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.0))
+                            .text_color(p.muted)
+                            .child("Owned by:"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.ink)
+                            .child(owner_name.clone()),
+                    );
+
+                let owner_row = if recovery.can_inspect_owner {
+                    BaseButton::new("dlg-conflict-owner-row")
+                        .w_full()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(8.0))
+                        .line_height(relative(4.0 / 3.0))
+                        .rounded(theme::RADIUS_CONTROL)
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .mx(px(-6.0))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(press))
+                        .focus_visible(move |s| s.shadow(controls::focus_ring(accent)))
+                        .accessibility_label(inspect_tip.clone())
                         .tooltip(move |window, cx| {
                             controls::tooltip(inspect_tip.clone(), window, cx)
                         })
@@ -672,10 +845,43 @@ pub fn open_pending_dialog(
                                 window,
                                 cx,
                             );
-                        });
-                }
+                        })
+                        .child(owner_content)
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(12.0))
+                                .flex_shrink_0()
+                                .text_color(p.faint),
+                        )
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .id("dlg-conflict-owner-row")
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(8.0))
+                        .rounded(theme::RADIUS_CONTROL)
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .mx(px(-6.0))
+                        .child(owner_content)
+                        .into_any_element()
+                };
 
-                base.child(
+                base.on_ok(move |_, _, cx| match policy.enter {
+                    ActionDialogEnterBehavior::ConfirmPrimary => {
+                        let gid = ok_gid.clone();
+                        let mid = ok_mid.clone();
+                        ok_entity.update(cx, |this, cx| {
+                            this.toggle_mod(gid, mid, false, false, cx);
+                        });
+                        true
+                    }
+                    ActionDialogEnterBehavior::Dismiss => true,
+                    ActionDialogEnterBehavior::Ignore => false,
+                })
+                .child(
                     controls::dialog_body()
                         .gap(px(10.0))
                         .child(controls::dialog_title("File conflict detected", &p))
@@ -695,40 +901,7 @@ pub fn open_pending_dialog(
                                 .bg(p.layer)
                                 .border_1()
                                 .border_color(p.stroke)
-                                .child(
-                                    owner_row
-                                        .child(
-                                            h_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(8.0))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_size(px(12.0))
-                                                        .text_color(p.muted)
-                                                        .child("Owned by:"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(px(12.0))
-                                                        .font_weight(theme::LABEL_WEIGHT)
-                                                        .text_color(p.ink)
-                                                        .child(owner_name),
-                                                ),
-                                        )
-                                        .when(recovery.can_inspect_owner, |this| {
-                                            this.child(
-                                                Icon::new(IconName::ChevronRight)
-                                                    .size(px(12.0))
-                                                    .flex_shrink_0()
-                                                    .text_color(p.faint),
-                                            )
-                                        }),
-                                )
+                                .child(owner_row)
                                 .child(
                                     div()
                                         .min_w_0()
@@ -752,6 +925,10 @@ pub fn open_pending_dialog(
                                 &p,
                             )
                             .min_w(px(controls::DIALOG_ACTION_MIN_W))
+                            .when(
+                                policy.initial_focus == ActionDialogInitialFocus::Primary,
+                                |b| b.track_focus(&initial_focus),
+                            )
                             .when_some(locked_tip, |b, tip| {
                                 b.tooltip(move |window, cx| controls::tooltip(tip, window, cx))
                             })
@@ -764,12 +941,18 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-close-conflict", "Close", Tone::Plain))
+                        .child(dismiss_btn(
+                            "dlg-close-conflict",
+                            "Close",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        ))
                 } else {
                     controls::dialog_footer(&p).child(dismiss_btn(
                         "dlg-close-conflict",
                         "Close",
                         Tone::Accent,
+                        policy.initial_focus == ActionDialogInitialFocus::Dismiss,
                     ))
                 })
             }
@@ -785,7 +968,10 @@ pub fn open_pending_dialog(
                 let confirm_gid = game_id.clone();
                 let confirm_mid = mod_id.clone();
 
-                base.child(
+                let policy =
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::DestructiveConfirm);
+                base.on_ok(move |_, _, _| policy.enter != ActionDialogEnterBehavior::Ignore)
+                    .child(
                     controls::dialog_body()
                         .gap(px(12.0))
                         .child(controls::dialog_title(format!("Uninstall {mod_name}?"), &p))
@@ -871,7 +1057,12 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-cancel-uninstall", "Cancel", Tone::Plain)),
+                        .child(dismiss_btn(
+                            "dlg-cancel-uninstall",
+                            "Cancel",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        )),
                 )
             }
             PendingDialog::FolderSwitch {
@@ -892,7 +1083,10 @@ pub fn open_pending_dialog(
                 let confirm_gid = game_id.clone();
                 let confirm_target = target_path.clone();
 
-                base.child(
+                let policy =
+                    resolve_action_dialog_policy(ActionDialogPolicyKind::FolderSwitchConfirm);
+                base.on_ok(move |_, _, _| policy.enter != ActionDialogEnterBehavior::Ignore)
+                    .child(
                     controls::dialog_body()
                         .gap(px(10.0))
                         .child(controls::dialog_title("Enabled mods in current folder", &p))
@@ -975,21 +1169,30 @@ pub fn open_pending_dialog(
                                 });
                             }),
                         )
-                        .child(dismiss_btn("dlg-cancel-folder-switch", "Cancel", Tone::Plain)),
+                        .child(dismiss_btn(
+                            "dlg-cancel-folder-switch",
+                            "Cancel",
+                            Tone::Plain,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        )),
                 )
             }
-            PendingDialog::UnmanagedNotice { title, notices } => base
-                .child(
-                    controls::dialog_body()
-                        .gap(px(10.0))
-                        .child(controls::dialog_title(title, &p))
-                        .child(render_name_list("dlg-unmanaged-list", &notices, &p)),
-                )
-                .footer(controls::dialog_footer(&p).child(dismiss_btn(
-                    "dlg-unmanaged-ok",
-                    "OK",
-                    Tone::Accent,
-                ))),
+            PendingDialog::UnmanagedNotice { title, notices } => {
+                let policy = resolve_action_dialog_policy(ActionDialogPolicyKind::InfoDismiss);
+                base.on_ok(move |_, _, _| policy.enter == ActionDialogEnterBehavior::Dismiss)
+                    .child(
+                        controls::dialog_body()
+                            .gap(px(10.0))
+                            .child(controls::dialog_title(title, &p))
+                            .child(render_name_list("dlg-unmanaged-list", &notices, &p)),
+                    )
+                    .footer(controls::dialog_footer(&p).child(dismiss_btn(
+                        "dlg-unmanaged-ok",
+                        "OK",
+                        Tone::Accent,
+                        policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                    )))
+            }
             PendingDialog::FileLocked {
                 game_id,
                 path,
@@ -1010,7 +1213,9 @@ pub fn open_pending_dialog(
                 );
                 let open_entity = render_entity.clone();
 
-                base.child(
+                let policy = resolve_action_dialog_policy(ActionDialogPolicyKind::InfoDismiss);
+                base.on_ok(move |_, _, _| policy.enter == ActionDialogEnterBehavior::Dismiss)
+                    .child(
                     controls::dialog_body()
                         .gap(px(10.0))
                         .child(controls::dialog_title("File is in use", &p))
@@ -1059,7 +1264,12 @@ pub fn open_pending_dialog(
                                 }),
                             )
                         })
-                        .child(dismiss_btn("dlg-close-file-locked", "Close", Tone::Accent)),
+                        .child(dismiss_btn(
+                            "dlg-close-file-locked",
+                            "Close",
+                            Tone::Accent,
+                            policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                        )),
                 )
             }
         }
@@ -1091,6 +1301,7 @@ fn render_clickable_mod_list(
     let hover = p.hover;
     let press = p.press;
     let faint = p.faint;
+    let accent = p.accent;
     let gid_base = game_id.to_string();
 
     v_flex()
@@ -1104,24 +1315,34 @@ fn render_clickable_mod_list(
         .border_1()
         .border_color(border_color)
         .children(entries.iter().map(move |(mod_id, name, clickable)| {
-            let mut row = h_flex()
-                .id(SharedString::from(format!("{id}-row-{mod_id}")))
-                .w_full()
-                .px(px(6.0))
-                .py(px(4.0))
-                .gap(px(8.0))
-                .items_center()
-                .justify_between()
-                .rounded(theme::RADIUS_CONTROL);
+            let row_id = SharedString::from(format!("{id}-row-{mod_id}"));
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.0))
+                .text_color(fg)
+                .child(name.clone());
             if *clickable {
                 let jump_entity = entity.clone();
                 let jump_gid = gid_base.clone();
                 let jump_mid = mod_id.clone();
                 let tip = format!("Inspect {name}");
-                row = row
+                BaseButton::new(row_id)
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .gap(px(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .line_height(relative(4.0 / 3.0))
+                    .rounded(theme::RADIUS_CONTROL)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(press))
+                    .focus_visible(move |s| s.shadow(controls::focus_ring(accent)))
+                    .accessibility_label(tip.clone())
                     .tooltip(move |window, cx| controls::tooltip(tip.clone(), window, cx))
                     .on_click(move |_, window, cx| {
                         jump_to_mod(
@@ -1131,25 +1352,28 @@ fn render_clickable_mod_list(
                             window,
                             cx,
                         );
-                    });
+                    })
+                    .child(label)
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(12.0))
+                            .flex_shrink_0()
+                            .text_color(faint),
+                    )
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .id(row_id)
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .justify_between()
+                    .rounded(theme::RADIUS_CONTROL)
+                    .child(label)
+                    .into_any_element()
             }
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.0))
-                    .text_color(fg)
-                    .child(name.clone()),
-            )
-            .when(*clickable, |this| {
-                this.child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(px(12.0))
-                        .flex_shrink_0()
-                        .text_color(faint),
-                )
-            })
         }))
 }
 
@@ -1399,5 +1623,48 @@ mod tests {
             "root",
             &["dep-a".into(), "dep-b".into()],
         ));
+    }
+
+    #[test]
+    fn action_dialog_policy_protects_destructive_and_folder_switch_from_accidental_enter() {
+        assert_eq!(
+            resolve_action_dialog_policy(ActionDialogPolicyKind::DestructiveConfirm),
+            ActionDialogFocusPolicy {
+                initial_focus: ActionDialogInitialFocus::Dismiss,
+                enter: ActionDialogEnterBehavior::Ignore,
+            }
+        );
+        assert_eq!(
+            resolve_action_dialog_policy(ActionDialogPolicyKind::FolderSwitchConfirm),
+            ActionDialogFocusPolicy {
+                initial_focus: ActionDialogInitialFocus::Dismiss,
+                enter: ActionDialogEnterBehavior::Ignore,
+            }
+        );
+        assert_eq!(
+            resolve_action_dialog_policy(ActionDialogPolicyKind::RecoveryConfirm {
+                primary_disabled: false,
+            }),
+            ActionDialogFocusPolicy {
+                initial_focus: ActionDialogInitialFocus::Primary,
+                enter: ActionDialogEnterBehavior::ConfirmPrimary,
+            }
+        );
+        assert_eq!(
+            resolve_action_dialog_policy(ActionDialogPolicyKind::RecoveryConfirm {
+                primary_disabled: true,
+            }),
+            ActionDialogFocusPolicy {
+                initial_focus: ActionDialogInitialFocus::Dismiss,
+                enter: ActionDialogEnterBehavior::Ignore,
+            }
+        );
+        assert_eq!(
+            resolve_action_dialog_policy(ActionDialogPolicyKind::InfoDismiss),
+            ActionDialogFocusPolicy {
+                initial_focus: ActionDialogInitialFocus::Dismiss,
+                enter: ActionDialogEnterBehavior::Dismiss,
+            }
+        );
     }
 }

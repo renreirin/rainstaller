@@ -4,11 +4,11 @@ use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    base::motion::transition,
+    base::{Button as BaseButton, motion::transition},
     component::{ActiveTheme as _, Icon, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, relative,
 };
 use rainstaller_core::CatalogSource;
 
@@ -633,6 +633,7 @@ pub fn render_game_header(
                         .unwrap_or_else(|| "Select game folder".to_string());
                     let control_hover = p.control_hover;
                     let press = p.press;
+                    let accent = p.accent;
 
                     this.child(
                         h_flex()
@@ -640,24 +641,29 @@ pub fn render_game_header(
                             .gap(px(4.0))
                             .items_center()
                             .child(
-                                h_flex()
-                                    .id(SharedString::from(format!("folder-chip-{gid}")))
+                                BaseButton::new(SharedString::from(format!("folder-chip-{gid}")))
                                     .relative()
                                     .min_w_0()
                                     .h(px(28.0))
                                     .gap(px(7.0))
                                     .px(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .line_height(relative(4.0 / 3.0))
                                     .rounded(theme::RADIUS_CONTROL)
                                     .bg(p.control_face)
                                     .border_1()
                                     .border_color(p.stroke)
-                                    .items_center()
+                                    .disabled(chip_disabled)
                                     .when(chip_disabled, |s| s.opacity(0.45))
                                     .when(!chip_disabled, |s| {
                                         s.cursor_pointer()
                                             .hover(move |s| s.bg(control_hover))
                                             .active(move |s| s.bg(press))
                                     })
+                                    .focus_visible(move |s| s.shadow(controls::focus_ring(accent)))
+                                    .accessibility_label(chip_tip.clone())
                                     .child(controls::control_edge(&p))
                                     .tooltip(move |window, cx| {
                                         controls::tooltip(chip_tip.clone(), window, cx)
@@ -665,19 +671,17 @@ pub fn render_game_header(
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .when(!chip_disabled, |s| {
-                                        s.on_click(move |_, window, cx| {
-                                            if let Some(path) = path_for_click.clone() {
-                                                chip_view.update(cx, |this, cx| {
-                                                    this.open_folder(path, cx);
-                                                });
-                                            } else {
-                                                let gid = chip_gid.clone();
-                                                chip_view.update(cx, |this, cx| {
-                                                    this.pick_game_folder(gid, window, cx);
-                                                });
-                                            }
-                                        })
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(path) = path_for_click.clone() {
+                                            chip_view.update(cx, |this, cx| {
+                                                this.open_folder(path, cx);
+                                            });
+                                        } else {
+                                            let gid = chip_gid.clone();
+                                            chip_view.update(cx, |this, cx| {
+                                                this.pick_game_folder(gid, window, cx);
+                                            });
+                                        }
                                     })
                                     .child(
                                         Icon::new(if is_verified {
