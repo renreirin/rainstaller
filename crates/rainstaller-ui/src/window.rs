@@ -73,8 +73,10 @@ pub struct RainstallerWindow {
     last_valid_bounds: Option<CoreWindowBounds>,
     bounds_dirty: bool,
     bounds_save_task: Option<Task<()>>,
+    last_os_appearance: theme::OsAppearanceSnapshot,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
+    _appearance_task: Option<Task<()>>,
     _event_task: Task<()>,
     _auto_update_task: Task<()>,
 }
@@ -112,16 +114,22 @@ fn apply_appearance_to_window(
     requested_backdrop: BackdropMode,
     animations_enabled: bool,
     cx: &mut App,
-) -> (BackdropMode, bool) {
-    let (system_is_dark, accent_argb) = theme::read_windows_appearance();
-    let is_dark = theme_pref.resolve_dark(system_is_dark);
+) -> (BackdropMode, theme::OsAppearanceSnapshot) {
+    let snapshot = theme::read_os_appearance_snapshot();
+    let is_dark = theme_pref.resolve_dark(snapshot.system_is_dark);
     let effective = theme::window_hwnd(window)
         .map(|hwnd| theme::apply_windows_backdrop(hwnd, requested_backdrop, is_dark))
         .unwrap_or(BackdropMode::Solid);
     window.set_background_appearance(effective.window_background());
-    let (_, os_reduced) =
-        theme::apply_fluent_theme(is_dark, accent_argb, effective, animations_enabled, cx);
-    (effective, os_reduced)
+    theme::apply_fluent_theme_with_reduced(
+        is_dark,
+        snapshot.accent_argb,
+        effective,
+        animations_enabled,
+        snapshot.prefers_reduced_motion,
+        cx,
+    );
+    (effective, snapshot)
 }
 
 impl RainstallerWindow {
@@ -146,14 +154,18 @@ impl RainstallerWindow {
         let initial_url = initial_config.catalog_url.clone();
         let initial_saved_bounds = initial_config.window_bounds;
         let initial_game_folders = initial_config.game_folders.clone();
-        let (effective_backdrop, os_reduced) =
+        let hwnd = theme::window_hwnd(window);
+        if let Some(hwnd) = hwnd {
+            theme::apply_window_icons(hwnd);
+        }
+        let (effective_backdrop, initial_os_appearance) =
             apply_appearance_to_window(window, initial_pref, initial_backdrop, initial_anim, cx);
 
         let app = cx.new(|_| {
             let mut model = AppModel::new(engine.clone());
             model.theme_pref = initial_pref;
             model.animations_enabled = initial_anim;
-            model.system_prefers_reduced_motion = os_reduced;
+            model.system_prefers_reduced_motion = initial_os_appearance.prefers_reduced_motion;
             model.requested_backdrop = initial_backdrop;
             model.effective_backdrop = effective_backdrop;
             model.config = initial_config;
@@ -174,6 +186,9 @@ impl RainstallerWindow {
         let window_handle = window.window_handle();
 
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            this.sync_os_appearance(window, cx);
+        }));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.on_window_bounds_changed(window, cx);
         }));
@@ -293,6 +308,23 @@ impl RainstallerWindow {
                 }
             },
         ));
+
+        let appearance_task = hwnd
+            .and_then(|hwnd| theme::install_appearance_listener(hwnd, initial_os_appearance))
+            .map(|appearance_rx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    while appearance_rx.recv().await.is_ok() {
+                        let alive = this
+                            .update_in(cx, |this, window, cx| {
+                                this.sync_os_appearance(window, cx);
+                            })
+                            .is_ok();
+                        if !alive {
+                            break;
+                        }
+                    }
+                })
+            });
 
         let event_rx = bridge::bridge_core_events(&engine);
         let event_task = cx.spawn(async move |this, cx| {
@@ -584,8 +616,10 @@ impl RainstallerWindow {
             last_valid_bounds: initial_saved_bounds,
             bounds_dirty: false,
             bounds_save_task: None,
+            last_os_appearance: initial_os_appearance,
             window_handle,
             _subscriptions: subscriptions,
+            _appearance_task: appearance_task,
             _event_task: event_task,
             _auto_update_task: auto_update_task,
         };

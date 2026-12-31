@@ -350,17 +350,72 @@ impl RainstallerWindow {
                 app.animations_enabled,
             )
         };
-        let (effective, os_reduced) =
+        let (effective, snapshot) =
             apply_appearance_to_window(window, pref, req_backdrop, anim, cx);
+        self.last_os_appearance = snapshot;
         self.app.update(cx, |app, cx| {
             app.effective_backdrop = effective;
-            app.system_prefers_reduced_motion = os_reduced;
+            app.system_prefers_reduced_motion = snapshot.prefers_reduced_motion;
             cx.notify();
         });
     }
 
+    pub(super) fn sync_os_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (pref, req_backdrop, current_effective, anim) = {
+            let app = self.app.read(cx);
+            (
+                app.theme_pref,
+                app.requested_backdrop,
+                app.effective_backdrop,
+                app.animations_enabled,
+            )
+        };
+        let next = theme::read_os_appearance_snapshot();
+        let plan = theme::plan_os_appearance_sync(self.last_os_appearance, next, pref);
+        self.last_os_appearance = next;
+        if !plan.any_changed() {
+            return;
+        }
+
+        if plan.backdrop_changed || plan.theme_changed {
+            let effective = if plan.backdrop_changed {
+                let eff = theme::window_hwnd(window)
+                    .map(|hwnd| {
+                        theme::apply_windows_backdrop(hwnd, req_backdrop, plan.resolved_is_dark)
+                    })
+                    .unwrap_or(BackdropMode::Solid);
+                window.set_background_appearance(eff.window_background());
+                eff
+            } else {
+                current_effective
+            };
+            theme::apply_fluent_theme_with_reduced(
+                plan.resolved_is_dark,
+                next.accent_argb,
+                effective,
+                anim,
+                next.prefers_reduced_motion,
+                cx,
+            );
+            self.app.update(cx, |app, cx| {
+                app.effective_backdrop = effective;
+                app.system_prefers_reduced_motion = next.prefers_reduced_motion;
+                cx.notify();
+            });
+            cx.notify();
+        } else if plan.motion_changed {
+            theme::apply_motion_policy_with(anim, next.prefers_reduced_motion, cx);
+            self.app.update(cx, |app, cx| {
+                app.system_prefers_reduced_motion = next.prefers_reduced_motion;
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
     pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let os_reduced = theme::apply_motion_policy(enabled, cx);
+        self.last_os_appearance.prefers_reduced_motion = os_reduced;
         self.app.update(cx, |app, cx| {
             app.animations_enabled = enabled;
             app.system_prefers_reduced_motion = os_reduced;

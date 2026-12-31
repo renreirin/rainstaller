@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -37,6 +39,89 @@ pub const MONO_FONT: &str = "Cascadia Mono";
 /// Fluent 2 motion timings (medium and slow durations).
 pub const MOTION_MED_MS: u64 = 167;
 pub const MOTION_SLOW_MS: u64 = 250;
+
+/// Minimum Windows 11 build (22H2) that supports `DWMWA_SYSTEMBACKDROP_TYPE` Mica materials.
+pub const WIN11_22H2_BUILD: u32 = 22621;
+
+/// Returns `true` when the given Windows OS build supports DWM system backdrop materials (Win11 22H2+).
+pub fn supports_mica_backdrop(os_build: u32) -> bool {
+    os_build >= WIN11_22H2_BUILD
+}
+
+/// Resolve the effective backdrop mode supported on `os_build`, falling back to `Solid` when Mica is unavailable.
+pub fn resolve_requested_backdrop(mode: BackdropMode, os_build: u32) -> BackdropMode {
+    match mode {
+        BackdropMode::Mica | BackdropMode::MicaAlt if supports_mica_backdrop(os_build) => mode,
+        _ => BackdropMode::Solid,
+    }
+}
+
+/// Resolve the requested backdrop mode against the running operating system's capabilities.
+pub fn resolve_supported_backdrop(mode: BackdropMode) -> BackdropMode {
+    resolve_requested_backdrop(mode, current_os_build())
+}
+
+/// Uniform DWM client-frame margin (`-1` for Mica sheet-of-glass, `0` for Solid or unsupported builds).
+pub fn backdrop_frame_margin(mode: BackdropMode, os_build: u32) -> i32 {
+    match resolve_requested_backdrop(mode, os_build) {
+        BackdropMode::Mica | BackdropMode::MicaAlt => -1,
+        BackdropMode::Solid => 0,
+    }
+}
+
+/// Snapshot of live OS appearance settings monitored for runtime synchronization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OsAppearanceSnapshot {
+    pub system_is_dark: bool,
+    pub accent_argb: Option<u32>,
+    pub prefers_reduced_motion: bool,
+}
+
+impl OsAppearanceSnapshot {
+    /// Pack into a lossless `u64` for lock-free, allocation-free change detection in the Win32 subclass.
+    pub fn pack(self) -> u64 {
+        let argb = u64::from(self.accent_argb.unwrap_or(0));
+        let has_accent = u64::from(self.accent_argb.is_some()) << 32;
+        let dark = u64::from(self.system_is_dark) << 33;
+        let reduced = u64::from(self.prefers_reduced_motion) << 34;
+        argb | has_accent | dark | reduced
+    }
+}
+
+/// Minimal set of appearance updates required after an OS appearance broadcast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppearanceSyncPlan {
+    pub resolved_is_dark: bool,
+    pub backdrop_changed: bool,
+    pub theme_changed: bool,
+    pub motion_changed: bool,
+}
+
+impl AppearanceSyncPlan {
+    pub fn any_changed(self) -> bool {
+        self.backdrop_changed || self.theme_changed || self.motion_changed
+    }
+}
+
+/// Compute which appearance layers must update when OS settings change, preserving explicit Light/Dark overrides.
+pub fn plan_os_appearance_sync(
+    prev: OsAppearanceSnapshot,
+    next: OsAppearanceSnapshot,
+    theme_pref: ThemePreference,
+) -> AppearanceSyncPlan {
+    let prev_dark = theme_pref.resolve_dark(prev.system_is_dark);
+    let resolved_is_dark = theme_pref.resolve_dark(next.system_is_dark);
+    let dark_changed = prev_dark != resolved_is_dark;
+    let accent_changed = prev.accent_argb != next.accent_argb;
+    let motion_changed = prev.prefers_reduced_motion != next.prefers_reduced_motion;
+
+    AppearanceSyncPlan {
+        resolved_is_dark,
+        backdrop_changed: dark_changed,
+        theme_changed: dark_changed || accent_changed,
+        motion_changed,
+    }
+}
 
 /// Native Windows 11 backdrop material mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -697,8 +782,249 @@ pub fn read_windows_appearance() -> (bool, Option<u32>) {
     (true, None)
 }
 
+/// Query the true Windows build number via `ntdll.dll!RtlGetVersion` (unaffected by manifest lies).
+#[cfg(windows)]
+fn current_os_build() -> u32 {
+    static OS_BUILD: OnceLock<u32> = OnceLock::new();
+    *OS_BUILD.get_or_init(|| {
+        use windows::{
+            Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Win32::System::SystemInformation::OSVERSIONINFOW,
+            core::{s, w},
+        };
+
+        type RtlGetVersionFn = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32;
+
+        let Ok(ntdll) = (unsafe { GetModuleHandleW(w!("ntdll.dll")) }) else {
+            return 0;
+        };
+        let Some(proc) = (unsafe { GetProcAddress(ntdll, s!("RtlGetVersion")) }) else {
+            return 0;
+        };
+        let rtl_get_version: RtlGetVersionFn = unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, RtlGetVersionFn>(proc)
+        };
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        if unsafe { rtl_get_version(&mut info) } == 0 {
+            info.dwBuildNumber
+        } else {
+            0
+        }
+    })
+}
+
+#[cfg(not(windows))]
+fn current_os_build() -> u32 {
+    0
+}
+
+/// Read the current Windows appearance snapshot (system dark mode, DWM accent ARGB, reduced motion).
+pub fn read_os_appearance_snapshot() -> OsAppearanceSnapshot {
+    let (system_is_dark, accent_argb) = read_windows_appearance();
+    let prefers_reduced_motion = system_prefers_reduced_motion();
+    OsAppearanceSnapshot {
+        system_is_dark,
+        accent_argb,
+        prefers_reduced_motion,
+    }
+}
+
+/// Apply the embedded executable icon resource (ID `1`) via `WM_SETICON` for `ICON_BIG` and `ICON_SMALL`.
+#[cfg(windows)]
+pub fn apply_window_icons(hwnd_val: isize) -> bool {
+    use std::ffi::c_void;
+    use windows::{
+        Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM},
+        Win32::System::LibraryLoader::GetModuleHandleW,
+        Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON,
+            SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+        },
+        core::PCWSTR,
+    };
+
+    // `winresource::WindowsResource::set_icon` embeds the application icon under integer resource ID 1.
+    const APP_ICON_RESOURCE_ID: PCWSTR = PCWSTR(std::ptr::without_provenance::<u16>(1));
+
+    if hwnd_val == 0 {
+        return false;
+    }
+
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
+        return false;
+    };
+    let hinst = HINSTANCE(module.0);
+    let hwnd = HWND(hwnd_val as *mut c_void);
+
+    let big_w = unsafe { GetSystemMetrics(SM_CXICON) };
+    let big_h = unsafe { GetSystemMetrics(SM_CYICON) };
+    let small_w = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let small_h = unsafe { GetSystemMetrics(SM_CYSMICON) };
+
+    let mut applied = false;
+
+    // `LR_SHARED` returns module-owned handles that Windows manages, so `DestroyIcon` must not be called.
+    if let Ok(big) = unsafe {
+        LoadImageW(
+            Some(hinst),
+            APP_ICON_RESOURCE_ID,
+            IMAGE_ICON,
+            big_w,
+            big_h,
+            LR_SHARED,
+        )
+    } && !big.is_invalid()
+    {
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big.0 as isize)),
+            );
+        }
+        applied = true;
+    }
+
+    if let Ok(small) = unsafe {
+        LoadImageW(
+            Some(hinst),
+            APP_ICON_RESOURCE_ID,
+            IMAGE_ICON,
+            small_w,
+            small_h,
+            LR_SHARED,
+        )
+    } && !small.is_invalid()
+    {
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small.0 as isize)),
+            );
+        }
+        applied = true;
+    }
+
+    applied
+}
+
+#[cfg(not(windows))]
+pub fn apply_window_icons(_hwnd_val: isize) -> bool {
+    false
+}
+
+#[cfg(windows)]
+const APPEARANCE_SUBCLASS_ID: usize = 0x5241_494E_u32 as usize;
+
+#[cfg(windows)]
+struct AppearanceSubclassState {
+    last_packed: AtomicU64,
+    tx: async_channel::Sender<()>,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn appearance_subclass_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    umsg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    uid_subclass: usize,
+    dw_ref_data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_DWMCOLORIZATIONCOLORCHANGED, WM_NCDESTROY, WM_SETTINGCHANGE,
+    };
+
+    if umsg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(appearance_subclass_proc), uid_subclass) };
+        if dw_ref_data != 0 {
+            drop(unsafe { Box::from_raw(dw_ref_data as *mut AppearanceSubclassState) });
+        }
+        return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
+    }
+
+    if (umsg == WM_SETTINGCHANGE || umsg == WM_DWMCOLORIZATIONCOLORCHANGED) && dw_ref_data != 0 {
+        let state = unsafe { &*(dw_ref_data as *const AppearanceSubclassState) };
+        let next_packed = read_os_appearance_snapshot().pack();
+        if state.last_packed.swap(next_packed, Ordering::AcqRel) != next_packed {
+            let _ = state.tx.try_send(());
+        }
+    }
+
+    unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+}
+
+/// Install a lightweight Win32 window subclass watching `WM_SETTINGCHANGE` and
+/// `WM_DWMCOLORIZATIONCOLORCHANGED`. Signals the returned coalescing channel only when
+/// `AppsUseLightTheme`, DWM accent color, or `SPI_GETCLIENTAREAANIMATION` actually changes.
+/// Cleans up itself and its heap context exactly once on `WM_NCDESTROY`.
+#[cfg(windows)]
+pub fn install_appearance_listener(
+    hwnd_val: isize,
+    initial: OsAppearanceSnapshot,
+) -> Option<async_channel::Receiver<()>> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{GetWindowSubclass, SetWindowSubclass};
+
+    if hwnd_val == 0 {
+        return None;
+    }
+
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    if unsafe {
+        GetWindowSubclass(
+            hwnd,
+            Some(appearance_subclass_proc),
+            APPEARANCE_SUBCLASS_ID,
+            None,
+        )
+    }
+    .as_bool()
+    {
+        return None;
+    }
+
+    let (tx, rx) = async_channel::bounded(1);
+    let raw = Box::into_raw(Box::new(AppearanceSubclassState {
+        last_packed: AtomicU64::new(initial.pack()),
+        tx,
+    }));
+
+    let installed = unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(appearance_subclass_proc),
+            APPEARANCE_SUBCLASS_ID,
+            raw as usize,
+        )
+    };
+    if !installed.as_bool() {
+        drop(unsafe { Box::from_raw(raw) });
+        return None;
+    }
+
+    Some(rx)
+}
+
+#[cfg(not(windows))]
+pub fn install_appearance_listener(
+    _hwnd_val: isize,
+    _initial: OsAppearanceSnapshot,
+) -> Option<async_channel::Receiver<()>> {
+    None
+}
+
 /// Apply Windows 11 DWM Mica / Mica Alt / Solid backdrop and immersive dark frame.
-/// Falls back cleanly to `BackdropMode::Solid` on invalid HWND, Windows 10, or DWM error.
+/// Gates Mica materials on Windows 11 22H2+ (build `>= 22621`) and resets DWM frame margins
+/// to zero whenever resolving or falling back to `BackdropMode::Solid`.
 #[cfg(windows)]
 pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool) -> BackdropMode {
     use std::ffi::c_void;
@@ -710,6 +1036,13 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
             DwmSetWindowAttribute,
         },
         Win32::UI::Controls::MARGINS,
+    };
+
+    const ZERO_MARGINS: MARGINS = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 0,
+        cyBottomHeight: 0,
     };
 
     if hwnd_val == 0 {
@@ -730,25 +1063,38 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
         )
     };
 
-    let margins = match mode {
-        BackdropMode::Mica | BackdropMode::MicaAlt => MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        },
-        BackdropMode::Solid => MARGINS {
-            cxLeftWidth: 0,
-            cxRightWidth: 0,
-            cyTopHeight: 0,
-            cyBottomHeight: 0,
-        },
-    };
-    if unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.is_err() {
+    let os_build = current_os_build();
+    let target = resolve_requested_backdrop(mode, os_build);
+    let margin = backdrop_frame_margin(mode, os_build);
+
+    if target == BackdropMode::Solid {
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &ZERO_MARGINS) };
+        if supports_mica_backdrop(os_build) {
+            let none: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none as *const DWM_SYSTEMBACKDROP_TYPE).cast::<c_void>(),
+                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                )
+            };
+        }
         return BackdropMode::Solid;
     }
 
-    let backdrop_type: DWM_SYSTEMBACKDROP_TYPE = match mode {
+    let margins = MARGINS {
+        cxLeftWidth: margin,
+        cxRightWidth: margin,
+        cyTopHeight: margin,
+        cyBottomHeight: margin,
+    };
+    if unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.is_err() {
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &ZERO_MARGINS) };
+        return BackdropMode::Solid;
+    }
+
+    let backdrop_type: DWM_SYSTEMBACKDROP_TYPE = match target {
         BackdropMode::Mica => DWMSBT_MAINWINDOW,
         BackdropMode::MicaAlt => DWMSBT_TABBEDWINDOW,
         BackdropMode::Solid => DWMSBT_NONE,
@@ -762,10 +1108,11 @@ pub fn apply_windows_backdrop(hwnd_val: isize, mode: BackdropMode, is_dark: bool
         )
     };
     if backdrop_res.is_err() {
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &ZERO_MARGINS) };
         return BackdropMode::Solid;
     }
 
-    mode
+    target
 }
 
 #[cfg(not(windows))]
@@ -898,13 +1245,19 @@ fn style_library_scrollbars(is_dark: bool, cx: &mut App) {
     gpui_kit::base::Theme::global_mut(cx).scrollbar = build_scrollbar_theme(is_dark);
 }
 
+/// Apply Fluent 2 motion policy and reduced-motion flag using a pre-read OS flag,
+/// preserving custom scrollbars.
+pub fn apply_motion_policy_with(animations_enabled: bool, os_reduced: bool, cx: &mut App) {
+    cx.set_reduce_motion(effective_reduce_motion(animations_enabled, os_reduced));
+    Theme::update(cx, configure_motion_tokens);
+    style_library_scrollbars(shell_palette(cx).is_dark, cx);
+}
+
 /// Apply Fluent 2 motion policy and reduced-motion flag, preserving custom scrollbars.
 /// Returns whether Windows currently prefers reduced motion.
 pub fn apply_motion_policy(animations_enabled: bool, cx: &mut App) -> bool {
     let os_reduced = system_prefers_reduced_motion();
-    cx.set_reduce_motion(effective_reduce_motion(animations_enabled, os_reduced));
-    Theme::update(cx, configure_motion_tokens);
-    style_library_scrollbars(shell_palette(cx).is_dark, cx);
+    apply_motion_policy_with(animations_enabled, os_reduced, cx);
     os_reduced
 }
 
@@ -1000,15 +1353,16 @@ fn apply_palette_to_theme(theme: &mut Theme, palette: &ShellPalette) {
     theme.tokens = theme.colors.into();
 }
 
-/// Apply resolved theme polarity, backdrop, Windows accent, and Fluent 2 tokens to GPUI Kit.
-/// Returns the resolved palette and whether Windows currently prefers reduced motion.
-pub fn apply_fluent_theme(
+/// Apply resolved theme polarity, backdrop, Windows accent, and Fluent 2 tokens to GPUI Kit
+/// using a pre-read OS reduced-motion flag.
+pub fn apply_fluent_theme_with_reduced(
     is_dark: bool,
     accent_argb: Option<u32>,
     backdrop: BackdropMode,
     animations_enabled: bool,
+    os_reduced: bool,
     cx: &mut App,
-) -> (ShellPalette, bool) {
+) -> ShellPalette {
     let target_mode = if is_dark {
         ThemeMode::Dark
     } else {
@@ -1026,10 +1380,9 @@ pub fn apply_fluent_theme(
 
     Theme::sync_base(cx);
     style_library_scrollbars(is_dark, cx);
-    let os_reduced = system_prefers_reduced_motion();
     cx.set_reduce_motion(effective_reduce_motion(animations_enabled, os_reduced));
     cx.set_global(palette);
-    (palette, os_reduced)
+    palette
 }
 
 #[cfg(test)]
@@ -1051,6 +1404,162 @@ mod tests {
     #[test]
     fn invalid_hwnd_disable_native_caption_controls_returns_false() {
         assert!(!disable_native_caption_controls(0));
+    }
+
+    #[test]
+    fn invalid_hwnd_win32_helpers_return_safe_defaults() {
+        assert!(!apply_window_icons(0));
+        let snapshot = OsAppearanceSnapshot {
+            system_is_dark: true,
+            accent_argb: Some(0xFF00_67C0),
+            prefers_reduced_motion: false,
+        };
+        assert!(install_appearance_listener(0, snapshot).is_none());
+    }
+
+    #[test]
+    fn mica_build_gating_requires_windows_11_22h2() {
+        assert!(!supports_mica_backdrop(19045));
+        assert!(!supports_mica_backdrop(22000));
+        assert!(supports_mica_backdrop(22621));
+        assert!(supports_mica_backdrop(26100));
+
+        assert_eq!(
+            resolve_requested_backdrop(BackdropMode::Mica, 22000),
+            BackdropMode::Solid
+        );
+        assert_eq!(
+            resolve_requested_backdrop(BackdropMode::MicaAlt, 22000),
+            BackdropMode::Solid
+        );
+        assert_eq!(
+            resolve_requested_backdrop(BackdropMode::Mica, 22621),
+            BackdropMode::Mica
+        );
+        assert_eq!(
+            resolve_requested_backdrop(BackdropMode::MicaAlt, 26100),
+            BackdropMode::MicaAlt
+        );
+        assert_eq!(
+            resolve_requested_backdrop(BackdropMode::Solid, 26100),
+            BackdropMode::Solid
+        );
+    }
+
+    #[test]
+    fn backdrop_frame_margin_resets_to_zero_for_solid_or_unsupported_build() {
+        assert_eq!(backdrop_frame_margin(BackdropMode::Mica, 22621), -1);
+        assert_eq!(backdrop_frame_margin(BackdropMode::MicaAlt, 26100), -1);
+        assert_eq!(backdrop_frame_margin(BackdropMode::Mica, 22000), 0);
+        assert_eq!(backdrop_frame_margin(BackdropMode::MicaAlt, 19045), 0);
+        assert_eq!(backdrop_frame_margin(BackdropMode::Solid, 22621), 0);
+        assert_eq!(backdrop_frame_margin(BackdropMode::Solid, 22000), 0);
+    }
+
+    #[test]
+    fn os_appearance_snapshot_pack_distinguishes_all_fields() {
+        let base = OsAppearanceSnapshot {
+            system_is_dark: false,
+            accent_argb: None,
+            prefers_reduced_motion: false,
+        };
+        let zero_accent = OsAppearanceSnapshot {
+            accent_argb: Some(0),
+            ..base
+        };
+        let blue_accent = OsAppearanceSnapshot {
+            accent_argb: Some(0xFF00_67C0),
+            ..base
+        };
+        let dark = OsAppearanceSnapshot {
+            system_is_dark: true,
+            ..blue_accent
+        };
+        let reduced = OsAppearanceSnapshot {
+            prefers_reduced_motion: true,
+            ..dark
+        };
+
+        assert_ne!(base.pack(), zero_accent.pack());
+        assert_ne!(zero_accent.pack(), blue_accent.pack());
+        assert_ne!(blue_accent.pack(), dark.pack());
+        assert_ne!(dark.pack(), reduced.pack());
+        assert_eq!(reduced.pack(), reduced.pack());
+    }
+
+    #[test]
+    fn os_appearance_sync_diffing_handles_noop_changes_and_overrides() {
+        let base = OsAppearanceSnapshot {
+            system_is_dark: true,
+            accent_argb: Some(0xFF00_67C0),
+            prefers_reduced_motion: false,
+        };
+
+        // Identical snapshot -> no change.
+        let noop = plan_os_appearance_sync(base, base, ThemePreference::System);
+        assert!(!noop.any_changed());
+        assert!(noop.resolved_is_dark);
+
+        // System theme flip -> updates backdrop and theme.
+        let os_light = OsAppearanceSnapshot {
+            system_is_dark: false,
+            ..base
+        };
+        let sys_flip = plan_os_appearance_sync(base, os_light, ThemePreference::System);
+        assert!(sys_flip.any_changed());
+        assert!(!sys_flip.resolved_is_dark);
+        assert!(sys_flip.backdrop_changed);
+        assert!(sys_flip.theme_changed);
+        assert!(!sys_flip.motion_changed);
+
+        // Accent change -> updates theme only.
+        let new_accent = OsAppearanceSnapshot {
+            accent_argb: Some(0xFF74_4DA9),
+            ..base
+        };
+        let accent_plan = plan_os_appearance_sync(base, new_accent, ThemePreference::System);
+        assert!(accent_plan.any_changed());
+        assert!(!accent_plan.backdrop_changed);
+        assert!(accent_plan.theme_changed);
+        assert!(!accent_plan.motion_changed);
+
+        // Reduced-motion flip -> updates motion only.
+        let reduced = OsAppearanceSnapshot {
+            prefers_reduced_motion: true,
+            ..base
+        };
+        let motion_plan = plan_os_appearance_sync(base, reduced, ThemePreference::System);
+        assert!(motion_plan.any_changed());
+        assert!(!motion_plan.backdrop_changed);
+        assert!(!motion_plan.theme_changed);
+        assert!(motion_plan.motion_changed);
+
+        // Explicit Dark override preserved when OS flips to Light alone -> no-op.
+        let pinned_dark_noop = plan_os_appearance_sync(base, os_light, ThemePreference::Dark);
+        assert!(pinned_dark_noop.resolved_is_dark);
+        assert!(!pinned_dark_noop.any_changed());
+
+        // Explicit Dark override preserved when OS flips to Light AND accent + motion change.
+        let os_light_accent_motion = OsAppearanceSnapshot {
+            system_is_dark: false,
+            accent_argb: Some(0xFF74_4DA9),
+            prefers_reduced_motion: true,
+        };
+        let pinned_dark_sync =
+            plan_os_appearance_sync(base, os_light_accent_motion, ThemePreference::Dark);
+        assert!(pinned_dark_sync.resolved_is_dark);
+        assert!(!pinned_dark_sync.backdrop_changed);
+        assert!(pinned_dark_sync.theme_changed);
+        assert!(pinned_dark_sync.motion_changed);
+        assert!(pinned_dark_sync.any_changed());
+
+        // Explicit Light override preserved when OS flips to Dark while motion changes.
+        let pinned_light_sync = plan_os_appearance_sync(os_light, reduced, ThemePreference::Light);
+        assert!(!pinned_light_sync.resolved_is_dark);
+        assert!(!pinned_light_sync.backdrop_changed);
+        assert!(!pinned_light_sync.theme_changed);
+        assert!(pinned_light_sync.motion_changed);
+        assert!(pinned_light_sync.any_changed());
     }
 
     #[test]
