@@ -10,7 +10,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::theme;
+use crate::{motion, theme};
 
 const GEOM_EPS: f32 = 0.5;
 
@@ -83,7 +83,7 @@ fn bounds_differ(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
 }
 
 /// Fluent 2 sliding segmented switcher: `layer` track (`6px`), 1px `stroke`, and raised
-/// `control_checked` pill that glides over `250ms` on `theme::ease_move`.
+/// `control_checked` pill that glides over `250ms` on `motion::ease_move`.
 pub fn segmented_switcher<I, S, F>(
     id: &'static str,
     options: I,
@@ -101,7 +101,7 @@ where
     let count = labels.len();
     let on_select = Rc::new(on_select);
     let p = theme::shell_palette(cx);
-    let slow = theme::transition_slow(cx);
+    let slow = motion::transition_slow(cx);
 
     let state = window
         .use_keyed_state(SharedString::from(format!("seg-state-{id}")), cx, |_, _| {

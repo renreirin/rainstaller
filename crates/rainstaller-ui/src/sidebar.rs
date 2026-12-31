@@ -15,7 +15,7 @@ use rainstaller_core::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_M
 
 use crate::{
     controls::{self, StateTone},
-    game_header,
+    game_header, motion,
     state::{AppModel, GameCounts, OpsModel, WorkspaceView},
     theme,
     window::RainstallerWindow,
@@ -304,7 +304,7 @@ pub fn render_sidebar(
 
     let collapsed = !expanded;
     let p = theme::shell_palette(cx);
-    let slow = theme::transition_slow(cx);
+    let slow = motion::transition_slow(cx);
     let reveal = label_progress(width);
     let show_labels = reveal > 0.0;
     let label_gap = NAV_SPACING * reveal * reveal;

@@ -13,7 +13,7 @@ use gpui_kit::{
 use rainstaller_core::{ConfigPatch, WindowBounds as CoreWindowBounds};
 
 use crate::{
-    bridge, inspector, menus, mod_list, sidebar,
+    bridge, inspector, menus, mod_list, motion, platform_win, sidebar,
     state::{self, GlobalShortcutAction, GlobalShortcutInput, ModRowKeyAction, ModRowKeyInput},
     theme::{self, BackdropMode, ThemePreference},
     toasts::Toast,
@@ -135,7 +135,7 @@ impl RainstallerWindow {
     }
 
     pub(super) fn record_window_bounds(&mut self, window: &Window) -> bool {
-        let is_minimized = theme::is_window_minimized(window);
+        let is_minimized = platform_win::is_window_minimized(window);
         let current = capture_window_bounds(window);
         let next =
             state::next_persisted_window_bounds(self.last_valid_bounds, current, is_minimized);
@@ -415,8 +415,8 @@ impl RainstallerWindow {
                 app.animations_enabled,
             )
         };
-        let next = theme::read_os_appearance_snapshot();
-        let plan = theme::plan_os_appearance_sync(self.last_os_appearance, next, pref);
+        let next = platform_win::read_os_appearance_snapshot();
+        let plan = platform_win::plan_os_appearance_sync(self.last_os_appearance, next, pref);
         self.last_os_appearance = next;
         if !plan.any_changed() {
             return;
@@ -424,9 +424,13 @@ impl RainstallerWindow {
 
         if plan.backdrop_changed || plan.theme_changed {
             let effective = if plan.backdrop_changed {
-                let eff = theme::window_hwnd(window)
+                let eff = platform_win::window_hwnd(window)
                     .map(|hwnd| {
-                        theme::apply_windows_backdrop(hwnd, req_backdrop, plan.resolved_is_dark)
+                        platform_win::apply_windows_backdrop(
+                            hwnd,
+                            req_backdrop,
+                            plan.resolved_is_dark,
+                        )
                     })
                     .unwrap_or(BackdropMode::Solid);
                 window.set_background_appearance(eff.window_background());
@@ -452,7 +456,7 @@ impl RainstallerWindow {
             });
             cx.notify();
         } else if plan.motion_changed {
-            theme::apply_motion_policy_with(anim, next.prefers_reduced_motion, cx);
+            motion::apply_motion_policy_with(anim, next.prefers_reduced_motion, cx);
             self.app.update(cx, |app, cx| {
                 app.system_prefers_reduced_motion = next.prefers_reduced_motion;
                 cx.notify();
@@ -465,7 +469,7 @@ impl RainstallerWindow {
     }
 
     pub fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let os_reduced = theme::apply_motion_policy(enabled, cx);
+        let os_reduced = motion::apply_motion_policy(enabled, cx);
         self.last_os_appearance.prefers_reduced_motion = os_reduced;
         self.app.update(cx, |app, cx| {
             app.animations_enabled = enabled;
@@ -537,7 +541,7 @@ impl RainstallerWindow {
         let policy = if self.resizing_sidebar() || cx.reduce_motion() {
             Transition::new(Duration::ZERO)
         } else {
-            theme::fluent(theme::MOTION_MED_MS, theme::ease_move)
+            motion::fluent(motion::MOTION_MED_MS, motion::ease_move)
         };
         self.side_width = transition(("sidebar-width", "w"), target, policy, window, cx);
     }

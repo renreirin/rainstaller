@@ -15,6 +15,7 @@ use rainstaller_core::CatalogSource;
 use crate::{
     controls::{self, Tone},
     menus::{FlyoutItem, MenuEntry},
+    motion,
     state::{self, AppModel, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -319,7 +320,7 @@ pub(crate) fn build_game_context_menu(
                 let gid = game_id.clone();
                 FlyoutItem::Action(
                     MenuEntry::new("Cancel update")
-                        .icon(IconName::X)
+                        .icon(IconName::Close)
                         .disabled(disabled)
                         .on_click(move |_, cx| {
                             let gid = gid.clone();
@@ -527,7 +528,7 @@ pub fn render_game_header(
     );
     let show_update_all = !matches!(update_all_state, UpdateAllButtonState::Hidden);
 
-    let med = theme::transition_med();
+    let med = motion::transition_med();
     let banner_t = transition(
         ("game-header-banner", "fade"),
         if has_banner { 1.0_f32 } else { 0.0_f32 },
@@ -1021,7 +1022,7 @@ pub fn render_game_header(
                         UpdateAllButtonState::Cancel => controls::button(
                             "update-all",
                             "Cancel",
-                            Some(IconName::X),
+                            Some(IconName::Close),
                             Tone::Plain,
                             false,
                             false,
