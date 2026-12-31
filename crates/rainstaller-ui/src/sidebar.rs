@@ -35,6 +35,66 @@ const SIDEBAR_STEP: f32 = 16.0;
 const NAV_INSET: f32 = 4.0;
 const NAV_SPACING: f32 = 12.0;
 const GEOM_EPS: f32 = 0.5;
+const SIDEBAR_TAB_LINE_HEIGHT: f32 = 4.0 / 3.0;
+
+#[allow(clippy::too_many_arguments)]
+fn sidebar_nav_tab(
+    id: impl Into<gpui_kit::ElementId>,
+    is_active: bool,
+    position: usize,
+    total_tabs: usize,
+    aria_label: impl Into<SharedString>,
+    label_gap: f32,
+    show_inline_marker: bool,
+    p: &theme::ShellPalette,
+) -> Tab {
+    let ink = p.ink;
+    let hover = p.hover;
+    let hover_strong = p.hover_strong;
+    let press = p.press;
+    let accent = p.accent;
+
+    Tab::new(id)
+        .selected(is_active)
+        .set_position(position, total_tabs)
+        .accessibility_label(aria_label)
+        .relative()
+        .flex()
+        .w_full()
+        .h(px(36.0))
+        .px(px(NAV_SPACING))
+        .gap(px(label_gap))
+        .items_center()
+        .justify_start()
+        .rounded(theme::RADIUS_CONTROL)
+        // Override gpui-base Tab's `relative(1.0)` line height so Segoe UI descenders aren't clipped.
+        .line_height(relative(SIDEBAR_TAB_LINE_HEIGHT))
+        .bg(if is_active {
+            hover_strong
+        } else {
+            Hsla::transparent_black()
+        })
+        .text_color(if is_active { ink } else { p.muted })
+        .cursor_pointer()
+        .overflow_hidden()
+        .hover(move |s| {
+            s.bg(if is_active { hover_strong } else { hover })
+                .text_color(ink)
+        })
+        .active(move |s| s.bg(if is_active { hover_strong } else { press }))
+        .focus_visible(move |s| {
+            s.shadow(vec![BoxShadow {
+                color: accent,
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(2.0),
+                inset: true,
+            }])
+        })
+        .when(show_inline_marker, |this| {
+            this.child(controls::selection_mark(accent))
+        })
+}
 
 /// Smoothly reveals labels across the rail-to-minimum width transition.
 pub fn label_progress(width: f32) -> f32 {
@@ -279,7 +339,6 @@ pub fn render_sidebar(
     let splitter_down_view = view.clone();
     let splitter_key_view = view.clone();
     let hover = p.hover;
-    let hover_strong = p.hover_strong;
     let press = p.press;
     let ink = p.ink;
     let accent = p.accent;
@@ -315,130 +374,102 @@ pub fn render_sidebar(
             let item_geom = geom.clone();
             let aria_name = game_name.clone();
 
-            let tab = Tab::new(SharedString::from(format!("nav-game-{game_id}")))
-                .selected(is_active)
-                .set_position(index + 2, total_tabs)
-                .accessibility_label(aria_name)
-                .relative()
-                .flex()
-                .w_full()
-                .h(px(36.0))
-                .px(px(NAV_SPACING))
-                .gap(px(label_gap))
-                .items_center()
-                .justify_start()
-                .rounded(theme::RADIUS_CONTROL)
-                .bg(if is_active {
-                    hover_strong
-                } else {
-                    Hsla::transparent_black()
-                })
-                .text_color(if is_active { ink } else { p.muted })
-                .cursor_pointer()
-                .overflow_hidden()
-                .when(show_row_tip, |this| {
-                    this.tooltip(move |window, cx| controls::tooltip(tip_name.clone(), window, cx))
-                })
-                .hover(move |s| {
-                    s.bg(if is_active { hover_strong } else { hover })
-                        .text_color(ink)
-                })
-                .active(move |s| s.bg(if is_active { hover_strong } else { press }))
-                .focus_visible(move |s| {
-                    s.shadow(vec![BoxShadow {
-                        color: accent,
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(2.0),
-                        inset: true,
-                    }])
-                })
-                .when(is_active && marker_top.is_none(), |this| {
-                    this.child(controls::selection_mark(p.accent))
-                })
-                .on_prepaint(move |bounds, window, _| {
-                    if item_geom.borrow_mut().record_item(item_key.clone(), bounds) {
-                        window.request_animation_frame();
-                    }
-                })
-                .on_click(move |_, window, cx| {
-                    let game_id = game_id.clone();
-                    nav_view.update(cx, |this, cx| {
-                        this.select_game(game_id, window, cx);
-                    });
-                })
-                .child(
-                    div()
-                        .relative()
-                        .flex_shrink_0()
-                        .child(
-                            Icon::new(IconName::Gamepad2)
-                                .size(px(16.0))
-                                .text_color(if is_active { ink } else { p.muted }),
+            let tab = sidebar_nav_tab(
+                SharedString::from(format!("nav-game-{game_id}")),
+                is_active,
+                index + 2,
+                total_tabs,
+                aria_name,
+                label_gap,
+                is_active && marker_top.is_none(),
+                &p,
+            )
+            .when(show_row_tip, |this| {
+                this.tooltip(move |window, cx| controls::tooltip(tip_name.clone(), window, cx))
+            })
+            .on_prepaint(move |bounds, window, _| {
+                if item_geom.borrow_mut().record_item(item_key.clone(), bounds) {
+                    window.request_animation_frame();
+                }
+            })
+            .on_click(move |_, window, cx| {
+                let game_id = game_id.clone();
+                nav_view.update(cx, |this, cx| {
+                    this.select_game(game_id, window, cx);
+                });
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        Icon::new(IconName::Gamepad2)
+                            .size(px(16.0))
+                            .text_color(if is_active { ink } else { p.muted }),
+                    )
+                    .when(!show_labels && has_updates, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.0))
+                                .right(px(-3.0))
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(p.warning),
                         )
-                        .when(!show_labels && has_updates, |this| {
+                    }),
+            )
+            .when(show_labels, |this| {
+                this.child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .opacity(reveal)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(game_name),
+                        )
+                        .when(game.enabled_badge.is_some() || has_updates, |this| {
                             this.child(
-                                div()
-                                    .absolute()
-                                    .top(px(-2.0))
-                                    .right(px(-3.0))
-                                    .size(px(6.0))
-                                    .rounded_full()
-                                    .bg(p.warning),
+                                h_flex()
+                                    .gap(px(5.0))
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .when_some(game.enabled_badge, |this, enabled| {
+                                        this.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(p.faint)
+                                                .font_features(theme::tabular())
+                                                .child(enabled.to_string()),
+                                        )
+                                    })
+                                    .when(has_updates, |this| {
+                                        this.child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(theme::RADIUS_CONTROL)
+                                                .bg(p.badge_warning_bg)
+                                                .text_size(px(11.0))
+                                                .font_weight(theme::LABEL_WEIGHT)
+                                                .text_color(p.badge_warning_fg)
+                                                .font_features(theme::tabular())
+                                                .child(game.updates.to_string()),
+                                        )
+                                    }),
                             )
                         }),
                 )
-                .when(show_labels, |this| {
-                    this.child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .opacity(reveal)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .child(game_name),
-                            )
-                            .when(game.enabled_badge.is_some() || has_updates, |this| {
-                                this.child(
-                                    h_flex()
-                                        .gap(px(5.0))
-                                        .items_center()
-                                        .flex_shrink_0()
-                                        .when_some(game.enabled_badge, |this, enabled| {
-                                            this.child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .text_color(p.faint)
-                                                    .font_features(theme::tabular())
-                                                    .child(enabled.to_string()),
-                                            )
-                                        })
-                                        .when(has_updates, |this| {
-                                            this.child(
-                                                div()
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .rounded(theme::RADIUS_CONTROL)
-                                                    .bg(p.badge_warning_bg)
-                                                    .text_size(px(11.0))
-                                                    .font_weight(theme::LABEL_WEIGHT)
-                                                    .text_color(p.badge_warning_fg)
-                                                    .font_features(theme::tabular())
-                                                    .child(game.updates.to_string()),
-                                            )
-                                        }),
-                                )
-                            }),
-                    )
-                });
+            });
 
             // Tab defers `.id(self.id)` until render(), so host the context-menu click on a wrapper div.
             div().id(ctx_id).w_full().child(tab).on_mouse_down(
@@ -584,77 +615,47 @@ pub fn render_sidebar(
                     }
                 })
                 .child(
-                    Tab::new("nav-home")
-                        .selected(home_active)
-                        .set_position(1, total_tabs)
-                        .accessibility_label("Home")
-                        .relative()
-                        .flex()
-                        .w_full()
-                        .h(px(36.0))
-                        .px(px(NAV_SPACING))
-                        .gap(px(label_gap))
-                        .items_center()
-                        .justify_start()
-                        .rounded(theme::RADIUS_CONTROL)
-                        .bg(if home_active {
-                            hover_strong
-                        } else {
-                            Hsla::transparent_black()
-                        })
-                        .text_color(if home_active { ink } else { p.muted })
-                        .cursor_pointer()
-                        .overflow_hidden()
-                        .when(show_row_tip, |this| {
-                            this.tooltip(|window, cx| {
-                                controls::tooltip("Home (Ctrl+0)", window, cx)
-                            })
-                        })
-                        .hover(move |s| {
-                            s.bg(if home_active { hover_strong } else { hover })
-                                .text_color(ink)
-                        })
-                        .active(move |s| s.bg(if home_active { hover_strong } else { press }))
-                        .focus_visible(move |s| {
-                            s.shadow(vec![BoxShadow {
-                                color: accent,
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(0.0),
-                                spread_radius: px(2.0),
-                                inset: true,
-                            }])
-                        })
-                        .when(home_active && marker_top.is_none(), |this| {
-                            this.child(controls::selection_mark(p.accent))
-                        })
-                        .on_prepaint(move |bounds, window, _| {
-                            if home_geom.borrow_mut().record_item("home".into(), bounds) {
-                                window.request_animation_frame();
-                            }
-                        })
-                        .on_click(move |_, _, cx| {
-                            home_view.update(cx, |this, cx| {
-                                this.open_home(cx);
-                            });
-                        })
-                        .child(
-                            Icon::new(IconName::House)
-                                .size(px(16.0))
-                                .flex_shrink_0()
-                                .text_color(if home_active { ink } else { p.muted }),
+                    sidebar_nav_tab(
+                        "nav-home",
+                        home_active,
+                        1,
+                        total_tabs,
+                        "Home",
+                        label_gap,
+                        home_active && marker_top.is_none(),
+                        &p,
+                    )
+                    .when(show_row_tip, |this| {
+                        this.tooltip(|window, cx| controls::tooltip("Home (Ctrl+0)", window, cx))
+                    })
+                    .on_prepaint(move |bounds, window, _| {
+                        if home_geom.borrow_mut().record_item("home".into(), bounds) {
+                            window.request_animation_frame();
+                        }
+                    })
+                    .on_click(move |_, _, cx| {
+                        home_view.update(cx, |this, cx| {
+                            this.open_home(cx);
+                        });
+                    })
+                    .child(
+                        Icon::new(IconName::House)
+                            .size(px(16.0))
+                            .flex_shrink_0()
+                            .text_color(if home_active { ink } else { p.muted }),
+                    )
+                    .when(show_labels, |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .opacity(reveal)
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .child("Home"),
                         )
-                        .when(show_labels, |this| {
-                            this.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .opacity(reveal)
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .child("Home"),
-                            )
-                        }),
+                    }),
                 )
                 .when(show_labels, |this| {
                     this.child(
@@ -746,80 +747,52 @@ pub fn render_sidebar(
                     )
                 })
                 .child(
-                    Tab::new("nav-settings")
-                        .selected(settings_active)
-                        .set_position(total_tabs, total_tabs)
-                        .accessibility_label("Settings")
-                        .relative()
-                        .flex()
-                        .w_full()
-                        .h(px(36.0))
-                        .px(px(NAV_SPACING))
-                        .gap(px(label_gap))
-                        .items_center()
-                        .justify_start()
-                        .rounded(theme::RADIUS_CONTROL)
-                        .bg(if settings_active {
-                            hover_strong
-                        } else {
-                            Hsla::transparent_black()
+                    sidebar_nav_tab(
+                        "nav-settings",
+                        settings_active,
+                        total_tabs,
+                        total_tabs,
+                        "Settings",
+                        label_gap,
+                        settings_active && marker_top.is_none(),
+                        &p,
+                    )
+                    .when(show_row_tip, |this| {
+                        this.tooltip(|window, cx| {
+                            controls::tooltip("Settings (Ctrl+,)", window, cx)
                         })
-                        .text_color(if settings_active { ink } else { p.muted })
-                        .cursor_pointer()
-                        .overflow_hidden()
-                        .when(show_row_tip, |this| {
-                            this.tooltip(|window, cx| {
-                                controls::tooltip("Settings (Ctrl+,)", window, cx)
-                            })
-                        })
-                        .hover(move |s| {
-                            s.bg(if settings_active { hover_strong } else { hover })
-                                .text_color(ink)
-                        })
-                        .active(move |s| s.bg(if settings_active { hover_strong } else { press }))
-                        .focus_visible(move |s| {
-                            s.shadow(vec![BoxShadow {
-                                color: accent,
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(0.0),
-                                spread_radius: px(2.0),
-                                inset: true,
-                            }])
-                        })
-                        .when(settings_active && marker_top.is_none(), |this| {
-                            this.child(controls::selection_mark(p.accent))
-                        })
-                        .on_prepaint(move |bounds, window, _| {
-                            if settings_geom
-                                .borrow_mut()
-                                .record_item("settings".into(), bounds)
-                            {
-                                window.request_animation_frame();
-                            }
-                        })
-                        .on_click(move |_, _, cx| {
-                            settings_view.update(cx, |this, cx| {
-                                this.open_settings(cx);
-                            });
-                        })
-                        .child(
-                            Icon::new(IconName::Settings)
-                                .size(px(16.0))
-                                .flex_shrink_0()
-                                .text_color(if settings_active { ink } else { p.muted }),
+                    })
+                    .on_prepaint(move |bounds, window, _| {
+                        if settings_geom
+                            .borrow_mut()
+                            .record_item("settings".into(), bounds)
+                        {
+                            window.request_animation_frame();
+                        }
+                    })
+                    .on_click(move |_, _, cx| {
+                        settings_view.update(cx, |this, cx| {
+                            this.open_settings(cx);
+                        });
+                    })
+                    .child(
+                        Icon::new(IconName::Settings)
+                            .size(px(16.0))
+                            .flex_shrink_0()
+                            .text_color(if settings_active { ink } else { p.muted }),
+                    )
+                    .when(show_labels, |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .opacity(reveal)
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .child("Settings"),
                         )
-                        .when(show_labels, |this| {
-                            this.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .opacity(reveal)
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .child("Settings"),
-                            )
-                        }),
+                    }),
                 )
                 .when_some(marker_top, |this, top| {
                     this.child(
@@ -998,5 +971,16 @@ mod tests {
         assert!(geom.marker_top("game:visible").is_some());
         assert_eq!(geom.marker_top("game:above"), None);
         assert_eq!(geom.marker_top("game:below"), None);
+    }
+
+    #[test]
+    fn sidebar_nav_tab_overrides_tight_tab_line_height() {
+        let p = theme::ShellPalette::resolve(
+            true,
+            theme::BackdropMode::Solid,
+            gpui_kit::hsla(0.58, 0.85, 0.55, 1.0),
+        );
+        let mut tab = sidebar_nav_tab("nav-settings", true, 3, 3, "Settings", 10.0, false, &p);
+        assert_eq!(tab.style().text.line_height, Some(relative(4.0 / 3.0)));
     }
 }

@@ -1,8 +1,9 @@
 use gpui_kit::{
-    Anchor, App, Entity, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    component::{h_flex, input::InputState},
+    base::Button as BaseButton,
+    component::{Icon, h_flex, input::InputState},
     div, px,
 };
 
@@ -15,18 +16,71 @@ use crate::{
     window::RainstallerWindow,
 };
 
-pub(crate) fn filter_trigger_label(active_count: usize, compact: bool) -> String {
-    if compact {
-        if active_count == 0 {
-            String::new()
-        } else {
-            active_count.to_string()
-        }
-    } else if active_count == 0 {
-        "Filter".to_string()
-    } else {
-        format!("Filter ({active_count})")
+pub(crate) const FILTER_RESET_LABEL: &str = "Clear filters";
+pub(crate) const FILTER_RESET_ICON: IconName = IconName::Close;
+#[cfg(test)]
+pub(crate) const TOOLBAR_WORST_INNER_WIDTH: f32 = 568.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilterClusterItem {
+    QuickReset,
+    FilterTrigger,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ToolbarLayout {
+    pub outer_gap: f32,
+    pub filter_group_gap: f32,
+    pub controls_gap: f32,
+    pub reset_button_width: f32,
+    pub right_min_width: f32,
+    pub right_max_width: f32,
+    pub search_min_width: f32,
+    pub search_max_width: f32,
+}
+
+pub(crate) fn toolbar_layout(compact: bool) -> ToolbarLayout {
+    ToolbarLayout {
+        outer_gap: if compact { 12.0 } else { 16.0 },
+        filter_group_gap: 4.0,
+        controls_gap: 8.0,
+        reset_button_width: 32.0,
+        right_min_width: 220.0,
+        right_max_width: 440.0,
+        search_min_width: if compact { 140.0 } else { 160.0 },
+        search_max_width: 300.0,
     }
+}
+
+pub(crate) fn show_filter_reset_button(active_count: usize) -> bool {
+    active_count > 0
+}
+
+pub(crate) fn filter_cluster_order(active_count: usize) -> &'static [FilterClusterItem] {
+    if show_filter_reset_button(active_count) {
+        &[
+            FilterClusterItem::QuickReset,
+            FilterClusterItem::FilterTrigger,
+        ]
+    } else {
+        &[FilterClusterItem::FilterTrigger]
+    }
+}
+
+pub(crate) fn activate_filter_quick_reset(
+    model: &mut AppModel,
+    restore_focus: impl FnOnce(),
+) -> bool {
+    let cleared = model.reset_mod_filters();
+    if cleared {
+        model.sync_focused_mod_for_active_game();
+    }
+    restore_focus();
+    cleared
+}
+
+pub(crate) fn filter_trigger_label(_active_count: usize, compact: bool) -> &'static str {
+    if compact { "" } else { "Filter" }
 }
 
 pub(crate) fn filter_trigger_aria_label(role: ModRoleFilter, state: ModStateFilter) -> String {
@@ -58,6 +112,7 @@ pub fn render_mod_toolbar(
 ) -> impl IntoElement + use<> {
     let p = theme::shell_palette(cx);
     let compact = game_header::is_compact_header(content_width);
+    let layout = toolbar_layout(compact);
     let (filter, role_filter, state_filter, active_count) = {
         let app = app_entity.read(cx);
         (
@@ -73,7 +128,15 @@ pub fn render_mod_toolbar(
         ModFilter::Updates => 2,
     };
 
+    let filter_trigger_focus = window
+        .use_keyed_state("mod-filter-trigger-focus", cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
+        .read(cx)
+        .clone();
+
     let tab_view = view.clone();
+    let reset_view = view.clone();
     let menu_view = view;
     let menu_app = app_entity.clone();
     let trigger_label = filter_trigger_label(active_count, compact);
@@ -90,9 +153,10 @@ pub fn render_mod_toolbar(
     .accessibility_label(trigger_aria)
     .tooltip(move |window, cx| controls::tooltip(trigger_tip.clone(), window, cx));
 
-    let filter_menu = controls::menu_button(
+    let filter_menu = controls::menu_button_with_focus(
         "mod-filter-menu",
         filter_trigger,
+        filter_trigger_focus.clone(),
         false,
         Anchor::TopRight,
         move |_, cx| {
@@ -184,6 +248,58 @@ pub fn render_mod_toolbar(
         },
     );
 
+    let mut filter_menu = Some(filter_menu);
+    let mut reset_view = Some(reset_view);
+    let mut filter_controls = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(layout.filter_group_gap));
+    for item in filter_cluster_order(active_count) {
+        match item {
+            FilterClusterItem::QuickReset => {
+                if let Some(rv) = reset_view.take() {
+                    let reset_focus = filter_trigger_focus.clone();
+                    let hover = p.hover;
+                    let press = p.press;
+                    let ink = p.ink;
+                    let muted = p.muted;
+                    let accent = p.accent;
+                    filter_controls = filter_controls.child(
+                        BaseButton::new("mod-filter-reset")
+                            .w(px(layout.reset_button_width))
+                            .h(px(32.0))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::RADIUS_CONTROL)
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover).text_color(ink))
+                            .active(move |s| s.bg(press).text_color(muted))
+                            .focus_visible(move |s| {
+                                s.text_color(ink).shadow(controls::focus_ring(accent))
+                            })
+                            .accessibility_label(FILTER_RESET_LABEL)
+                            .tooltip(|window, cx| controls::tooltip(FILTER_RESET_LABEL, window, cx))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                rv.update(cx, |this, cx| {
+                                    this.reset_mod_filters_and_focus(&reset_focus, window, cx);
+                                });
+                            })
+                            .child(Icon::new(FILTER_RESET_ICON).size(px(12.0))),
+                    );
+                }
+            }
+            FilterClusterItem::FilterTrigger => {
+                if let Some(menu) = filter_menu.take() {
+                    filter_controls = filter_controls.child(menu);
+                }
+            }
+        }
+    }
+
     h_flex()
         .w_full()
         .min_w_0()
@@ -192,7 +308,7 @@ pub fn render_mod_toolbar(
         .flex_wrap()
         .justify_between()
         .items_center()
-        .gap_x_4()
+        .gap_x(px(layout.outer_gap))
         .gap_y_2()
         .child(div().flex_shrink_0().child(segmented::segmented_switcher(
             "mod-filter",
@@ -218,17 +334,17 @@ pub fn render_mod_toolbar(
         .child(
             h_flex()
                 .flex_1()
-                .min_w(px(220.0))
-                .max_w(px(410.0))
+                .min_w(px(layout.right_min_width))
+                .max_w(px(layout.right_max_width))
                 .justify_end()
                 .items_center()
-                .gap_2()
-                .child(filter_menu)
+                .gap(px(layout.controls_gap))
+                .child(filter_controls)
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(160.0))
-                        .max_w(px(300.0))
+                        .min_w(px(layout.search_min_width))
+                        .max_w(px(layout.search_max_width))
                         .child(controls::search_field(search_input, window, cx)),
                 ),
         )
@@ -242,11 +358,11 @@ mod tests {
     #[test]
     fn filter_trigger_labels_and_accessibility_cover_wide_and_compact() {
         assert_eq!(filter_trigger_label(0, false), "Filter");
-        assert_eq!(filter_trigger_label(1, false), "Filter (1)");
-        assert_eq!(filter_trigger_label(2, false), "Filter (2)");
+        assert_eq!(filter_trigger_label(1, false), "Filter");
+        assert_eq!(filter_trigger_label(2, false), "Filter");
         assert_eq!(filter_trigger_label(0, true), "");
-        assert_eq!(filter_trigger_label(1, true), "1");
-        assert_eq!(filter_trigger_label(2, true), "2");
+        assert_eq!(filter_trigger_label(1, true), "");
+        assert_eq!(filter_trigger_label(2, true), "");
 
         assert_eq!(
             filter_trigger_aria_label(ModRoleFilter::All, ModStateFilter::All),
@@ -263,6 +379,125 @@ mod tests {
         assert_eq!(
             filter_trigger_tooltip(ModRoleFilter::ModsOnly, ModStateFilter::NeedsAttention),
             "Filters: Mods only, Needs attention"
+        );
+    }
+
+    #[test]
+    fn filter_quick_reset_visibility_order_and_copy() {
+        assert!(!show_filter_reset_button(0));
+        assert!(show_filter_reset_button(1));
+        assert!(show_filter_reset_button(2));
+        assert_eq!(filter_cluster_order(0), &[FilterClusterItem::FilterTrigger]);
+        assert_eq!(
+            filter_cluster_order(1),
+            &[
+                FilterClusterItem::QuickReset,
+                FilterClusterItem::FilterTrigger
+            ]
+        );
+        assert_eq!(
+            filter_cluster_order(2),
+            &[
+                FilterClusterItem::QuickReset,
+                FilterClusterItem::FilterTrigger
+            ]
+        );
+        assert_eq!(FILTER_RESET_LABEL, "Clear filters");
+    }
+
+    #[test]
+    fn filter_reset_icon_resolves_in_app_assets() {
+        use gpui_kit::AssetSource as _;
+        let path = FILTER_RESET_ICON.path();
+        let bytes = crate::AppAssets
+            .load(path.as_ref())
+            .expect("load filter reset icon")
+            .unwrap_or_else(|| panic!("missing filter reset icon asset: {path}"));
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("<svg"),
+            "filter reset icon asset is not svg: {path}"
+        );
+    }
+
+    #[test]
+    fn filter_quick_reset_clears_facets_and_returns_focus_to_filter_trigger() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rainstaller-ui-toolbar-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let engine = rainstaller_core::CoreEngine::with_base_dir(dir.clone()).expect("engine");
+        let mut model = AppModel::new(engine);
+        model.filter = ModFilter::Installed;
+        model.search_query = "bep".to_string();
+        model.role_filter = ModRoleFilter::ModsOnly;
+        model.state_filter = ModStateFilter::Enabled;
+
+        let mut focus_restored = false;
+        let cleared = activate_filter_quick_reset(&mut model, || {
+            focus_restored = true;
+        });
+
+        assert!(cleared);
+        assert!(focus_restored);
+        assert_eq!(model.role_filter, ModRoleFilter::All);
+        assert_eq!(model.state_filter, ModStateFilter::All);
+        assert_eq!(model.active_mod_filter_count(), 0);
+        // Preserves tab and search query.
+        assert_eq!(model.filter, ModFilter::Installed);
+        assert_eq!(model.search_query, "bep");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toolbar_width_budget_fits_single_row_at_568px_with_active_filters() {
+        let compact = toolbar_layout(true);
+        // Worst-case 3-digit counts in segmented switcher (`All (999)`, `Installed (999)`, `Updates (99)`),
+        // compact icon-only Filter trigger (`32px`), and ghost `×` reset button (`32px`).
+        let worst_segmented_w = 292.0;
+        let compact_trigger_w = 32.0;
+        let filter_cluster_w =
+            compact.reset_button_width + compact.filter_group_gap + compact_trigger_w;
+        let min_row_w = worst_segmented_w
+            + compact.outer_gap
+            + filter_cluster_w
+            + compact.controls_gap
+            + compact.search_min_width;
+        assert!(
+            min_row_w <= TOOLBAR_WORST_INNER_WIDTH,
+            "compact toolbar min width {min_row_w}px exceeds {TOOLBAR_WORST_INNER_WIDTH}px"
+        );
+        let remaining_search_w = TOOLBAR_WORST_INNER_WIDTH
+            - worst_segmented_w
+            - compact.outer_gap
+            - filter_cluster_w
+            - compact.controls_gap;
+        assert!(
+            remaining_search_w >= compact.search_min_width && remaining_search_w >= 140.0,
+            "search input starved at 568px: {remaining_search_w}px"
+        );
+
+        // Wide layout (`content_width >= 840px`, inner >= 808px) keeps `[×] [Filter ▾] [Search 300px]`
+        // inside `right_max_width` so toggling `×` on the left never shifts `Filter` or `Search`.
+        let wide = toolbar_layout(false);
+        let wide_trigger_w = 96.0;
+        let wide_right_needed = wide.reset_button_width
+            + wide.filter_group_gap
+            + wide_trigger_w
+            + wide.controls_gap
+            + wide.search_max_width;
+        assert!(
+            wide_right_needed <= wide.right_max_width,
+            "wide right container {wide_right_needed}px exceeds max_w {}px",
+            wide.right_max_width
         );
     }
 }

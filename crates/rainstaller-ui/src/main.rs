@@ -72,7 +72,7 @@ gpui_kit::assets::icon_assets!(
 pub(crate) const APP_ICON_ASSET_PATH: &str = "rainstaller/appicon.png";
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/appicon-64.png");
 
-struct AppAssets;
+pub(crate) struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {

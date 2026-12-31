@@ -391,6 +391,7 @@ struct MenuButtonPopover {
     id: ElementId,
     anchor: Anchor,
     trigger: BaseButton,
+    trigger_focus: Option<FocusHandle>,
     builder: MenuBuilder,
 }
 
@@ -401,7 +402,9 @@ impl RenderOnce for MenuButtonPopover {
             menu: None,
             trigger_focus: cx.focus_handle(),
         });
-        let trigger_focus = menu_state.read(cx).trigger_focus.clone();
+        let trigger_focus = self
+            .trigger_focus
+            .unwrap_or_else(|| menu_state.read(cx).trigger_focus.clone());
         let trigger = self.trigger.track_focus(&trigger_focus);
 
         Popover::new(SharedString::from(format!("popover:{:?}", self.id)))
@@ -470,13 +473,48 @@ pub fn menu_button(
     anchor: Anchor,
     build_items: impl Fn(&mut Window, &mut App) -> Vec<FlyoutItem> + 'static,
 ) -> AnyElement {
+    menu_button_inner(id.into(), trigger, None, disabled, anchor, build_items)
+}
+
+/// Fluent 2 menu trigger wrapped in an anchored `FlyoutMenu` popover, bound to a caller-owned
+/// trigger `FocusHandle` so sibling controls can restore focus directly to the trigger.
+pub fn menu_button_with_focus(
+    id: impl Into<ElementId>,
+    trigger: BaseButton,
+    trigger_focus: FocusHandle,
+    disabled: bool,
+    anchor: Anchor,
+    build_items: impl Fn(&mut Window, &mut App) -> Vec<FlyoutItem> + 'static,
+) -> AnyElement {
+    menu_button_inner(
+        id.into(),
+        trigger,
+        Some(trigger_focus),
+        disabled,
+        anchor,
+        build_items,
+    )
+}
+
+fn menu_button_inner(
+    id: ElementId,
+    trigger: BaseButton,
+    trigger_focus: Option<FocusHandle>,
+    disabled: bool,
+    anchor: Anchor,
+    build_items: impl Fn(&mut Window, &mut App) -> Vec<FlyoutItem> + 'static,
+) -> AnyElement {
     if disabled {
-        return trigger.into_any_element();
+        return match trigger_focus {
+            Some(handle) => trigger.track_focus(&handle).into_any_element(),
+            None => trigger.into_any_element(),
+        };
     }
     MenuButtonPopover {
-        id: id.into(),
+        id,
         anchor,
         trigger,
+        trigger_focus,
         builder: Rc::new(build_items),
     }
     .into_any_element()

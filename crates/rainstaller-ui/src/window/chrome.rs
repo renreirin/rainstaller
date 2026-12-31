@@ -22,6 +22,97 @@ use crate::{
 use super::{RainstallerWindow, apply_appearance_to_window};
 
 const MIN_SIDEBAR_CONTENT_WIDTH: f32 = 256.0;
+const SIDEBAR_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
+pub(super) struct SidebarSaveSlot<T> {
+    pending: Option<T>,
+}
+
+impl<T> Default for SidebarSaveSlot<T> {
+    fn default() -> Self {
+        Self { pending: None }
+    }
+}
+
+impl<T> SidebarSaveSlot<T> {
+    fn schedule(
+        &mut self,
+        nav: sidebar::SideNav,
+        prev_collapsed: bool,
+        prev_width: Option<f32>,
+        spawn: impl FnOnce(Duration) -> T,
+    ) -> bool {
+        if sidebar_prefs_patch(nav, prev_collapsed, prev_width).is_some() {
+            self.pending = Some(spawn(SIDEBAR_SAVE_DEBOUNCE));
+            true
+        } else {
+            self.pending = None;
+            false
+        }
+    }
+
+    fn take_flush_patch(
+        &mut self,
+        nav: sidebar::SideNav,
+        prev_collapsed: bool,
+        prev_width: Option<f32>,
+    ) -> Option<ConfigPatch> {
+        self.pending = None;
+        sidebar_prefs_patch(nav, prev_collapsed, prev_width)
+    }
+
+    #[cfg(test)]
+    fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+fn sidebar_prefs_patch(
+    nav: sidebar::SideNav,
+    prev_collapsed: bool,
+    prev_width: Option<f32>,
+) -> Option<ConfigPatch> {
+    let collapsed = !nav.expanded();
+    let expanded_width = nav.last_expanded();
+    let collapsed_changed = collapsed != prev_collapsed;
+    let width_changed = nav.expanded()
+        && (prev_width.unwrap_or(sidebar::SIDEBAR_DEFAULT) - expanded_width).abs() > 0.5;
+    if !collapsed_changed && !width_changed {
+        return None;
+    }
+    Some(ConfigPatch {
+        sidebar_collapsed: collapsed_changed.then_some(collapsed),
+        sidebar_width: width_changed.then_some(expanded_width),
+        ..ConfigPatch::default()
+    })
+}
+
+fn apply_sidebar_splitter_key(side_nav: &mut sidebar::SideNav, key: &str) -> bool {
+    match key {
+        "left" => side_nav.step(false),
+        "right" => side_nav.step(true),
+        "home" => *side_nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_MIN),
+        "end" => *side_nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_MAX),
+        _ => return false,
+    }
+    true
+}
+
+fn cancel_sidebar_drag_on_deactivation(
+    active: bool,
+    drag: &mut Option<(Point<Pixels>, f32)>,
+    side_nav: &mut sidebar::SideNav,
+) -> bool {
+    if active {
+        return false;
+    }
+    if drag.take().is_some() {
+        side_nav.finish_drag();
+        true
+    } else {
+        false
+    }
+}
 
 fn capture_window_bounds(window: &Window) -> CoreWindowBounds {
     let wb = window.window_bounds();
@@ -451,23 +542,55 @@ impl RainstallerWindow {
         self.side_width = transition(("sidebar-width", "w"), target, policy, window, cx);
     }
 
-    fn save_sidebar_prefs(&mut self, cx: &mut Context<Self>) {
-        let collapsed = !self.side_nav.expanded();
-        let expanded_width = self.side_nav.last_expanded();
+    pub(super) fn on_window_activation_changed(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !active {
+            self.close_context_menu(window, cx);
+            if cancel_sidebar_drag_on_deactivation(
+                active,
+                &mut self.sidebar_drag,
+                &mut self.side_nav,
+            ) {
+                self.flush_sidebar_prefs(cx, false);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn finish_sidebar_drag_for_close(&mut self) {
+        cancel_sidebar_drag_on_deactivation(false, &mut self.sidebar_drag, &mut self.side_nav);
+    }
+
+    fn schedule_sidebar_prefs_save(&mut self, cx: &mut Context<Self>) {
         let (prev_collapsed, prev_width) = {
             let cfg = &self.app.read(cx).config;
             (cfg.sidebar_collapsed, cfg.sidebar_width)
         };
-        let collapsed_changed = collapsed != prev_collapsed;
-        let width_changed = self.side_nav.expanded()
-            && (prev_width.unwrap_or(sidebar::SIDEBAR_DEFAULT) - expanded_width).abs() > 0.5;
-        if !collapsed_changed && !width_changed {
+        self.sidebar_save
+            .schedule(self.side_nav, prev_collapsed, prev_width, |delay| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.flush_sidebar_prefs(cx, false);
+                    });
+                })
+            });
+    }
+
+    pub(super) fn flush_sidebar_prefs(&mut self, cx: &mut Context<Self>, blocking: bool) {
+        let (prev_collapsed, prev_width) = {
+            let cfg = &self.app.read(cx).config;
+            (cfg.sidebar_collapsed, cfg.sidebar_width)
+        };
+        let Some(patch) =
+            self.sidebar_save
+                .take_flush_patch(self.side_nav, prev_collapsed, prev_width)
+        else {
             return;
-        }
-        let patch = ConfigPatch {
-            sidebar_collapsed: collapsed_changed.then_some(collapsed),
-            sidebar_width: width_changed.then_some(expanded_width),
-            ..ConfigPatch::default()
         };
         self.app.update(cx, |app, _| {
             if let Some(c) = patch.sidebar_collapsed {
@@ -478,6 +601,10 @@ impl RainstallerWindow {
             }
         });
         let engine = self.engine(cx);
+        if blocking {
+            let _ = bridge::runtime().block_on(engine.update_settings(patch));
+            return;
+        }
         let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(cfg)) = rx.recv().await {
@@ -500,7 +627,7 @@ impl RainstallerWindow {
         self.sidebar_drag = None;
         let expanded = !self.side_nav.expanded();
         self.side_nav.set_expanded(expanded);
-        self.save_sidebar_prefs(cx);
+        self.flush_sidebar_prefs(cx, false);
         cx.notify();
     }
 
@@ -522,20 +649,16 @@ impl RainstallerWindow {
     pub fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
         self.sidebar_drag = None;
         self.side_nav.reset();
-        self.save_sidebar_prefs(cx);
+        self.flush_sidebar_prefs(cx, false);
         cx.notify();
     }
 
     pub fn handle_sidebar_splitter_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        match key {
-            "left" => self.side_nav.step(false),
-            "right" => self.side_nav.step(true),
-            "home" => self.side_nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_MIN),
-            "end" => self.side_nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_MAX),
-            _ => return false,
+        if !apply_sidebar_splitter_key(&mut self.side_nav, key) {
+            return false;
         }
         self.sidebar_drag = None;
-        self.save_sidebar_prefs(cx);
+        self.schedule_sidebar_prefs_save(cx);
         cx.notify();
         true
     }
@@ -565,10 +688,9 @@ impl RainstallerWindow {
         }
     }
 
-    fn end_sidebar_drag(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar_drag.take().is_some() {
-            self.side_nav.finish_drag();
-            self.save_sidebar_prefs(cx);
+    pub(super) fn end_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        if cancel_sidebar_drag_on_deactivation(false, &mut self.sidebar_drag, &mut self.side_nav) {
+            self.flush_sidebar_prefs(cx, false);
             cx.notify();
         }
     }
@@ -728,5 +850,172 @@ impl RainstallerWindow {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{point, px};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct FakeTaskHandle {
+        cancelled: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeTaskHandle {
+        fn drop(&mut self) {
+            self.cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct FakeClock {
+        now_ms: u64,
+        scheduled: Vec<(u64, Arc<AtomicBool>, ConfigPatch)>,
+    }
+
+    impl FakeClock {
+        fn new() -> Self {
+            Self {
+                now_ms: 0,
+                scheduled: Vec::new(),
+            }
+        }
+
+        fn spawn(&mut self, delay: Duration, patch: ConfigPatch) -> FakeTaskHandle {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let deadline = self.now_ms + delay.as_millis() as u64;
+            self.scheduled
+                .push((deadline, Arc::clone(&cancelled), patch));
+            FakeTaskHandle { cancelled }
+        }
+
+        fn advance(&mut self, delta_ms: u64) -> Vec<ConfigPatch> {
+            self.now_ms += delta_ms;
+            let mut fired = Vec::new();
+            let mut remaining = Vec::new();
+            for (deadline, cancelled, patch) in self.scheduled.drain(..) {
+                if cancelled.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if deadline <= self.now_ms {
+                    fired.push(patch);
+                } else {
+                    remaining.push((deadline, cancelled, patch));
+                }
+            }
+            self.scheduled = remaining;
+            fired
+        }
+    }
+
+    #[test]
+    fn window_deactivation_cancels_active_sidebar_drag_and_noops_when_idle() {
+        let mut nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_DEFAULT);
+        nav.drag_to(220.4);
+        let mut drag = Some((point(px(184.0), px(20.0)), sidebar::SIDEBAR_DEFAULT));
+
+        assert!(!cancel_sidebar_drag_on_deactivation(
+            true, &mut drag, &mut nav
+        ));
+        assert!(drag.is_some());
+        assert_eq!(nav.width(), 220.4);
+
+        assert!(cancel_sidebar_drag_on_deactivation(
+            false, &mut drag, &mut nav
+        ));
+        assert!(drag.is_none());
+        assert_eq!(nav.width(), 220.0);
+        assert_eq!(nav.last_expanded(), 220.0);
+
+        // No-op safely when no drag is active.
+        assert!(!cancel_sidebar_drag_on_deactivation(
+            false, &mut drag, &mut nav
+        ));
+        assert!(drag.is_none());
+        assert_eq!(nav.width(), 220.0);
+    }
+
+    #[test]
+    fn keyboard_sidebar_resize_debounces_400ms_and_persists_once() {
+        let mut nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_DEFAULT);
+        let mut saved_collapsed = false;
+        let mut saved_width = Some(sidebar::SIDEBAR_DEFAULT);
+        let mut slot: SidebarSaveSlot<FakeTaskHandle> = SidebarSaveSlot::default();
+        let mut clock = FakeClock::new();
+
+        for step in 0..3 {
+            assert!(apply_sidebar_splitter_key(&mut nav, "right"));
+            let patch =
+                sidebar_prefs_patch(nav, saved_collapsed, saved_width).expect("step changes width");
+            assert!(slot.schedule(nav, saved_collapsed, saved_width, |delay| {
+                assert_eq!(delay, SIDEBAR_SAVE_DEBOUNCE);
+                clock.spawn(delay, patch)
+            }));
+            if step < 2 {
+                assert!(clock.advance(150).is_empty());
+            }
+        }
+
+        assert!(clock.advance(399).is_empty());
+        let fired = clock.advance(1);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].sidebar_width, Some(nav.last_expanded()));
+        saved_collapsed = fired[0].sidebar_collapsed.unwrap_or(saved_collapsed);
+        saved_width = fired[0].sidebar_width.or(saved_width);
+        assert!(sidebar_prefs_patch(nav, saved_collapsed, saved_width).is_none());
+    }
+
+    #[test]
+    fn keyboard_resize_returning_to_saved_width_cancels_pending_save() {
+        let mut nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_DEFAULT);
+        let saved_collapsed = false;
+        let saved_width = Some(sidebar::SIDEBAR_DEFAULT);
+        let mut slot: SidebarSaveSlot<FakeTaskHandle> = SidebarSaveSlot::default();
+        let mut clock = FakeClock::new();
+
+        assert!(apply_sidebar_splitter_key(&mut nav, "right"));
+        let patch = sidebar_prefs_patch(nav, saved_collapsed, saved_width).unwrap();
+        assert!(slot.schedule(nav, saved_collapsed, saved_width, |delay| {
+            clock.spawn(delay, patch)
+        }));
+        assert!(slot.has_pending());
+
+        assert!(clock.advance(100).is_empty());
+        assert!(apply_sidebar_splitter_key(&mut nav, "left"));
+        assert!(!slot.schedule(nav, saved_collapsed, saved_width, |_| {
+            unreachable!("reverted width should not schedule a save")
+        }));
+        assert!(!slot.has_pending());
+        assert!(clock.advance(500).is_empty());
+    }
+
+    #[test]
+    fn immediate_save_and_close_flush_cancel_pending_debounce() {
+        let mut nav = sidebar::SideNav::new(true, sidebar::SIDEBAR_DEFAULT);
+        let saved_collapsed = false;
+        let saved_width = Some(sidebar::SIDEBAR_DEFAULT);
+        let mut slot: SidebarSaveSlot<FakeTaskHandle> = SidebarSaveSlot::default();
+        let mut clock = FakeClock::new();
+
+        assert!(apply_sidebar_splitter_key(&mut nav, "right"));
+        let pending_patch = sidebar_prefs_patch(nav, saved_collapsed, saved_width).unwrap();
+        assert!(slot.schedule(nav, saved_collapsed, saved_width, |delay| {
+            clock.spawn(delay, pending_patch)
+        }));
+
+        // Window closes or an immediate save runs 100ms later before the debounce fires.
+        assert!(clock.advance(100).is_empty());
+        let flushed = slot
+            .take_flush_patch(nav, saved_collapsed, saved_width)
+            .expect("flushes latest keyboard width");
+        assert_eq!(flushed.sidebar_width, Some(sidebar::SIDEBAR_DEFAULT + 16.0));
+        assert!(!slot.has_pending());
+
+        // The cancelled debounce task must never fire later.
+        assert!(clock.advance(500).is_empty());
     }
 }
