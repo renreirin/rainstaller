@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
     assets::IconName,
-    base::{Presence, motion::transition},
+    base::{FocusTrapElement as _, Presence, motion::transition},
     component::{
         ActiveTheme as _, Icon, Sizable as _, Size, h_flex, progress::Progress,
         scroll::ScrollableElement as _, v_flex,
@@ -36,6 +37,35 @@ pub fn resolve_inspector_overlay_mode(current: Option<bool>, content_width: f32)
         None => content_width < INSPECTOR_OVERLAY_CENTER,
         Some(false) => content_width < INSPECTOR_OVERLAY_ENTER,
         Some(true) => content_width < INSPECTOR_OVERLAY_EXIT,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayFocusTransition {
+    None,
+    CaptureAndFocusOverlay,
+    RestoreAndClearReturn,
+    ClearReturnOnly,
+}
+
+/// Resolve focus handoff for the narrow-viewport overlay inspector across open, nested modal,
+/// resize-to-side-by-side, and close transitions.
+pub fn resolve_overlay_focus_transition(
+    was_active: bool,
+    now_overlay_open: bool,
+    inspector_still_open: bool,
+    dialog_open: bool,
+) -> OverlayFocusTransition {
+    if !was_active && now_overlay_open && !dialog_open {
+        OverlayFocusTransition::CaptureAndFocusOverlay
+    } else if was_active && !now_overlay_open {
+        if !inspector_still_open && !dialog_open {
+            OverlayFocusTransition::RestoreAndClearReturn
+        } else {
+            OverlayFocusTransition::ClearReturnOnly
+        }
+    } else {
+        OverlayFocusTransition::None
     }
 }
 
@@ -131,12 +161,15 @@ pub(crate) fn app_update_cta_state(status: &AppUpdateStatus) -> AppUpdateCtaStat
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_inspector(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
     files_open: bool,
     overlay: bool,
+    overlay_focus: &FocusHandle,
+    close_focus: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -415,6 +448,7 @@ pub fn render_inspector(
                         false,
                         &p,
                     )
+                    .track_focus(close_focus)
                     .accessibility_label("Close inspector")
                     .tooltip(|window, cx| controls::tooltip("Close inspector (Esc)", window, cx))
                     .on_click(move |_, window, cx| {
@@ -1478,6 +1512,34 @@ pub fn render_inspector(
         .when_some(maintenance_card, |this, el| this.child(el));
 
     if overlay {
+        let pane_label = SharedString::from(format!("{} details", item.name));
+        let pane = v_flex()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(INSPECTOR_WIDTH * (progress - 1.0))
+            .w(INSPECTOR_WIDTH)
+            .min_h_0()
+            .bg(p.flyout)
+            .border_l_1()
+            .border_color(p.stroke_strong)
+            .shadow(controls::overlay_inspector_shadow(p.is_dark, progress))
+            .when(want_open, |d| {
+                d.occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .child(header)
+            .child(scroll_body);
+        let pane_el = if want_open {
+            pane.id("inspector-overlay-host")
+                .role(Role::Dialog)
+                .aria_label(pane_label)
+                .focus_trap("inspector-overlay-pane", overlay_focus)
+                .into_any_element()
+        } else {
+            pane.id("inspector-overlay-pane").into_any_element()
+        };
+
         Some(
             div()
                 .absolute()
@@ -1498,26 +1560,7 @@ pub fn render_inspector(
                                 })
                         }),
                 )
-                .child(
-                    v_flex()
-                        .id("inspector-overlay-pane")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(INSPECTOR_WIDTH * (progress - 1.0))
-                        .w(INSPECTOR_WIDTH)
-                        .min_h_0()
-                        .bg(p.flyout)
-                        .border_l_1()
-                        .border_color(p.stroke_strong)
-                        .shadow(controls::overlay_inspector_shadow(p.is_dark, progress))
-                        .when(want_open, |d| {
-                            d.occlude()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        })
-                        .child(header)
-                        .child(scroll_body),
-                )
+                .child(pane_el)
                 .into_any_element(),
         )
     } else {
@@ -1724,6 +1767,45 @@ mod tests {
                 disabled: false,
                 action: AppUpdateCtaAction::CheckForUpdate,
             }
+        );
+    }
+
+    #[test]
+    fn overlay_focus_transition_tracks_open_nested_dialog_resize_and_close() {
+        // Opening in overlay mode with no modal captures return focus and enters the drawer.
+        assert_eq!(
+            resolve_overlay_focus_transition(false, true, true, false),
+            OverlayFocusTransition::CaptureAndFocusOverlay
+        );
+        // Opening while a modal dialog is still dismissing defers until the dialog closes.
+        assert_eq!(
+            resolve_overlay_focus_transition(false, true, true, true),
+            OverlayFocusTransition::None
+        );
+        // Opening a modal dialog on top of an active overlay preserves return focus.
+        assert_eq!(
+            resolve_overlay_focus_transition(true, true, true, true),
+            OverlayFocusTransition::None
+        );
+        // Staying open in overlay mode is a no-op.
+        assert_eq!(
+            resolve_overlay_focus_transition(true, true, true, false),
+            OverlayFocusTransition::None
+        );
+        // Closing the overlay drawer restores saved return focus.
+        assert_eq!(
+            resolve_overlay_focus_transition(true, false, false, false),
+            OverlayFocusTransition::RestoreAndClearReturn
+        );
+        // Resizing wider into side-by-side mode clears return focus without yanking focus out.
+        assert_eq!(
+            resolve_overlay_focus_transition(true, false, true, false),
+            OverlayFocusTransition::ClearReturnOnly
+        );
+        // Closing while a modal dialog took focus clears return focus without stealing from dialog.
+        assert_eq!(
+            resolve_overlay_focus_transition(true, false, false, true),
+            OverlayFocusTransition::ClearReturnOnly
         );
     }
 }

@@ -2,14 +2,14 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, BoxShadow,
-    DismissEvent, Div, ElementId, Entity, Focusable as _, FontWeight, Hsla,
+    DismissEvent, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, RoleOverride, motion::transition},
     canvas,
     component::{
-        Icon,
+        Icon, WindowExt as _,
         dialog::{Dialog, DialogEntrance},
         input::{Input, InputState},
         popover::Popover,
@@ -185,6 +185,28 @@ pub fn overlay_inspector_shadow(dark: bool, progress: f32) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+}
+
+/// Crisp 2px outer Fluent 2 keyboard focus ring (`:focus-visible` only).
+pub fn focus_ring(color: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: false,
+    }]
+}
+
+/// Restore fallback window focus after a dialog closes if the prior trigger is absent or unmounted.
+pub fn ensure_focus_after_dialog_close(fallback: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if !window.has_active_dialog(cx)
+        && window
+            .focused(cx)
+            .is_none_or(|handle| !handle.is_rendered(window))
+    {
+        fallback.focus(window, cx);
+    }
 }
 
 /// Shadow-free Fluent 2 tooltip to avoid halo artifacts over Mica.
@@ -475,15 +497,7 @@ fn button_face(
                     Tone::Danger => s.bg(p.danger.opacity(0.9)),
                 })
         })
-        .focus_visible(move |s| {
-            s.shadow(vec![BoxShadow {
-                color: p.accent,
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(2.0),
-                inset: false,
-            }])
-        })
+        .focus_visible(move |s| s.shadow(focus_ring(p.accent)))
         .when(tone == Tone::Plain, |b| b.child(control_edge(&p)))
         .disabled(inert)
         .when(disabled && !loading, |b| b.opacity(0.5))
@@ -548,15 +562,7 @@ pub fn switch(
         .when(checked && !disabled, |b| {
             b.hover(move |s| s.bg(brighter(p.accent)))
         })
-        .focus_visible(move |s| {
-            s.shadow(vec![BoxShadow {
-                color: p.accent,
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(2.0),
-                inset: false,
-            }])
-        })
+        .focus_visible(move |s| s.shadow(focus_ring(p.accent)))
         .disabled(disabled)
         .when(disabled, |b| b.opacity(0.5))
         .child(
