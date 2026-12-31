@@ -52,11 +52,11 @@ Get-Content .\Rainstaller.exe.sha256
 - Blocks cross-mod file collisions and declared mod conflicts (`conflicts[]`) before committing, guards entries with `minAppVersion` until the app updates, and warns when deploying a `framework` mod over an unmanaged `BepInEx/` directory.
 - Keeps user-modified files matching `BepInEx/config/**` or `preservePaths` across disable and update. Uninstall keeps them unless you opt in.
 - Supports Update, cancellable per-game Update All with atomic update-time dependency resolution, drift detection on game open, deep SHA-256 verification, and repair (including recovery of preserved configs deleted while disabled).
-- Adds right-click context menus on mod rows, sidebar games, and Home cards, animated Fluent 2 dropdown menus, a `Filter` flyout with `Type` and `State` facets (live cross-facet counts and reset), a slide-over inspector below `860px`, focus-trapped overlays and dialogs with keyboard `Tab`/`Enter`/`Space`/`Esc` navigation, hover tooltips explaining disabled controls and blocked status pills, and direct recovery actions in the inspector and conflict, missing-dependency, and locked-file dialogs.
+- Adds right-click context menus on mod rows, sidebar games, and Home cards, animated Fluent 2 dropdown menus, a static `Filter` trigger with a left-side `Clear filters` button and `Type`/`State` facets (live cross-facet counts), a slide-over inspector below `860px` with keyboard-focusable dependency, recommendation, conflict, and Deployed Files (`MotionReveal`) controls, focus-trapped overlays and dialogs with `Tab`/`Enter`/`Space`/`Esc` navigation, Fluent 2 workspace transitions, staggered Home cards, and hover/swap icon micro-motion that follow Windows reduced-motion settings, hover tooltips explaining disabled controls and blocked status pills, and direct recovery actions in the inspector and conflict, missing-dependency, and locked-file dialogs.
 - Detects Steam libraries across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), with manual overrides and open-in-Explorer. Switching or resetting a deleted game folder clears orphaned mod records instead of deadlocking.
 - Remembers window position/size, sidebar width and collapsed state, theme (`System`, `Light`, `Dark`), Windows 11 backdrop (`Mica` / `Mica Alt` on Windows 11 22H2+ build `>= 22621`, `Solid` fallback), and animation preferences across restarts, while syncing live Windows theme, accent color, and reduced-motion changes.
 - Automatic background updates check `renreirin/Rainstaller` stable GitHub Releases using `ETag` revalidation, pre-download and triple-verify `Rainstaller.exe.sha256`, swap via a hidden detached script, and show a What's New dialog after relaunching (all toggles configurable in Settings → Updates).
-- Compact bottom status bar in the content area: click the version pill (`v0.1.8`) to open What's New or right-click to copy the version; click the update pill to review or restart (right-click for `View` / `Dismiss`); click the right-hand catalog status pill (`Online` / `Offline copy` / `Saved copy`) to refresh the catalog.
+- Compact bottom status bar in the content area: click the version pill (`v0.1.9`) to open What's New or right-click to copy the version; click the update pill to review or restart (right-click for `View` / `Dismiss`); click the right-hand catalog status pill (`Online` / `Offline copy` / `Saved copy`) to refresh the catalog.
 
 ## Storage layout
 
@@ -87,6 +87,8 @@ Catalog, mod download, redirect, and self-update requests require `https://` (ma
 | `/` or `Ctrl+F` | Focus mod search (`/` in Game view) |
 | `F5` | Launch active game |
 | `↑` / `↓` | Navigate mod list |
+| `Home` / `End` | Jump to first or last mod in the focused mod list |
+| `PageUp` / `PageDown` | Page through the focused mod list |
 | `Space` | Toggle or install focused mod |
 | `Enter` | Inspect focused mod |
 | `Ctrl+R` | Refresh catalog |
@@ -98,7 +100,7 @@ Catalog, mod download, redirect, and self-update requests require `https://` (ma
 
 Full schema v2 validation rules and Cloudflare R2 hosting layout live in [docs/DESIGN.md](docs/DESIGN.md#5-catalog-schema-schemaversion-2).
 
-## Current limitations (`v0.1.8`)
+## Current limitations (`v0.1.9`)
 
 - Windows 10/11 only at runtime.
 - No public mod marketplace browsing (Thunderstore, Nexus Mods, Modrinth), local drag-and-drop imports, or named modpack profiles (co-op sharing uses `RAIN1-...` codes against the active catalog).
@@ -127,7 +129,7 @@ crates/
 └── rainstaller-ui/           # native GPUI app (gpui-kit, winresource icon/metadata build.rs)
 docs/
 ├── DESIGN.md                 # architecture, mod lifecycle, and Windows Fluent 2 UI tokens
-├── PRODUCT.md                # v0.1.8 scope and user journeys
+├── PRODUCT.md                # v0.1.9 scope and user journeys
 ├── appicon.png               # icon rendered above
 └── screenshots/              # Home dashboard and game mod list screenshots
 ```

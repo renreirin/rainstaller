@@ -1,4 +1,4 @@
-# Rainstaller Product Specification (`v0.1.8`)
+# Rainstaller Product Specification (`v0.1.9`)
 
 > Repository: `https://github.com/renreirin/Rainstaller`  
 > Related docs: [DESIGN.md](DESIGN.md)
@@ -19,7 +19,7 @@ Audience:
 3. Windows 11 Fluent 2 UI: translucent surfaces across `Light`/`Dark` × `Mica`/`Mica Alt`/`Solid` (with Mica gated to Windows 11 22H2+), live Windows theme, accent color, and reduced-motion sync, and reduced-motion-aware transitions.
 4. Clear errors and offline fallback: keeps the last valid catalog for offline use, scans Steam libraries across drives, and explains conflicts or missing executables in plain dialogs.
 
-## 3. Scope (`v0.1.8`)
+## 3. Scope (`v0.1.9`)
 
 Included:
 
@@ -31,9 +31,9 @@ Included:
 - Single-file and `.zip` archive installs with `archiveRoot`, `stripComponents`, `exclude` globs, ordered mirror fallback (`urls[]`), mandatory `sizeBytes` + SHA-256 verification, and automatic removal of root-level Thunderstore metadata.
 - Topological dependency install order, confirmation dialogs before cascading disable or uninstall, declared conflict blocks (`conflicts[]` / `ERR_MOD_CONFLICT`), `recommends[]` display in the inspector, and `minAppVersion` app-update guards.
 - Direct install and toggle lifecycle: install with speed/ETA progress and cancel, same-volume enable/disable, backup and restore of overwritten files, config preservation (`BepInEx/config/**` and `preservePaths`), Update and cancellable per-game Update All with atomic update-time dependency resolution and per-game operation locking, clean uninstall (with opt-in removal of modified configs), fast drift detection, SHA-256 verification, and repair (including recovery of preserved configs deleted while disabled).
-- Responsive Fluent 2 UI: narrow-viewport focus-trapped overlay inspector, animated `FlyoutMenu` dropdown and right-click context menus (mod rows, sidebar games, Home cards, status bar), a toolbar `Filter` flyout for `Type` and `State` facets with live cross-facet counts and one-click reset, hover tooltips explaining disabled controls and blocked status pills, and direct recovery actions in the inspector and `FileLocked`/`Conflict`/`MissingDepsEnable` dialogs.
+- Responsive Fluent 2 UI: narrow-viewport focus-trapped overlay inspector with keyboard-focusable dependency, recommendation, conflict, and Deployed Files (`MotionReveal`) controls, animated `FlyoutMenu` dropdown and right-click context menus (mod rows, sidebar games, Home cards, status bar), a static `Filter` trigger with a left-side `Clear filters` button and `Type`/`State` facets (live cross-facet counts), Fluent 2 workspace transitions, staggered Home cards, and hover/swap icon micro-motion, hover tooltips explaining disabled controls and blocked status pills, and direct recovery actions in the inspector and `FileLocked`/`Conflict`/`MissingDepsEnable` dialogs.
 - Steam auto-detection across drives (`SteamPath` registry key, `libraryfolders.vdf`, `appmanifest_<appId>.acf`), executable checks, manual overrides, open-in-Explorer, reset-to-detected, and deleted-folder recovery (unblocked folder switch/reset with orphaned record cleanup).
-- Keyboard-first navigation (`Ctrl+0`, `Ctrl+1–9`, `/` or `Ctrl+F`, `F5`, `↑`/`↓`, `Space`, `Enter`, `Ctrl+R`, `Ctrl+B`, `Ctrl+,`, `Esc`), overlay and modal dialog focus traps with full `Tab`/`Enter`/`Space`/`Esc` handling, mod-list keyboard focus ring, resizable sidebar with aligned `enabled` counts, and a Keyboard shortcuts reference card in Settings.
+- Keyboard-first navigation (`Ctrl+0`, `Ctrl+1–9`, `/` or `Ctrl+F`, `F5`, `↑`/`↓`, focus-gated `Home`/`End`/`PageUp`/`PageDown`, `Space`, `Enter`, `Ctrl+R`, `Ctrl+B`, `Ctrl+,`, `Esc`), overlay and modal dialog focus traps with full `Tab`/`Enter`/`Space`/`Esc` handling, mod-list keyboard focus ring, resizable sidebar with aligned `enabled` counts, and a Keyboard shortcuts reference card in Settings.
 - Persisted window bounds (validated against active displays on startup), sidebar width and collapsed state, appearance preferences (`System`/`Light`/`Dark` theme, `Mica`/`Mica Alt` on Windows 11 22H2+ build `>= 22621` with `Solid` fallback, animations respecting Windows reduced motion), and live sync with Windows theme, accent color, and reduced-motion changes.
 - Hands-free background self-updater for `renreirin/Rainstaller` stable GitHub Releases: ETag-throttled startup checks, optional background pre-download with 3× SHA-256 verification, detached swap-and-relaunch with `--updated`, a What's New dialog with formatted release notes, and Settings → Updates controls.
 - Compact bottom status bar inside the content area showing the version / What's New pill (right-click to copy version), live update pill (right-click for `View` / `Dismiss`), and clickable catalog connection status (`Online`, `Offline copy`, `Saved copy`, `Syncing…`).
@@ -49,7 +49,7 @@ Out of scope: public mod marketplace browsing (Thunderstore, Nexus Mods, Modrint
 - **Playing vanilla:** Click `Disable all` in the game header (or toggle an individual mod or framework OFF). Rainstaller stashes managed files in `<GameDir>\.rainstaller\disabled\`, restores backed-up originals, keeps user-edited configs intact, and saves a snapshot of what was enabled. Click `Restore (N)` (or toggle mods back ON) to move the files back without re-downloading.
 - **Updating mods:** Sidebar badges show pending updates per game. Update All downloads and verifies new versions before replacing active copies while keeping enabled/disabled states and modified configs.
 - **Inspecting, repairing, uninstalling:** Click a row to open the inspector to review metadata, dependencies, and deployed files, verify integrity, repair drift (such as after Steam file verification), or uninstall.
-- **Updating Rainstaller and checking status:** On launch, Rainstaller checks GitHub Releases quietly in the background (respecting Settings → Updates), pre-downloads and verifies the next release, and surfaces a compact update pill in the bottom status bar. Click the pill to review release notes and restart; after swapping, Rainstaller opens What's New automatically (re-openable anytime by clicking the `v0.1.8` pill, or right-click to copy the version). Click the right-hand catalog status pill anytime to refresh the catalog.
+- **Updating Rainstaller and checking status:** On launch, Rainstaller checks GitHub Releases quietly in the background (respecting Settings → Updates), pre-downloads and verifies the next release, and surfaces a compact update pill in the bottom status bar. Click the pill to review release notes and restart; after swapping, Rainstaller opens What's New automatically (re-openable anytime by clicking the `v0.1.9` pill, or right-click to copy the version). Click the right-hand catalog status pill anytime to refresh the catalog.
 
 ## 5. Success criteria
 
