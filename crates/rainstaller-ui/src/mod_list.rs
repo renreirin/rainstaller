@@ -367,7 +367,7 @@ fn build_mod_context_menu(
                 let mid = mod_id.clone();
                 FlyoutItem::Action(
                     MenuEntry::new("Cancel download")
-                        .icon(IconName::X)
+                        .icon(IconName::Close)
                         .on_click(move |_, cx| {
                             let mid = mid.clone();
                             v.update(cx, |this, cx| this.cancel_mod_op(mid, cx));
