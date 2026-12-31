@@ -16,7 +16,7 @@ use gpui_kit::{
     px, size,
 };
 
-use crate::{theme, window::RainstallerWindow};
+use crate::{motion, theme, window::RainstallerWindow};
 
 gpui_kit::actions!(
     flyout_menu,
@@ -31,7 +31,7 @@ gpui_kit::actions!(
 );
 
 pub const MENU_KEY_CONTEXT: &str = "FlyoutMenu";
-pub const MENU_ENTER_MS: u64 = theme::MOTION_MED_MS;
+pub const MENU_ENTER_MS: u64 = motion::MOTION_MED_MS;
 pub const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 
 /// Register keyboard navigation bindings for active `FlyoutMenu` overlays.
@@ -155,7 +155,7 @@ pub fn menu_enter_progress(elapsed: Duration, reduce_motion: bool) -> (f32, bool
     }
     let duration_secs = MENU_ENTER_MS as f32 / 1000.0;
     let raw = (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-    (theme::ease_out(raw), raw < 1.0)
+    (motion::ease_out(raw), raw < 1.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

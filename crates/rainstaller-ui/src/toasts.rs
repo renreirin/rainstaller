@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use crate::{
     controls::{self, Tone},
-    theme,
+    motion, theme,
     window::RainstallerWindow,
 };
 
@@ -284,8 +284,8 @@ pub fn toast_motion(
     });
     let animating = enter < 1.0 || leave.is_some_and(|l| l < 1.0);
     ToastMotion {
-        entered: theme::ease_out(enter),
-        left: leave.map(theme::ease_in).unwrap_or(0.0),
+        entered: motion::ease_out(enter),
+        left: leave.map(motion::ease_in).unwrap_or(0.0),
         animating,
     }
 }

@@ -30,7 +30,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge, caption, controls, game_header, home, inspector,
-    loadout_dialog, menus, mod_list, mod_toolbar, settings, sidebar,
+    loadout_dialog, menus, mod_list, mod_toolbar, platform_win, settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutInput, ModListDown, ModListInspect, ModListToggle, ModListUp, ModRowKeyInput,
@@ -80,7 +80,7 @@ pub struct RainstallerWindow {
     last_valid_bounds: Option<CoreWindowBounds>,
     bounds_dirty: bool,
     bounds_save_task: Option<Task<()>>,
-    last_os_appearance: theme::OsAppearanceSnapshot,
+    last_os_appearance: platform_win::OsAppearanceSnapshot,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
     _appearance_task: Option<Task<()>>,
@@ -121,11 +121,11 @@ fn apply_appearance_to_window(
     requested_backdrop: BackdropMode,
     animations_enabled: bool,
     cx: &mut App,
-) -> (BackdropMode, theme::OsAppearanceSnapshot) {
-    let snapshot = theme::read_os_appearance_snapshot();
+) -> (BackdropMode, platform_win::OsAppearanceSnapshot) {
+    let snapshot = platform_win::read_os_appearance_snapshot();
     let is_dark = theme_pref.resolve_dark(snapshot.system_is_dark);
-    let effective = theme::window_hwnd(window)
-        .map(|hwnd| theme::apply_windows_backdrop(hwnd, requested_backdrop, is_dark))
+    let effective = platform_win::window_hwnd(window)
+        .map(|hwnd| platform_win::apply_windows_backdrop(hwnd, requested_backdrop, is_dark))
         .unwrap_or(BackdropMode::Solid);
     window.set_background_appearance(effective.window_background());
     theme::apply_fluent_theme_with_reduced(
@@ -161,9 +161,9 @@ impl RainstallerWindow {
         let initial_url = initial_config.catalog_url.clone();
         let initial_saved_bounds = initial_config.window_bounds;
         let initial_game_folders = initial_config.game_folders.clone();
-        let hwnd = theme::window_hwnd(window);
+        let hwnd = platform_win::window_hwnd(window);
         if let Some(hwnd) = hwnd {
-            theme::apply_window_icons(hwnd);
+            platform_win::apply_window_icons(hwnd);
         }
         let (effective_backdrop, initial_os_appearance) =
             apply_appearance_to_window(window, initial_pref, initial_backdrop, initial_anim, cx);
@@ -321,7 +321,7 @@ impl RainstallerWindow {
         ));
 
         let appearance_task = hwnd
-            .and_then(|hwnd| theme::install_appearance_listener(hwnd, initial_os_appearance))
+            .and_then(|hwnd| platform_win::install_appearance_listener(hwnd, initial_os_appearance))
             .map(|appearance_rx| {
                 cx.spawn_in(window, async move |this, cx| {
                     while appearance_rx.recv().await.is_ok() {

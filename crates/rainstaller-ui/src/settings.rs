@@ -18,7 +18,7 @@ use rainstaller_core::{APP_VERSION, AppUpdateStatus, CatalogSource, DEFAULT_CATA
 
 use crate::{
     controls::{self, StateTone, Tone},
-    mod_list, release_notes, segmented,
+    mod_list, motion, release_notes, segmented,
     state::{AppModel, OpsModel, UpdateDialogMode, format_bytes, normalize_version_tag},
     theme::{self, BackdropMode, ShellPalette, ThemePreference},
     update_dialog::{self, UpdatePrimaryAction},
@@ -247,7 +247,7 @@ pub fn render_settings(
         )
     };
 
-    let med = theme::transition_med();
+    let med = motion::transition_med();
     let has_update_details = match &app_update_status {
         AppUpdateStatus::Available(info) => info.has_update,
         AppUpdateStatus::Downloading { .. }

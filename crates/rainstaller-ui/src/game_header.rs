@@ -15,6 +15,7 @@ use rainstaller_core::CatalogSource;
 use crate::{
     controls::{self, Tone},
     menus::{FlyoutItem, MenuEntry},
+    motion,
     state::{self, AppModel, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -527,7 +528,7 @@ pub fn render_game_header(
     );
     let show_update_all = !matches!(update_all_state, UpdateAllButtonState::Hidden);
 
-    let med = theme::transition_med();
+    let med = motion::transition_med();
     let banner_t = transition(
         ("game-header-banner", "fade"),
         if has_banner { 1.0_f32 } else { 0.0_f32 },

@@ -19,6 +19,7 @@ use rainstaller_core::{APP_VERSION, ModStatus};
 use crate::{
     controls::{self, Tone},
     menus::{FlyoutItem, MenuEntry},
+    motion,
     state::{self, AppModel, MergedModItem, ModFilter, ModOpState, OpsModel},
     theme,
     window::RainstallerWindow,
@@ -738,7 +739,7 @@ pub fn render_mod_list(
         } else {
             0.0_f32
         },
-        theme::transition_med(),
+        motion::transition_med(),
         window,
         cx,
     )
@@ -1064,7 +1065,7 @@ fn render_mod_row(
     let prog_op = transition(
         (SharedString::from(format!("row-prog-op-{}", item.id)), "op"),
         if op.is_some() { 1.0_f32 } else { 0.0_f32 },
-        theme::transition_med(),
+        motion::transition_med(),
         window,
         cx,
     )

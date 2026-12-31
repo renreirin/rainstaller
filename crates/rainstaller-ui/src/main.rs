@@ -11,6 +11,8 @@ mod loadout_dialog;
 mod menus;
 mod mod_list;
 mod mod_toolbar;
+mod motion;
+mod platform_win;
 mod release_notes;
 mod segmented;
 mod settings;
@@ -176,8 +178,9 @@ fn main() -> anyhow::Result<()> {
                     cx,
                 ))
             });
-        let initial_backdrop =
-            theme::resolve_supported_backdrop(BackdropMode::from(initial_config.backdrop_mode));
+        let initial_backdrop = platform_win::resolve_supported_backdrop(BackdropMode::from(
+            initial_config.backdrop_mode,
+        ));
 
         let mut titlebar = TitleBar::title_bar_options();
         titlebar.title = Some("Rainstaller".into());

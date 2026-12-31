@@ -22,6 +22,7 @@ use gpui_kit::{
 
 use crate::{
     menus::{FlyoutItem, FlyoutMenu},
+    motion,
     theme::{self, ShellPalette},
 };
 
@@ -635,7 +636,7 @@ pub fn switch(
     let offset = transition(
         (ElementId::Name(id.clone()), "thumb"),
         if checked { 20.0_f32 } else { 0.0_f32 },
-        theme::fluent(theme::MOTION_MED_MS, theme::ease_move),
+        motion::fluent(motion::MOTION_MED_MS, motion::ease_move),
         window,
         cx,
     );
