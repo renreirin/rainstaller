@@ -513,7 +513,7 @@ pub fn open_pending_dialog(
                     let app = win.app.read(cx);
                     let ops = win.ops.read(cx);
                     (
-                        app.catalog.is_some(),
+                        app.catalog().is_some(),
                         app.merged_mods(&game_id),
                         ops.is_game_locked(&game_id),
                         ops.is_launching(&game_id),
@@ -760,7 +760,7 @@ pub fn open_pending_dialog(
                     let app = win.app.read(cx);
                     let ops = win.ops.read(cx);
                     let merged = app.merged_mods(&game_id);
-                    let gs = app.game_states.get(&game_id);
+                    let gs = app.game_state(&game_id);
                     let game_locked = ops.is_game_locked(&game_id);
                     let game_launching = ops.is_launching(&game_id);
                     let recovery =

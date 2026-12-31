@@ -6,9 +6,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, anchored, assets::IconName,
-    component::Icon, deferred, div, point, prelude::FluentBuilder as _, px, relative,
+    Context, Empty, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, anchored,
+    assets::IconName, component::Icon, deferred, div, point, prelude::FluentBuilder as _, px,
+    relative,
 };
 
 use crate::{
@@ -148,6 +149,10 @@ impl ToastStore {
         self.entries.is_empty()
     }
 
+    pub fn needs_timer(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
     pub fn entries(&self) -> &[ToastEntry] {
         &self.entries
     }
@@ -285,146 +290,240 @@ pub fn toast_motion(
     }
 }
 
-/// Render the deferred bottom-right shadow-free toast stack above the status bar.
-pub fn render_toast_layer(
-    store: &ToastStore,
-    window: &mut Window,
-    cx: &mut Context<RainstallerWindow>,
-) -> Option<AnyElement> {
-    if store.is_empty() {
-        return None;
+/// Child overlay view owning the toast stack and its idle-zero expiry timer.
+pub struct ToastOverlay {
+    window_view: WeakEntity<RainstallerWindow>,
+    store: ToastStore,
+    tick_task: Option<Task<()>>,
+}
+
+impl ToastOverlay {
+    pub fn new(window_view: WeakEntity<RainstallerWindow>) -> Self {
+        Self {
+            window_view,
+            store: ToastStore::default(),
+            tick_task: None,
+        }
     }
 
-    let p = theme::shell_palette(cx);
-    let reduce = cx.reduce_motion();
-    let now = Instant::now();
-    let viewport = window.viewport_size();
-    let width = px(TOAST_MAX_WIDTH).min((viewport.width - px(40.0)).max(px(0.0)));
-    let mut animating = false;
+    pub fn push(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        self.store.push(toast, Instant::now());
+        self.ensure_tick(cx);
+        cx.notify();
+    }
 
-    let stack = div()
-        .absolute()
-        .right(px(20.0))
-        .bottom(px(40.0))
-        .w(width)
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .children(store.entries().iter().map(|toast| {
-            let id = toast.id;
-            let motion = toast_motion(toast.born, toast.leaving, now, reduce);
-            if motion.animating {
-                animating = true;
+    pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.store.dismiss(id, Instant::now(), cx.reduce_motion()) {
+            if self.store.needs_timer() {
+                self.ensure_tick(cx);
+            } else {
+                self.tick_task = None;
             }
-            let (icon_name, icon_color) = match toast.kind {
-                ToastKind::Info => (IconName::Info, p.accent),
-                ToastKind::Success => (IconName::CircleCheck, p.success),
-                ToastKind::Warning => (IconName::TriangleAlert, p.warning),
-                ToastKind::Error => (IconName::CircleAlert, p.danger),
-            };
-
-            div()
-                .id(("toast", id))
-                .occlude()
-                .relative()
-                .top(px((1.0 - motion.entered) * 16.0))
-                .left(px(motion.left * 24.0))
-                .opacity(motion.entered * (1.0 - motion.left))
-                .flex()
-                .items_start()
-                .gap(px(10.0))
-                .pl(px(12.0))
-                .pr(px(8.0))
-                .py(px(10.0))
-                .border_1()
-                .border_color(p.stroke_strong)
-                .rounded(theme::RADIUS_SURFACE)
-                .bg(p.flyout)
-                .text_color(p.ink)
-                .text_size(px(13.0))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.hover_toast(id, *hovered, cx);
-                }))
-                .child(
-                    div()
-                        .mt(px(2.0))
-                        .flex_shrink_0()
-                        .child(Icon::new(icon_name).size(px(15.0)).text_color(icon_color)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .map(|d| match &toast.title {
-                            Some(title) => d
-                                .child(div().font_weight(theme::LABEL_WEIGHT).child(title.clone()))
-                                .child(
-                                    div()
-                                        .mt(px(3.0))
-                                        .line_height(relative(1.5))
-                                        .text_color(p.muted)
-                                        .child(toast.text.clone()),
-                                ),
-                            None => d.child(toast.text.clone()),
-                        })
-                        .when(!toast.actions.is_empty(), |d| {
-                            d.child(div().flex().flex_wrap().gap(px(6.0)).mt(px(8.0)).children(
-                                toast.actions.iter().enumerate().map(|(index, action)| {
-                                    let run = Rc::clone(&action.on_click);
-                                    controls::button_small(
-                                        SharedString::from(format!("toast-{id}-{index}")),
-                                        action.label.clone(),
-                                        None,
-                                        action.tone,
-                                        false,
-                                        false,
-                                        &p,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            if this.is_toast_leaving(id) {
-                                                return;
-                                            }
-                                            this.dismiss_toast(id, cx);
-                                            run(this, window, cx);
-                                        },
-                                    ))
-                                }),
-                            ))
-                        }),
-                )
-                .child(
-                    controls::button_small(
-                        SharedString::from(format!("toast-{id}-close")),
-                        "",
-                        Some(IconName::Close),
-                        Tone::Ghost,
-                        false,
-                        false,
-                        &p,
-                    )
-                    .accessibility_label("Dismiss notification")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dismiss_toast(id, cx);
-                    })),
-                )
-        }));
-
-    if animating {
-        window.request_animation_frame();
+            cx.notify();
+        }
     }
 
-    Some(
+    pub fn set_hovered(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
+        if self.store.set_hovered(id, hovered, Instant::now()) {
+            self.ensure_tick(cx);
+            cx.notify();
+        }
+    }
+
+    /// Repaint visible toasts when live theme, accent, or reduced-motion settings change.
+    pub fn notify_appearance_changed(&mut self, cx: &mut Context<Self>) {
+        if self.store.is_empty() {
+            return;
+        }
+        if cx.reduce_motion() {
+            self.store.tick(Instant::now(), true);
+            if !self.store.needs_timer() {
+                self.tick_task = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn ensure_tick(&mut self, cx: &mut Context<Self>) {
+        if self.tick_task.is_some() || !self.store.needs_timer() {
+            return;
+        }
+        self.tick_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TOAST_TICK_INTERVAL).await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let changed = this.store.tick(Instant::now(), cx.reduce_motion());
+                        if changed {
+                            cx.notify();
+                        }
+                        if this.store.needs_timer() {
+                            true
+                        } else {
+                            this.tick_task = None;
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+}
+
+impl Render for ToastOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.store.is_empty() {
+            return Empty.into_any_element();
+        }
+
+        let p = theme::shell_palette(cx);
+        let reduce = cx.reduce_motion();
+        let now = Instant::now();
+        let viewport = window.viewport_size();
+        let width = px(TOAST_MAX_WIDTH).min((viewport.width - px(40.0)).max(px(0.0)));
+        let mut animating = false;
+        let overlay_weak = cx.entity().downgrade();
+        let window_view = self.window_view.clone();
+
+        let stack = div()
+            .absolute()
+            .right(px(20.0))
+            .bottom(px(40.0))
+            .w(width)
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .children(self.store.entries().iter().map(|toast| {
+                let id = toast.id;
+                let motion = toast_motion(toast.born, toast.leaving, now, reduce);
+                if motion.animating {
+                    animating = true;
+                }
+                let (icon_name, icon_color) = match toast.kind {
+                    ToastKind::Info => (IconName::Info, p.accent),
+                    ToastKind::Success => (IconName::CircleCheck, p.success),
+                    ToastKind::Warning => (IconName::TriangleAlert, p.warning),
+                    ToastKind::Error => (IconName::CircleAlert, p.danger),
+                };
+
+                div()
+                    .id(("toast", id))
+                    .occlude()
+                    .relative()
+                    .top(px((1.0 - motion.entered) * 16.0))
+                    .left(px(motion.left * 24.0))
+                    .opacity(motion.entered * (1.0 - motion.left))
+                    .flex()
+                    .items_start()
+                    .gap(px(10.0))
+                    .pl(px(12.0))
+                    .pr(px(8.0))
+                    .py(px(10.0))
+                    .border_1()
+                    .border_color(p.stroke_strong)
+                    .rounded(theme::RADIUS_SURFACE)
+                    .bg(p.flyout)
+                    .text_color(p.ink)
+                    .text_size(px(13.0))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.set_hovered(id, *hovered, cx);
+                    }))
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .flex_shrink_0()
+                            .child(Icon::new(icon_name).size(px(15.0)).text_color(icon_color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .map(|d| match &toast.title {
+                                Some(title) => d
+                                    .child(
+                                        div().font_weight(theme::LABEL_WEIGHT).child(title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(3.0))
+                                            .line_height(relative(1.5))
+                                            .text_color(p.muted)
+                                            .child(toast.text.clone()),
+                                    ),
+                                None => d.child(toast.text.clone()),
+                            })
+                            .when(!toast.actions.is_empty(), |d| {
+                                d.child(div().flex().flex_wrap().gap(px(6.0)).mt(px(8.0)).children(
+                                    toast.actions.iter().enumerate().map(|(index, action)| {
+                                        let run = Rc::clone(&action.on_click);
+                                        let overlay = overlay_weak.clone();
+                                        let win_ref = window_view.clone();
+                                        controls::button_small(
+                                            SharedString::from(format!("toast-{id}-{index}")),
+                                            action.label.clone(),
+                                            None,
+                                            action.tone,
+                                            false,
+                                            false,
+                                            &p,
+                                        )
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                // Release ToastOverlay lock before invoking window callback.
+                                                let should_run = overlay
+                                                    .update(cx, |this, cx| {
+                                                        if this.store.is_leaving(id) {
+                                                            return false;
+                                                        }
+                                                        this.dismiss(id, cx);
+                                                        true
+                                                    })
+                                                    .unwrap_or(false);
+                                                if should_run {
+                                                    let _ = win_ref.update(cx, |win, cx| {
+                                                        run(win, window, cx);
+                                                    });
+                                                }
+                                            },
+                                        )
+                                    }),
+                                ))
+                            }),
+                    )
+                    .child(
+                        controls::button_small(
+                            SharedString::from(format!("toast-{id}-close")),
+                            "",
+                            Some(IconName::Close),
+                            Tone::Ghost,
+                            false,
+                            false,
+                            &p,
+                        )
+                        .accessibility_label("Dismiss notification")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dismiss(id, cx);
+                        })),
+                    )
+            }));
+
+        if animating {
+            window.request_animation_frame();
+        }
+
         deferred(
             anchored()
                 .position(point(px(0.0), px(0.0)))
                 .child(div().w(viewport.width).h(viewport.height).child(stack)),
         )
         .with_priority(50)
-        .into_any_element(),
-    )
+        .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -593,5 +692,56 @@ mod tests {
         assert!(!reduced.animating);
         assert!((reduced.entered - 1.0).abs() < 1e-4);
         assert_eq!(reduced.left, 0.0);
+    }
+
+    #[test]
+    fn toast_store_timer_lifecycle_activates_on_push_and_stops_when_idle() {
+        let mut store = ToastStore::default();
+        let t0 = Instant::now();
+        assert!(!store.needs_timer());
+
+        let id = store.push(Toast::success("Installed"), t0);
+        assert!(store.needs_timer());
+
+        // Still live before expiry -> timer stays active.
+        assert!(!store.tick(t0 + Duration::from_millis(1000), false));
+        assert!(store.needs_timer());
+
+        // Expired -> enters exit phase, timer stays active until reaped.
+        assert!(store.tick(t0 + Duration::from_millis(3000), false));
+        assert!(store.is_leaving(id));
+        assert!(store.needs_timer());
+
+        // Reaped -> queue empties and timer stops cleanly.
+        assert!(store.tick(t0 + Duration::from_millis(3170), false));
+        assert!(store.is_empty());
+        assert!(!store.needs_timer());
+
+        // Manual dismiss under reduced motion empties immediately and stops timer.
+        let id2 = store.push(Toast::info("Quick"), t0 + Duration::from_secs(5));
+        assert!(store.needs_timer());
+        assert!(store.dismiss(id2, t0 + Duration::from_secs(5), true));
+        assert!(store.is_empty());
+        assert!(!store.needs_timer());
+    }
+
+    #[test]
+    fn toast_store_reduced_motion_reap_clears_leaving_toasts_immediately() {
+        let mut store = ToastStore::default();
+        let t0 = Instant::now();
+        let exiting = store.push(Toast::info("Leaving"), t0);
+        let staying = store.push(Toast::info("Staying"), t0);
+
+        assert!(store.dismiss(exiting, t0 + Duration::from_millis(10), false));
+        assert!(store.is_leaving(exiting));
+
+        // Enabling reduced motion reaps already-leaving toasts on the next tick.
+        assert!(store.tick(t0 + Duration::from_millis(20), true));
+        assert_eq!(store.entries().len(), 1);
+        assert_eq!(store.entries()[0].id, staying);
+        assert!(store.needs_timer());
+
+        assert!(store.dismiss(staying, t0 + Duration::from_millis(30), true));
+        assert!(!store.needs_timer());
     }
 }

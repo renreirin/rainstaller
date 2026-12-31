@@ -83,7 +83,7 @@ impl RainstallerWindow {
                         }
                         app.game_folders.insert(game_id.clone(), folder);
                         if let Some(gs) = state {
-                            app.game_states.insert(game_id.clone(), gs);
+                            app.set_game_state(game_id.clone(), gs);
                         }
                         for mod_id in &cleared_mods {
                             app.verify_results
@@ -143,7 +143,7 @@ impl RainstallerWindow {
                         }
                         app.game_folders.insert(game_id.clone(), folder);
                         if let Some(gs) = state {
-                            app.game_states.insert(game_id.clone(), gs);
+                            app.set_game_state(game_id.clone(), gs);
                         }
                         for mod_id in &cleared_mods {
                             app.verify_results
@@ -271,7 +271,7 @@ impl RainstallerWindow {
                             }
                             app.game_folders.insert(game_id.clone(), folder);
                             if let Some(gs) = state {
-                                app.game_states.insert(game_id.clone(), gs);
+                                app.set_game_state(game_id.clone(), gs);
                             }
                             for mod_id in &cleared_mods {
                                 app.verify_results
@@ -374,7 +374,7 @@ impl RainstallerWindow {
                     this.app.update(cx, |app, cx| {
                         app.game_folders.insert(game_id.clone(), folder);
                         if let Some(gs) = state {
-                            app.game_states.insert(game_id.clone(), gs);
+                            app.set_game_state(game_id.clone(), gs);
                         }
                         cx.notify();
                     });

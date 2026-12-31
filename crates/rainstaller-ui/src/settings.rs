@@ -219,7 +219,7 @@ pub fn render_settings(
             .catalog_meta
             .as_ref()
             .map(|m| m.mod_count)
-            .unwrap_or_else(|| app.catalog.as_ref().map_or(0, |c| c.mods.len()));
+            .unwrap_or_else(|| app.catalog().map_or(0, |c| c.mods.len()));
         let fetched_label = format_fetched_at(
             app.catalog_meta
                 .as_ref()

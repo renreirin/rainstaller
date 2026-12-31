@@ -40,7 +40,7 @@ use crate::{
     },
     status_bar,
     theme::{self, BackdropMode, ThemePreference},
-    toasts::{self, Toast, ToastStore},
+    toasts::{Toast, ToastOverlay},
     update_dialog,
 };
 
@@ -71,8 +71,7 @@ pub struct RainstallerWindow {
     pub update_dialog_id: Option<DialogId>,
     pub import_loadout_dialog_id: Option<DialogId>,
     active_context_menu: Option<menus::ActiveContextMenu>,
-    toasts: ToastStore,
-    toast_tick_task: Option<Task<()>>,
+    toast_overlay: Entity<ToastOverlay>,
     loadout_apply_cancel: Option<CancellationToken>,
     app_update_cancel: Option<CancellationToken>,
     auto_update_stop: CancellationToken,
@@ -601,6 +600,8 @@ impl RainstallerWindow {
             }
         });
 
+        let window_weak = cx.entity().downgrade();
+        let toast_overlay = cx.new(|_| ToastOverlay::new(window_weak));
         let view = Self {
             app,
             ops,
@@ -625,8 +626,7 @@ impl RainstallerWindow {
             update_dialog_id: None,
             import_loadout_dialog_id: None,
             active_context_menu: None,
-            toasts: ToastStore::default(),
-            toast_tick_task: None,
+            toast_overlay,
             loadout_apply_cancel: None,
             app_update_cancel: None,
             auto_update_stop,
@@ -706,7 +706,7 @@ impl RainstallerWindow {
                     for (gid, (folder, state, _err)) in snapshots {
                         app.game_folders.insert(gid.clone(), folder);
                         if let Some(gs) = state {
-                            app.game_states.insert(gid, gs);
+                            app.set_game_state(gid, gs);
                         }
                     }
                     app.sync_focused_mod_for_active_game();
@@ -775,6 +775,7 @@ impl RainstallerWindow {
             view.clone(),
             &self.app,
             &self.ops,
+            counts,
             content_width,
             window,
             cx,
@@ -791,6 +792,7 @@ impl RainstallerWindow {
             view.clone(),
             &self.app,
             &self.ops,
+            counts,
             &self.list_scroll,
             window,
             cx,
@@ -1004,7 +1006,6 @@ impl Render for RainstallerWindow {
         };
 
         let status_bar_el = status_bar::render_status_bar(cx.entity(), &self.app, window, cx);
-        let toast_layer = toasts::render_toast_layer(&self.toasts, window, cx);
         let context_menu_layer = self
             .active_context_menu
             .as_ref()
@@ -1230,7 +1231,7 @@ impl Render for RainstallerWindow {
             .when(resizing_sidebar, |d| {
                 d.child(div().absolute().inset_0().occlude().cursor_col_resize())
             })
-            .when_some(toast_layer, |d, el| d.child(el))
+            .child(self.toast_overlay.clone())
             .when_some(context_menu_layer, |d, el| d.child(el))
     }
 }

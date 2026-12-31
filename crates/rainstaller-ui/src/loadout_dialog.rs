@@ -205,7 +205,7 @@ fn should_apply_loadout_on_enter(applying: bool, cta_disabled: bool) -> bool {
 /// Build a minimal in-memory `State` for live `plan_loadout` recomputation without touching disk.
 pub fn build_state_for_plan(app: &AppModel, game_id: &str) -> State {
     let mut state = State::default();
-    if let Some(gs) = app.game_states.get(game_id) {
+    if let Some(gs) = app.game_state(game_id) {
         state.games.insert(game_id.to_string(), gs.clone());
     }
     state
@@ -396,12 +396,10 @@ fn render_import_loadout_dialog(
                 let ops = win.ops.read(cx);
                 let plan_state = build_state_for_plan(app, &decoded.game_id);
                 let plan = app
-                    .catalog
-                    .as_ref()
+                    .catalog()
                     .map(|cat| plan_loadout(decoded, cat, &plan_state, dlg_state.keep_extra_mods));
                 let game_name = app
-                    .catalog
-                    .as_ref()
+                    .catalog()
                     .and_then(|cat| cat.games.iter().find(|g| g.id == decoded.game_id))
                     .map(|g| g.name.clone())
                     .unwrap_or_else(|| decoded.game_id.clone());

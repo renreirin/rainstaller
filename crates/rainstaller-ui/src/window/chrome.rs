@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{
     App, AppContext as _, Context, DismissEvent, DispatchPhase, Focusable as _, IntoElement,
@@ -16,7 +16,7 @@ use crate::{
     bridge, inspector, menus, mod_list, sidebar,
     state::{self, GlobalShortcutAction, GlobalShortcutInput, ModRowKeyAction, ModRowKeyInput},
     theme::{self, BackdropMode, ThemePreference},
-    toasts::{self, Toast},
+    toasts::Toast,
 };
 
 use super::{RainstallerWindow, apply_appearance_to_window};
@@ -38,59 +38,9 @@ fn capture_window_bounds(window: &Window) -> CoreWindowBounds {
 
 impl RainstallerWindow {
     pub fn push_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        self.toasts.push(toast, Instant::now());
-        self.ensure_toast_tick(cx);
-        cx.notify();
-    }
-
-    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.toasts.dismiss(id, Instant::now(), cx.reduce_motion()) {
-            if !self.toasts.is_empty() {
-                self.ensure_toast_tick(cx);
-            }
-            cx.notify();
-        }
-    }
-
-    pub fn hover_toast(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
-        if self.toasts.set_hovered(id, hovered, Instant::now()) {
-            self.ensure_toast_tick(cx);
-            cx.notify();
-        }
-    }
-
-    pub fn is_toast_leaving(&self, id: u64) -> bool {
-        self.toasts.is_leaving(id)
-    }
-
-    fn ensure_toast_tick(&mut self, cx: &mut Context<Self>) {
-        if self.toast_tick_task.is_some() || self.toasts.is_empty() {
-            return;
-        }
-        self.toast_tick_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(toasts::TOAST_TICK_INTERVAL)
-                    .await;
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        let changed = this.toasts.tick(Instant::now(), cx.reduce_motion());
-                        if changed {
-                            cx.notify();
-                        }
-                        if this.toasts.is_empty() {
-                            this.toast_tick_task = None;
-                            false
-                        } else {
-                            true
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
+        self.toast_overlay.update(cx, |overlay, cx| {
+            overlay.push(toast, cx);
+        });
     }
 
     pub(super) fn record_window_bounds(&mut self, window: &Window) -> bool {
@@ -317,8 +267,9 @@ impl RainstallerWindow {
                             return None;
                         }
                         app.filtered_mods(&gid)
-                            .into_iter()
+                            .iter()
                             .find(|item| item.id == mod_id)
+                            .cloned()
                     })
                 };
                 if let Some(item) = target {
@@ -357,6 +308,9 @@ impl RainstallerWindow {
             app.effective_backdrop = effective;
             app.system_prefers_reduced_motion = snapshot.prefers_reduced_motion;
             cx.notify();
+        });
+        self.toast_overlay.update(cx, |overlay, cx| {
+            overlay.notify_appearance_changed(cx);
         });
     }
 
@@ -402,12 +356,18 @@ impl RainstallerWindow {
                 app.system_prefers_reduced_motion = next.prefers_reduced_motion;
                 cx.notify();
             });
+            self.toast_overlay.update(cx, |overlay, cx| {
+                overlay.notify_appearance_changed(cx);
+            });
             cx.notify();
         } else if plan.motion_changed {
             theme::apply_motion_policy_with(anim, next.prefers_reduced_motion, cx);
             self.app.update(cx, |app, cx| {
                 app.system_prefers_reduced_motion = next.prefers_reduced_motion;
                 cx.notify();
+            });
+            self.toast_overlay.update(cx, |overlay, cx| {
+                overlay.notify_appearance_changed(cx);
             });
             cx.notify();
         }
@@ -420,6 +380,9 @@ impl RainstallerWindow {
             app.animations_enabled = enabled;
             app.system_prefers_reduced_motion = os_reduced;
             cx.notify();
+        });
+        self.toast_overlay.update(cx, |overlay, cx| {
+            overlay.notify_appearance_changed(cx);
         });
 
         let engine = self.engine(cx);
