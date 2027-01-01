@@ -27,9 +27,13 @@ pub use error::{AppError, Result};
 pub use loadout::{
     ExportLoadoutResult, LOADOUT_PREFIX, LoadoutCode, LoadoutConflictPair, LoadoutDisableItem,
     LoadoutDisableReason, LoadoutPlan, LoadoutUnsupportedItem, LoadoutUpdateItem,
-    MAX_DECOMPRESSED_BYTES, decode_loadout, encode_loadout, export_game_loadout, plan_loadout,
+    MAX_DECOMPRESSED_BYTES, decode_loadout, encode_loadout, export_game_loadout,
+    looks_like_loadout_code, plan_loadout,
 };
-pub use platform::LaunchOutcome;
+pub use platform::{
+    LaunchOutcome, OpenConfigOutcome, is_safe_config_extension, resolve_contained_file_sync,
+    resolve_game_config_dir_sync, static_dir_prefix_from_glob,
+};
 pub use reconcile::VerifyResult;
 pub use state::{
     BackupEntry, DeployedFile, GameState, InstalledMod, ModStatus, STATE_SCHEMA_VERSION, State,
@@ -285,6 +289,58 @@ impl CoreEngine {
 
     pub async fn open_folder(&self, path: PathBuf) -> Result<()> {
         platform::open_folder(path).await
+    }
+
+    pub async fn resolve_game_config_dir(
+        &self,
+        game_id: &str,
+        game_dir: PathBuf,
+        game_state: Option<GameState>,
+    ) -> Option<PathBuf> {
+        let deployed_preserved: Vec<String> = game_state
+            .into_iter()
+            .flat_map(|gs| gs.mods.into_values())
+            .flat_map(|m| {
+                let enabled = m.enabled;
+                m.files
+                    .into_iter()
+                    .filter(move |f| f.preserve && (enabled || f.preserved_on_disable))
+                    .map(|f| f.rel_path)
+            })
+            .collect();
+        let catalog_globs: Vec<String> = self
+            .current_catalog
+            .read()
+            .await
+            .as_ref()
+            .map(|cat| {
+                cat.mods
+                    .iter()
+                    .filter(|m| m.game_id == game_id)
+                    .flat_map(|m| m.install.preserve_paths.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            let deployed_refs: Vec<&str> = deployed_preserved.iter().map(String::as_str).collect();
+            let glob_refs: Vec<&str> = catalog_globs.iter().map(String::as_str).collect();
+            platform::resolve_game_config_dir_sync(&game_dir, &deployed_refs, &glob_refs)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub async fn reveal_in_explorer(&self, game_dir: PathBuf, rel_path: String) -> Result<()> {
+        platform::reveal_in_explorer(game_dir, rel_path).await
+    }
+
+    pub async fn open_config_file(
+        &self,
+        game_dir: PathBuf,
+        rel_path: String,
+    ) -> Result<OpenConfigOutcome> {
+        platform::open_config_file(game_dir, rel_path).await
     }
 
     pub async fn launch_game(&self, game_id: &str) -> Result<LaunchOutcome> {
