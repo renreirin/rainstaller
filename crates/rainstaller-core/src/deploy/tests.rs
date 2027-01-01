@@ -5051,7 +5051,13 @@ async fn game_running_blocks_all_ten_mutating_ops_before_writes_or_downloads() {
     assert_game_running(
         "enable_mod",
         running_engine
-            .enable_mod(Some(&cat_v2), GAME_ID, "mod-b", false, CancellationToken::new())
+            .enable_mod(
+                Some(&cat_v2),
+                GAME_ID,
+                "mod-b",
+                false,
+                CancellationToken::new(),
+            )
             .await
             .expect_err("enable_mod must block"),
     );

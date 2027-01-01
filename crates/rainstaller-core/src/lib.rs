@@ -388,10 +388,7 @@ impl CoreEngine {
         let Ok(cfg) = self.cfg_store.load().await else {
             return false;
         };
-        let Ok(game_dir) = self
-            .resolve_game_dir_for_launch(game_id, &game, &cfg)
-            .await
-        else {
+        let Ok(game_dir) = self.resolve_game_dir_for_launch(game_id, &game, &cfg).await else {
             return false;
         };
         self.steam_det

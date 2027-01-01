@@ -462,8 +462,7 @@ impl SteamDetector {
         let Some(app_id) = game.detect.steam_app_id.filter(|&id| id > 0) else {
             return false;
         };
-        if game_dir.as_os_str().is_empty()
-            || game_dir.to_str().is_some_and(|s| s.trim().is_empty())
+        if game_dir.as_os_str().is_empty() || game_dir.to_str().is_some_and(|s| s.trim().is_empty())
         {
             return false;
         }
@@ -863,10 +862,7 @@ mod tests {
         let steam_root = dir.path().join("Steam");
         let secondary_root = dir.path().join("SteamLib2");
         let primary_game = steam_root.join("steamapps").join("common").join("RoR2");
-        let secondary_game = secondary_root
-            .join("steamapps")
-            .join("common")
-            .join("GTFO");
+        let secondary_game = secondary_root.join("steamapps").join("common").join("GTFO");
         let unmanifested_game = steam_root.join("steamapps").join("common").join("NoAcf");
         let standalone_game = dir.path().join("Standalone").join("RoR2");
 
@@ -938,7 +934,11 @@ mod tests {
             },
         };
 
-        assert!(detector.is_steam_managed_install(&primary_game, &ror2).await);
+        assert!(
+            detector
+                .is_steam_managed_install(&primary_game, &ror2)
+                .await
+        );
         assert!(
             detector
                 .is_steam_managed_install(&secondary_game, &gtfo)
