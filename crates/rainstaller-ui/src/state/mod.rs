@@ -15,7 +15,7 @@ use std::{
 
 use rainstaller_core::{
     AppUpdateStatus, AppliedUpdate, Catalog, CatalogMeta, CatalogSource, Config, CoreEngine,
-    DetectResult, Game, GameState, InstalledMod, ModStatus, VerifyResult,
+    DetectResult, Game, GameState, InstalledMod, ModSort, ModSortDir, ModStatus, VerifyResult,
 };
 
 use crate::theme::{BackdropMode, ThemePreference};
@@ -260,6 +260,8 @@ struct CachedFilteredGame {
     filter: ModFilter,
     role_filter: ModRoleFilter,
     state_filter: ModStateFilter,
+    sort: ModSort,
+    sort_dir: ModSortDir,
     query_trimmed: String,
     items: Arc<[MergedModItem]>,
 }
@@ -686,12 +688,7 @@ impl AppModel {
             }
         }
 
-        paired.sort_by(|(a, ka), (b, kb)| {
-            role_rank(a.role.as_deref())
-                .cmp(&role_rank(b.role.as_deref()))
-                .then_with(|| ka.name_lower.cmp(&kb.name_lower))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        paired.sort_by(|(a, ka), (b, kb)| compare_default(a, ka, b, kb));
 
         let mut items = Vec::with_capacity(paired.len());
         let mut search_keys = Vec::with_capacity(paired.len());
@@ -742,6 +739,8 @@ impl AppModel {
 
     pub fn filtered_mods(&self, game_id: &str) -> Arc<[MergedModItem]> {
         let query_trimmed = self.search_query.trim();
+        let sort = self.config.mod_sort;
+        let sort_dir = self.config.mod_sort_dir;
         {
             let cache = self.derived_cache.borrow();
             if let Some(entry) = cache.filtered.as_ref()
@@ -750,6 +749,8 @@ impl AppModel {
                 && entry.filter == self.filter
                 && entry.role_filter == self.role_filter
                 && entry.state_filter == self.state_filter
+                && entry.sort == sort
+                && entry.sort_dir == sort_dir
                 && entry.query_trimmed == query_trimmed
             {
                 return Arc::clone(&entry.items);
@@ -766,11 +767,13 @@ impl AppModel {
             if self.filter == ModFilter::All
                 && !self.has_active_mod_filters()
                 && query_trimmed.is_empty()
+                && sort == ModSort::Default
+                && sort_dir == ModSortDir::Asc
             {
                 Arc::clone(&merged.items)
             } else {
-                let query = (!query_trimmed.is_empty()).then(|| query_trimmed.to_lowercase());
-                let filtered: Vec<MergedModItem> = merged
+                let tokens = tokenize_search_query(query_trimmed);
+                let mut matched: Vec<(&MergedModItem, &ModSearchKey)> = merged
                     .items
                     .iter()
                     .zip(merged.search_keys.iter())
@@ -779,9 +782,13 @@ impl AppModel {
                             && self.role_filter.matches(item)
                             && self.state_filter.matches(item)
                     })
-                    .filter(|(_, key)| query.as_deref().is_none_or(|q| matches_search_key(key, q)))
-                    .map(|(item, _)| item.clone())
+                    .filter(|(_, key)| tokens.is_empty() || matches_search_tokens(key, &tokens))
                     .collect();
+                if !(sort == ModSort::Default && sort_dir == ModSortDir::Asc) {
+                    matched.sort_by(|(a, ka), (b, kb)| compare_mods(a, ka, b, kb, sort, sort_dir));
+                }
+                let filtered: Vec<MergedModItem> =
+                    matched.into_iter().map(|(item, _)| item.clone()).collect();
                 Arc::from(filtered)
             }
         };
@@ -797,6 +804,8 @@ impl AppModel {
             filter: self.filter,
             role_filter: self.role_filter,
             state_filter: self.state_filter,
+            sort,
+            sort_dir,
             query_trimmed: query_trimmed.to_string(),
             items: Arc::clone(&items),
         });
@@ -806,8 +815,7 @@ impl AppModel {
     /// Live cross-facet counts from cached `CachedMergedGame` without per-item lowercasing.
     pub fn facet_counts(&self, game_id: &str) -> FacetCounts {
         self.ensure_merged_cached(game_id);
-        let query_trimmed = self.search_query.trim();
-        let query = (!query_trimmed.is_empty()).then(|| query_trimmed.to_lowercase());
+        let tokens = tokenize_search_query(self.search_query.trim());
         let cache = self.derived_cache.borrow();
         let merged = cache
             .merged_by_game
@@ -818,9 +826,7 @@ impl AppModel {
             if !matches_tab(self.filter, item) {
                 continue;
             }
-            if let Some(q) = query.as_deref()
-                && !matches_search_key(key, q)
-            {
+            if !tokens.is_empty() && !matches_search_tokens(key, &tokens) {
                 continue;
             }
             if self.state_filter.matches(item) {
@@ -923,15 +929,122 @@ fn matches_tab(filter: ModFilter, item: &MergedModItem) -> bool {
     }
 }
 
-fn matches_search_key(key: &ModSearchKey, query_lower: &str) -> bool {
-    key.name_lower.contains(query_lower)
-        || key.summary_lower.contains(query_lower)
+pub(crate) fn tokenize_search_query(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+fn matches_search_key(key: &ModSearchKey, token_lower: &str) -> bool {
+    key.name_lower.contains(token_lower)
+        || key.summary_lower.contains(token_lower)
         || key
             .author_lower
             .as_deref()
-            .is_some_and(|a| a.contains(query_lower))
-        || key.id_lower.contains(query_lower)
-        || key.tags_lower.iter().any(|t| t.contains(query_lower))
+            .is_some_and(|a| a.contains(token_lower))
+        || key.id_lower.contains(token_lower)
+        || key.tags_lower.iter().any(|t| t.contains(token_lower))
+}
+
+fn matches_search_tokens(key: &ModSearchKey, tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .all(|token| matches_search_key(key, token.as_str()))
+}
+
+fn status_rank(item: &MergedModItem) -> u8 {
+    let has_non_update_attention = (item.installed.is_some() && item.status != ModStatus::Ok)
+        || !item.active_conflicts.is_empty()
+        || item.requires_app_update
+        || item.unsupported_strategy;
+    if has_non_update_attention {
+        0
+    } else if item.has_update {
+        1
+    } else if item.installed.is_some() && item.enabled {
+        2
+    } else if item.installed.is_some() {
+        3
+    } else {
+        4
+    }
+}
+
+fn effective_mod_size(item: &MergedModItem) -> Option<u64> {
+    item.download_size.or_else(|| {
+        item.installed
+            .as_ref()
+            .filter(|m| !m.files.is_empty())
+            .map(|m| {
+                m.files
+                    .iter()
+                    .fold(0u64, |acc, f| acc.saturating_add(f.size))
+            })
+    })
+}
+
+fn compare_default(
+    a: &MergedModItem,
+    ka: &ModSearchKey,
+    b: &MergedModItem,
+    kb: &ModSearchKey,
+) -> std::cmp::Ordering {
+    role_rank(a.role.as_deref())
+        .cmp(&role_rank(b.role.as_deref()))
+        .then_with(|| ka.name_lower.cmp(&kb.name_lower))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+fn compare_mods(
+    a: &MergedModItem,
+    ka: &ModSearchKey,
+    b: &MergedModItem,
+    kb: &ModSearchKey,
+    sort: ModSort,
+    dir: ModSortDir,
+) -> std::cmp::Ordering {
+    match sort {
+        ModSort::Default => {
+            let ord = compare_default(a, ka, b, kb);
+            if dir == ModSortDir::Desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+        ModSort::Name => {
+            let ord = ka
+                .name_lower
+                .cmp(&kb.name_lower)
+                .then_with(|| a.id.cmp(&b.id));
+            if dir == ModSortDir::Desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+        ModSort::Status => {
+            let ra = status_rank(a);
+            let rb = status_rank(b);
+            let primary = match dir {
+                ModSortDir::Asc => ra.cmp(&rb),
+                ModSortDir::Desc => rb.cmp(&ra),
+            };
+            primary.then_with(|| compare_default(a, ka, b, kb))
+        }
+        ModSort::Size => {
+            let primary = match (effective_mod_size(a), effective_mod_size(b)) {
+                (Some(sa), Some(sb)) => match dir {
+                    ModSortDir::Asc => sa.cmp(&sb),
+                    ModSortDir::Desc => sb.cmp(&sa),
+                },
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            };
+            primary
+                .then_with(|| ka.name_lower.cmp(&kb.name_lower))
+                .then_with(|| a.id.cmp(&b.id))
+        }
+    }
 }
 
 pub(crate) fn is_library_or_framework(role: Option<&str>) -> bool {

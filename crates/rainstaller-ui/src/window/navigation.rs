@@ -1,12 +1,14 @@
 use std::time::Instant;
 
 use gpui_kit::{Context, FocusHandle, Window};
+use rainstaller_core::{ConfigPatch, ModSort, ModSortDir};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     bridge,
     motion::MotionCue,
     state::{AppModel, ModFilter, ModRoleFilter, ModStateFilter, WorkspaceView},
+    toasts::Toast,
 };
 
 use super::{RainstallerWindow, fetch_game_snapshot};
@@ -121,6 +123,90 @@ impl RainstallerWindow {
                 cx.notify();
             }
         });
+    }
+
+    fn persist_sort_config(
+        &mut self,
+        patch: ConfigPatch,
+        expected_sort: ModSort,
+        expected_dir: ModSortDir,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine(cx);
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(mut cfg) => {
+                    this.app.update(cx, |app, cx| {
+                        // Preserve any newer in-flight sort selection made while this save ran.
+                        if app.config.mod_sort != expected_sort {
+                            cfg.mod_sort = app.config.mod_sort;
+                        }
+                        if app.config.mod_sort_dir != expected_dir {
+                            cfg.mod_sort_dir = app.config.mod_sort_dir;
+                        }
+                        app.config = cfg;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save preference"),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_mod_sort(&mut self, sort: ModSort, cx: &mut Context<Self>) {
+        let next = self.app.update(cx, |app, cx| {
+            if app.config.mod_sort == sort {
+                return None;
+            }
+            app.config.mod_sort = sort;
+            app.sync_focused_mod_for_active_game();
+            cx.notify();
+            Some((app.config.mod_sort, app.config.mod_sort_dir))
+        });
+        if let Some((expected_sort, expected_dir)) = next {
+            self.persist_sort_config(
+                ConfigPatch {
+                    mod_sort: Some(sort),
+                    ..ConfigPatch::default()
+                },
+                expected_sort,
+                expected_dir,
+                cx,
+            );
+        }
+    }
+
+    pub fn set_mod_sort_dir(&mut self, dir: ModSortDir, cx: &mut Context<Self>) {
+        let next = self.app.update(cx, |app, cx| {
+            if app.config.mod_sort_dir == dir {
+                return None;
+            }
+            app.config.mod_sort_dir = dir;
+            app.sync_focused_mod_for_active_game();
+            cx.notify();
+            Some((app.config.mod_sort, app.config.mod_sort_dir))
+        });
+        if let Some((expected_sort, expected_dir)) = next {
+            self.persist_sort_config(
+                ConfigPatch {
+                    mod_sort_dir: Some(dir),
+                    ..ConfigPatch::default()
+                },
+                expected_sort,
+                expected_dir,
+                cx,
+            );
+        }
     }
 
     pub fn reset_mod_filters(&mut self, cx: &mut Context<Self>) {
