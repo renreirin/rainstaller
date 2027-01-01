@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext as _, Context, DismissEvent, DispatchPhase, Focusable as _, IntoElement,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollStrategy, Styled as _, Window,
+    App, AppContext as _, ClipboardItem, Context, DismissEvent, DispatchPhase, Focusable as _,
+    IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollStrategy,
+    Styled as _, Window,
     base::{
         GlobalState,
         motion::{Transition, transition},
@@ -13,7 +14,7 @@ use gpui_kit::{
 use rainstaller_core::{ConfigPatch, WindowBounds as CoreWindowBounds};
 
 use crate::{
-    bridge, inspector, menus, mod_list, motion, platform_win, sidebar,
+    bridge, diagnostics, inspector, menus, mod_list, motion, platform_win, sidebar,
     state::{
         self, GlobalShortcutAction, GlobalShortcutInput, ModListNavKey, ModRowKeyAction,
         ModRowKeyInput,
@@ -140,6 +141,29 @@ impl RainstallerWindow {
         self.toast_overlay.update(cx, |overlay, cx| {
             overlay.push(toast, cx);
         });
+    }
+
+    pub(crate) fn copy_diagnostics(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        let viewport_width = f32::from(viewport.width).round().max(0.0) as u32;
+        let viewport_height = f32::from(viewport.height).round().max(0.0) as u32;
+        let scale_percent = (window.scale_factor() * 100.0).round().max(0.0) as u32;
+        let display_count = cx.displays().len();
+        let os = platform_win::format_os_version(platform_win::current_os_version());
+        let last_error_log = diagnostics::last_error_log_status();
+        let snapshot = diagnostics::build_diagnostic_snapshot(
+            self.app.read(cx),
+            self.last_os_appearance.system_is_dark,
+            viewport_width,
+            viewport_height,
+            scale_percent,
+            display_count,
+            os,
+            last_error_log,
+        );
+        let formatted = diagnostics::format_diagnostics(&snapshot);
+        cx.write_to_clipboard(ClipboardItem::new_string(formatted));
+        self.push_toast(Toast::success("Diagnostics copied to clipboard"), cx);
     }
 
     pub(super) fn record_window_bounds(&mut self, window: &Window) -> bool {

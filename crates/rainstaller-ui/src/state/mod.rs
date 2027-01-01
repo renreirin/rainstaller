@@ -356,6 +356,10 @@ impl AppModel {
         self.game_states.get(game_id)
     }
 
+    pub fn game_state_ids(&self) -> impl Iterator<Item = &str> {
+        self.game_states.keys().map(String::as_str)
+    }
+
     #[cfg(test)]
     pub(crate) fn state_revision(&self) -> u64 {
         self.state_revision
