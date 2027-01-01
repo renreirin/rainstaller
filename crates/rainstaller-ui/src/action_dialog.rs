@@ -1272,6 +1272,66 @@ pub fn open_pending_dialog(
                         )),
                 )
             }
+            PendingDialog::GameRunning {
+                game_id,
+                game_name,
+                executable,
+                pid,
+            } => {
+                let policy = resolve_action_dialog_policy(ActionDialogPolicyKind::InfoDismiss);
+                base.on_ok(move |_, _, _| policy.enter == ActionDialogEnterBehavior::Dismiss)
+                    .child(
+                        controls::dialog_body()
+                            .id(SharedString::from(format!("dlg-game-running-{game_id}")))
+                            .gap(px(10.0))
+                            .child(controls::dialog_title(
+                                format!("{game_name} is running"),
+                                &p,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(p.muted)
+                                    .child("Close the game before changing mods, then try again."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .min_w_0()
+                                    .p(px(10.0))
+                                    .rounded(theme::RADIUS_CARD)
+                                    .bg(p.layer)
+                                    .border_1()
+                                    .border_color(p.stroke)
+                                    .font_family(mono_family.clone())
+                                    .text_size(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(p.ink)
+                                            .child(SharedString::from(executable)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(p.muted)
+                                            .font_features(theme::tabular())
+                                            .child(SharedString::from(format!("PID {pid}"))),
+                                    ),
+                            ),
+                    )
+                    .footer(controls::dialog_footer(&p).child(dismiss_btn(
+                        "dlg-close-game-running",
+                        "OK",
+                        Tone::Accent,
+                        policy.initial_focus == ActionDialogInitialFocus::Dismiss,
+                    )))
+            }
         }
     });
 

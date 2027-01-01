@@ -4,7 +4,7 @@ use std::{
 };
 
 use rainstaller_core::{
-    AppUpdateStatus, AppliedUpdate, DownloadProgress, ExportLoadoutResult, LoadoutCode,
+    AppUpdateStatus, AppliedUpdate, DownloadProgress, ExportLoadoutResult, LaunchMode, LoadoutCode,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -63,6 +63,12 @@ pub enum PendingDialog {
         path: PathBuf,
         message: String,
     },
+    GameRunning {
+        game_id: String,
+        game_name: String,
+        executable: String,
+        pid: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +102,19 @@ pub struct ImportLoadoutState {
     pub applying: bool,
     pub progress: Option<LoadoutProgressState>,
     pub apply_feedback: Option<LoadoutApplyFeedback>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchOptionsDialogState {
+    pub game_id: String,
+    pub game_name: String,
+    pub has_steam_app_id: bool,
+    pub steam_managed: Option<bool>,
+    pub mode: LaunchMode,
+    pub args_text: String,
+    pub first_run_prompt: bool,
+    pub saving: bool,
+    pub probe_seq: u64,
 }
 
 pub fn copy_loadout_toast_message(game_name: &str, res: &ExportLoadoutResult) -> String {

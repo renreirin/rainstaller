@@ -246,6 +246,7 @@ impl RainstallerWindow {
         self.active_dialog_id.is_some()
             || self.update_dialog_id.is_some()
             || self.import_loadout_dialog_id.is_some()
+            || self.launch_options_dialog_id.is_some()
             || self.app.read(cx).is_dialog_open()
             || window.has_active_dialog(cx)
     }
@@ -254,6 +255,7 @@ impl RainstallerWindow {
         self.search_input.focus_handle(cx).is_focused(window)
             || self.catalog_url_input.focus_handle(cx).is_focused(window)
             || self.loadout_code_input.focus_handle(cx).is_focused(window)
+            || self.launch_args_input.focus_handle(cx).is_focused(window)
     }
 
     pub fn open_context_menu(

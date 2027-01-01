@@ -10,7 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, relative,
 };
-use rainstaller_core::CatalogSource;
+use rainstaller_core::{CatalogSource, LaunchMode};
 
 use crate::{
     controls::{self, Tone},
@@ -119,6 +119,7 @@ pub(crate) enum OverflowMenuEntry {
         disabled: bool,
     },
     Separator,
+    LaunchOptions,
     OpenConfigFolder,
     CopyLoadout {
         disabled: bool,
@@ -146,6 +147,7 @@ pub(crate) fn overflow_menu_entries(
     }];
     if has_game {
         entries.push(OverflowMenuEntry::Separator);
+        entries.push(OverflowMenuEntry::LaunchOptions);
         if has_config_dir {
             entries.push(OverflowMenuEntry::OpenConfigFolder);
             entries.push(OverflowMenuEntry::Separator);
@@ -165,6 +167,101 @@ pub(crate) fn overflow_menu_entries(
         }
     }
     entries
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayMenuEntry {
+    Mode { mode: LaunchMode, checked: bool },
+    Separator,
+    LaunchOptions,
+}
+
+pub(crate) fn play_context_menu_entries(
+    mode: LaunchMode,
+    has_steam_app_id: bool,
+) -> Vec<PlayMenuEntry> {
+    let effective = if !has_steam_app_id && mode == LaunchMode::Steam {
+        LaunchMode::Direct
+    } else {
+        mode
+    };
+    let mut entries = vec![PlayMenuEntry::Mode {
+        mode: LaunchMode::Auto,
+        checked: effective == LaunchMode::Auto,
+    }];
+    if has_steam_app_id {
+        entries.push(PlayMenuEntry::Mode {
+            mode: LaunchMode::Steam,
+            checked: effective == LaunchMode::Steam,
+        });
+    }
+    entries.push(PlayMenuEntry::Mode {
+        mode: LaunchMode::Direct,
+        checked: effective == LaunchMode::Direct,
+    });
+    entries.push(PlayMenuEntry::Separator);
+    entries.push(PlayMenuEntry::LaunchOptions);
+    entries
+}
+
+pub(crate) fn build_play_context_menu(
+    view: Entity<RainstallerWindow>,
+    game_id: String,
+    cx: &App,
+) -> Vec<FlyoutItem> {
+    let (current_mode, has_steam_app_id) = {
+        let app = view.read(cx).app.read(cx);
+        let mode = app
+            .config
+            .game_launch_options
+            .get(&game_id)
+            .map(|o| o.mode)
+            .unwrap_or_default();
+        let has_steam = app
+            .games()
+            .iter()
+            .find(|g| g.id == game_id)
+            .is_some_and(|g| g.detect.steam_app_id.is_some_and(|id| id > 0));
+        (mode, has_steam)
+    };
+
+    play_context_menu_entries(current_mode, has_steam_app_id)
+        .into_iter()
+        .map(|entry| match entry {
+            PlayMenuEntry::Mode { mode, checked } => {
+                let label = match mode {
+                    LaunchMode::Auto => "Auto",
+                    LaunchMode::Steam => "Steam",
+                    LaunchMode::Direct => "Direct (.exe)",
+                };
+                let v = view.clone();
+                let gid = game_id.clone();
+                FlyoutItem::Action(
+                    MenuEntry::new(label)
+                        .checked(checked)
+                        .on_click(move |_, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| this.set_game_launch_mode(gid, mode, cx));
+                        }),
+                )
+            }
+            PlayMenuEntry::Separator => FlyoutItem::Separator,
+            PlayMenuEntry::LaunchOptions => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                FlyoutItem::Action(
+                    MenuEntry::new("Launch options…")
+                        .icon(IconName::Settings2)
+                        .on_click(move |window, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| {
+                                this.open_launch_options_dialog(gid, false, window, cx);
+                            });
+                        }),
+                )
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +285,7 @@ pub(crate) enum GameContextMenuEntry {
     Play {
         disabled: bool,
     },
+    LaunchOptions,
     UpdateAll {
         count: usize,
         disabled: bool,
@@ -217,9 +315,12 @@ pub(crate) enum GameContextMenuEntry {
 }
 
 pub(crate) fn game_context_menu_entries(input: &GameContextMenuInput) -> Vec<GameContextMenuEntry> {
-    let mut entries = vec![GameContextMenuEntry::Play {
-        disabled: !input.can_play,
-    }];
+    let mut entries = vec![
+        GameContextMenuEntry::Play {
+            disabled: !input.can_play,
+        },
+        GameContextMenuEntry::LaunchOptions,
+    ];
 
     if input.updating_all {
         entries.push(GameContextMenuEntry::CancelUpdate {
@@ -312,6 +413,20 @@ pub(crate) fn build_game_context_menu(
                         .on_click(move |_, cx| {
                             let gid = gid.clone();
                             v.update(cx, |this, cx| this.launch_game(gid, cx));
+                        }),
+                )
+            }
+            GameContextMenuEntry::LaunchOptions => {
+                let v = view.clone();
+                let gid = game_id.clone();
+                FlyoutItem::Action(
+                    MenuEntry::new("Launch options…")
+                        .icon(IconName::Settings2)
+                        .on_click(move |window, cx| {
+                            let gid = gid.clone();
+                            v.update(cx, |this, cx| {
+                                this.open_launch_options_dialog(gid, false, window, cx);
+                            });
                         }),
                 )
             }
@@ -992,6 +1107,23 @@ pub fn render_game_header(
                                         )
                                     }
                                     OverflowMenuEntry::Separator => FlyoutItem::Separator,
+                                    OverflowMenuEntry::LaunchOptions => {
+                                        let opts_gid = overflow_gid.clone();
+                                        let opts_view = overflow_cfg_view.clone();
+                                        FlyoutItem::Action(
+                                            MenuEntry::new("Launch options…")
+                                                .icon(IconName::Settings2)
+                                                .on_click(move |window, cx| {
+                                                    if let Some(gid) = opts_gid.clone() {
+                                                        opts_view.update(cx, |this, cx| {
+                                                            this.open_launch_options_dialog(
+                                                                gid, false, window, cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    }
                                     OverflowMenuEntry::OpenConfigFolder => {
                                         let path = overflow_cfg_dir.clone();
                                         let cfg_view = overflow_cfg_view.clone();
@@ -1068,6 +1200,8 @@ pub fn render_game_header(
                     ))
                 })
                 .when_some(play_game_id, |this, gid| {
+                    let play_ctx_gid = gid.clone();
+                    let play_ctx_view = play_view.clone();
                     this.child(
                         controls::button_motion(
                             SharedString::from(format!("game-play-{gid}")),
@@ -1080,6 +1214,17 @@ pub fn render_game_header(
                             &p,
                         )
                         .tooltip(move |window, cx| controls::tooltip(play_tip.clone(), window, cx))
+                        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                            cx.stop_propagation();
+                            let items = build_play_context_menu(
+                                play_ctx_view.clone(),
+                                play_ctx_gid.clone(),
+                                cx,
+                            );
+                            play_ctx_view.update(cx, |this, cx| {
+                                this.open_context_menu(event.position, items, window, cx);
+                            });
+                        })
                         .on_click(move |_, _, cx| {
                             let gid = gid.clone();
                             play_view.update(cx, |this, cx| {
@@ -1474,6 +1619,7 @@ mod tests {
             vec![
                 OverflowMenuEntry::Refresh { disabled: false },
                 OverflowMenuEntry::Separator,
+                OverflowMenuEntry::LaunchOptions,
                 OverflowMenuEntry::CopyLoadout { disabled: false },
                 OverflowMenuEntry::ImportLoadout { disabled: false },
                 OverflowMenuEntry::Separator,
@@ -1490,6 +1636,7 @@ mod tests {
             vec![
                 OverflowMenuEntry::Refresh { disabled: true },
                 OverflowMenuEntry::Separator,
+                OverflowMenuEntry::LaunchOptions,
                 OverflowMenuEntry::CopyLoadout { disabled: true },
                 OverflowMenuEntry::ImportLoadout { disabled: true },
             ]
@@ -1538,6 +1685,7 @@ mod tests {
             full,
             vec![
                 GameContextMenuEntry::Play { disabled: false },
+                GameContextMenuEntry::LaunchOptions,
                 GameContextMenuEntry::UpdateAll {
                     count: 2,
                     disabled: false,
@@ -1576,6 +1724,7 @@ mod tests {
             updating,
             vec![
                 GameContextMenuEntry::Play { disabled: true },
+                GameContextMenuEntry::LaunchOptions,
                 GameContextMenuEntry::CancelUpdate { disabled: false },
                 GameContextMenuEntry::Separator,
                 GameContextMenuEntry::OpenFolder { disabled: false },
@@ -1627,6 +1776,7 @@ mod tests {
             unverified,
             vec![
                 GameContextMenuEntry::Play { disabled: true },
+                GameContextMenuEntry::LaunchOptions,
                 GameContextMenuEntry::Separator,
                 GameContextMenuEntry::OpenFolder { disabled: true },
                 GameContextMenuEntry::ChangeFolder {
@@ -1707,5 +1857,64 @@ mod tests {
         assert!(overflow_with.contains(&OverflowMenuEntry::OpenConfigFolder));
         let overflow_without = overflow_menu_entries(true, false, false, false, false, None, false);
         assert!(!overflow_without.contains(&OverflowMenuEntry::OpenConfigFolder));
+    }
+
+    #[test]
+    fn play_context_menu_entries_include_steam_only_when_app_id_present() {
+        let steam_game = play_context_menu_entries(LaunchMode::Steam, true);
+        assert_eq!(
+            steam_game,
+            vec![
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Auto,
+                    checked: false,
+                },
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Steam,
+                    checked: true,
+                },
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Direct,
+                    checked: false,
+                },
+                PlayMenuEntry::Separator,
+                PlayMenuEntry::LaunchOptions,
+            ]
+        );
+
+        let non_steam_game = play_context_menu_entries(LaunchMode::Direct, false);
+        assert_eq!(
+            non_steam_game,
+            vec![
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Auto,
+                    checked: false,
+                },
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Direct,
+                    checked: true,
+                },
+                PlayMenuEntry::Separator,
+                PlayMenuEntry::LaunchOptions,
+            ]
+        );
+
+        // If a non-Steam game somehow had LaunchMode::Steam saved, Direct is shown as checked.
+        let non_steam_fallback = play_context_menu_entries(LaunchMode::Steam, false);
+        assert_eq!(
+            non_steam_fallback,
+            vec![
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Auto,
+                    checked: false,
+                },
+                PlayMenuEntry::Mode {
+                    mode: LaunchMode::Direct,
+                    checked: true,
+                },
+                PlayMenuEntry::Separator,
+                PlayMenuEntry::LaunchOptions,
+            ]
+        );
     }
 }

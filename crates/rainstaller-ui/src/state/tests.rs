@@ -3322,3 +3322,42 @@ fn derived_cache_invalidates_on_sort_and_dir_changes_and_gates_fast_path() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pending_dialog_game_running_marks_dialog_open() {
+    let (mut model, dir) = sample_model();
+    assert!(!model.is_dialog_open());
+    model.pending_dialog = Some(PendingDialog::GameRunning {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        executable: "GTFO.exe".into(),
+        pid: 4242,
+    });
+    assert!(model.is_dialog_open());
+    model.pending_dialog = None;
+    assert!(!model.is_dialog_open());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn launch_options_dialog_marks_dialog_open() {
+    use rainstaller_core::LaunchMode;
+
+    let (mut model, dir) = sample_model();
+    assert!(!model.is_dialog_open());
+    model.launch_options_dialog = Some(LaunchOptionsDialogState {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        has_steam_app_id: true,
+        steam_managed: Some(false),
+        mode: LaunchMode::Direct,
+        args_text: String::new(),
+        first_run_prompt: true,
+        saving: false,
+        probe_seq: 1,
+    });
+    assert!(model.is_dialog_open());
+    model.launch_options_dialog = None;
+    assert!(!model.is_dialog_open());
+    let _ = std::fs::remove_dir_all(&dir);
+}

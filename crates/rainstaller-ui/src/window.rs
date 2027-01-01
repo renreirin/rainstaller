@@ -30,7 +30,8 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     APP_ICON_ASSET_PATH, action_dialog, bridge, caption, controls, game_header, home, inspector,
-    loadout_dialog, menus, mod_list, mod_toolbar, motion, platform_win, settings, sidebar,
+    launch_options_dialog, loadout_dialog, menus, mod_list, mod_toolbar, motion, platform_win,
+    settings, sidebar,
     state::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutInput, ModListDown, ModListEnd, ModListHome, ModListInspect, ModListNavKey,
@@ -55,6 +56,7 @@ pub struct RainstallerWindow {
     pub search_input: Entity<InputState>,
     pub catalog_url_input: Entity<InputState>,
     pub loadout_code_input: Entity<InputState>,
+    pub launch_args_input: Entity<InputState>,
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
     inspector_overlay_focus: FocusHandle,
@@ -75,6 +77,8 @@ pub struct RainstallerWindow {
     pub active_dialog_id: Option<DialogId>,
     pub update_dialog_id: Option<DialogId>,
     pub import_loadout_dialog_id: Option<DialogId>,
+    pub launch_options_dialog_id: Option<DialogId>,
+    launch_options_probe_seq: u64,
     active_context_menu: Option<menus::ActiveContextMenu>,
     toast_overlay: Entity<ToastOverlay>,
     loadout_apply_cancel: Option<CancellationToken>,
@@ -231,6 +235,9 @@ impl RainstallerWindow {
         });
         let loadout_code_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste RAIN1-… share code"));
+        let launch_args_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("--fullscreen --log-file \"game.log\"")
+        });
         let list_scroll = UniformListScrollHandle::new();
         let focus_handle = cx.focus_handle();
         let inspector_overlay_focus = cx.focus_handle();
@@ -280,12 +287,13 @@ impl RainstallerWindow {
             (model.active_view, model.selected_game_id.clone())
         };
         subscriptions.push(cx.observe_in(&app, window, move |this, app, window, cx| {
-            let (pending_open, update_open, loadout_open, view_state) = {
+            let (pending_open, update_open, loadout_open, launch_opts_open, view_state) = {
                 let model = app.read(cx);
                 (
                     model.pending_dialog.is_some(),
                     model.update_dialog.is_some(),
                     model.import_loadout_dialog.is_some(),
+                    model.launch_options_dialog.is_some(),
                     (model.active_view, model.selected_game_id.clone()),
                 )
             };
@@ -293,16 +301,29 @@ impl RainstallerWindow {
                 last_view_state = view_state;
                 this.close_context_menu(window, cx);
             }
-            if pending_open || update_open || loadout_open {
+            if pending_open || update_open || loadout_open || launch_opts_open {
                 this.close_context_menu(window, cx);
             }
             let needs_pending_sync = pending_open != this.active_dialog_id.is_some();
             let needs_update_sync = update_open != this.update_dialog_id.is_some();
             let needs_loadout_sync = loadout_open != this.import_loadout_dialog_id.is_some();
-            if needs_pending_sync || needs_update_sync || needs_loadout_sync {
+            let needs_launch_opts_sync =
+                launch_opts_open != this.launch_options_dialog_id.is_some();
+            if needs_pending_sync
+                || needs_update_sync
+                || needs_loadout_sync
+                || needs_launch_opts_sync
+            {
                 let entity = cx.entity();
                 window.defer(cx, move |window, cx| {
                     // Close outgoing overlays before opening incoming ones so modals never stack.
+                    if needs_launch_opts_sync && !launch_opts_open {
+                        launch_options_dialog::sync_launch_options_dialog(
+                            entity.clone(),
+                            window,
+                            cx,
+                        );
+                    }
                     if needs_loadout_sync && !loadout_open {
                         loadout_dialog::sync_import_loadout_dialog(entity.clone(), window, cx);
                     }
@@ -319,7 +340,10 @@ impl RainstallerWindow {
                         update_dialog::sync_update_dialog(entity.clone(), window, cx);
                     }
                     if needs_loadout_sync && loadout_open {
-                        loadout_dialog::sync_import_loadout_dialog(entity, window, cx);
+                        loadout_dialog::sync_import_loadout_dialog(entity.clone(), window, cx);
+                    }
+                    if needs_launch_opts_sync && launch_opts_open {
+                        launch_options_dialog::sync_launch_options_dialog(entity, window, cx);
                     }
                 });
             }
@@ -361,6 +385,40 @@ impl RainstallerWindow {
                     let value = state.read(cx).value().to_string();
                     this.on_loadout_input_changed(value, cx);
                 }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &launch_args_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    let value = state.read(cx).value().to_string();
+                    this.on_launch_args_input_changed(value, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    let action = this
+                        .app
+                        .read(cx)
+                        .launch_options_dialog
+                        .as_ref()
+                        .and_then(|d| {
+                            let ok = launch_options_dialog::can_save_launch_options(d);
+                            let can_play = this
+                                .app
+                                .read(cx)
+                                .can_play_game(&d.game_id, this.ops.read(cx));
+                            let allow = if d.first_run_prompt {
+                                ok && can_play
+                            } else {
+                                ok
+                            };
+                            allow.then_some(d.first_run_prompt)
+                        });
+                    if let Some(launch_after) = action {
+                        this.save_launch_options(launch_after, cx);
+                    }
+                }
+                _ => {}
             },
         ));
 
@@ -653,6 +711,7 @@ impl RainstallerWindow {
             search_input,
             catalog_url_input,
             loadout_code_input,
+            launch_args_input,
             list_scroll,
             focus_handle,
             inspector_overlay_focus,
@@ -673,6 +732,8 @@ impl RainstallerWindow {
             active_dialog_id: None,
             update_dialog_id: None,
             import_loadout_dialog_id: None,
+            launch_options_dialog_id: None,
+            launch_options_probe_seq: 0,
             active_context_menu: None,
             toast_overlay,
             loadout_apply_cancel: None,
@@ -953,6 +1014,7 @@ impl RainstallerWindow {
                             win.active_dialog_id.is_some()
                                 || win.update_dialog_id.is_some()
                                 || win.import_loadout_dialog_id.is_some()
+                                || win.launch_options_dialog_id.is_some()
                                 || win.app.read(cx).is_dialog_open(),
                         )
                     };
@@ -1245,6 +1307,28 @@ impl Render for RainstallerWindow {
                     }
                     this.app.update(cx, |app, cx| {
                         app.import_loadout_dialog = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                if this.launch_options_dialog_id.is_some()
+                    || this.app.read(cx).launch_options_dialog.is_some()
+                {
+                    if this
+                        .app
+                        .read(cx)
+                        .launch_options_dialog
+                        .as_ref()
+                        .is_some_and(|d| d.saving)
+                    {
+                        return;
+                    }
+                    if let Some(id) = this.launch_options_dialog_id.take() {
+                        window.close_dialog_by_id(id, cx);
+                        controls::ensure_focus_after_dialog_close(&this.focus_handle, window, cx);
+                    }
+                    this.app.update(cx, |app, cx| {
+                        app.launch_options_dialog = None;
                         cx.notify();
                     });
                     return;

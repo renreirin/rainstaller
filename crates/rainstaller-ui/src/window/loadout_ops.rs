@@ -347,6 +347,29 @@ impl RainstallerWindow {
                             }
                         });
                     }
+                    Err(AppError::GameRunning {
+                        game_id: err_gid,
+                        executable,
+                        pid,
+                    }) => {
+                        this.reload_game_state(target_game_id, cx);
+                        let target_gid = if err_gid.is_empty() {
+                            switch_game_id.clone()
+                        } else {
+                            err_gid
+                        };
+                        let running_name = game_name.clone();
+                        this.app.update(cx, |app, cx| {
+                            app.import_loadout_dialog = None;
+                            app.pending_dialog = Some(PendingDialog::GameRunning {
+                                game_id: target_gid,
+                                game_name: running_name,
+                                executable,
+                                pid,
+                            });
+                            cx.notify();
+                        });
+                    }
                     Err(err) => {
                         this.reload_game_state(target_game_id, cx);
                         this.app.update(cx, |app, cx| {
