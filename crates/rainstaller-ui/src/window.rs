@@ -33,13 +33,13 @@ use crate::{
     launch_options_dialog, loadout_dialog, menus, mod_list, mod_toolbar, motion, platform_win,
     settings, sidebar,
     state::{
-        self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
-        GlobalShortcutInput, ModListDown, ModListEnd, ModListHome, ModListInspect, ModListNavKey,
-        ModListPageDown, ModListPageUp, ModListToggle, ModListUp, ModRowKeyInput, OpenHome,
-        OpenSettings, OpsModel, PasteLoadout, PlayActiveGame, QuickSearch, RefreshCatalog,
-        SelectGame1, SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7,
-        SelectGame8, SelectGame9, ToggleSidebar, UpdateDialogMode, UpdatedLaunchOutcome,
-        WorkspaceView,
+        self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusNextPane, FocusPrevPane, FocusSearch,
+        GameFolderInfo, GlobalShortcutInput, ModListDown, ModListEnd, ModListHome, ModListInspect,
+        ModListNavKey, ModListPageDown, ModListPageUp, ModListToggle, ModListUp, ModRowKeyInput,
+        OpenContextMenu, OpenHome, OpenSettings, OpsModel, PasteLoadout, PlayActiveGame,
+        QuickSearch, RefreshCatalog, SelectGame1, SelectGame2, SelectGame3, SelectGame4,
+        SelectGame5, SelectGame6, SelectGame7, SelectGame8, SelectGame9, ToggleSidebar,
+        UpdateDialogMode, UpdatedLaunchOutcome, WorkspaceView,
     },
     status_bar,
     theme::{self, BackdropMode, ThemePreference},
@@ -59,6 +59,10 @@ pub struct RainstallerWindow {
     pub launch_args_input: Entity<InputState>,
     pub list_scroll: UniformListScrollHandle,
     pub focus_handle: FocusHandle,
+    sidebar_pane_focus: FocusHandle,
+    sidebar_toggle_focus: FocusHandle,
+    home_pane_focus: FocusHandle,
+    settings_pane_focus: FocusHandle,
     inspector_overlay_focus: FocusHandle,
     inspector_close_focus: FocusHandle,
     inspector_overlay_active: bool,
@@ -240,6 +244,10 @@ impl RainstallerWindow {
         });
         let list_scroll = UniformListScrollHandle::new();
         let focus_handle = cx.focus_handle();
+        let sidebar_pane_focus = cx.focus_handle();
+        let sidebar_toggle_focus = cx.focus_handle().tab_stop(true);
+        let home_pane_focus = cx.focus_handle();
+        let settings_pane_focus = cx.focus_handle();
         let inspector_overlay_focus = cx.focus_handle();
         let inspector_close_focus = cx.focus_handle().tab_stop(true);
         let action_dialog_initial_focus = cx.focus_handle().tab_stop(true);
@@ -720,6 +728,10 @@ impl RainstallerWindow {
             launch_args_input,
             list_scroll,
             focus_handle,
+            sidebar_pane_focus,
+            sidebar_toggle_focus,
+            home_pane_focus,
+            settings_pane_focus,
             inspector_overlay_focus,
             inspector_close_focus,
             inspector_overlay_active: false,
@@ -1070,6 +1082,7 @@ impl RainstallerWindow {
             view,
             &self.app,
             &self.ops,
+            &self.home_pane_focus,
             &self.home_card_focus,
             &self.home_cards_cue,
             window,
@@ -1088,6 +1101,7 @@ impl RainstallerWindow {
             &self.app,
             &self.ops,
             &self.catalog_url_input,
+            &self.settings_pane_focus,
             window,
             cx,
         )
@@ -1115,6 +1129,8 @@ impl Render for RainstallerWindow {
             visible_sidebar_w,
             self.side_nav.expanded(),
             resizing_sidebar,
+            &self.sidebar_pane_focus,
+            &self.sidebar_toggle_focus,
             window,
             cx,
         );
@@ -1260,6 +1276,15 @@ impl Render for RainstallerWindow {
             }))
             .on_action(cx.listener(|this, _: &ModListInspect, window, cx| {
                 this.dispatch_mod_row_key(ModRowKeyInput::Enter, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+                this.dispatch_focus_pane_cycle(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevPane, window, cx| {
+                this.dispatch_focus_pane_cycle(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenContextMenu, window, cx| {
+                this.dispatch_open_context_menu(window, cx);
             }))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 if this.close_context_menu(window, cx) {

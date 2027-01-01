@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyElement, App, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Bounds, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
     UniformListScrollHandle, Window,
     assets::IconName,
     base::motion::transition,
@@ -10,7 +10,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, Size, h_flex, progress::Progress,
         scroll::ScrollableElement as _, skeleton::Skeleton, v_flex,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
     px, uniform_list,
 };
@@ -331,7 +331,7 @@ pub(crate) fn mod_context_menu_entries(input: &ModContextMenuInput) -> Vec<ModCo
     entries
 }
 
-fn build_mod_context_menu(
+pub(crate) fn build_mod_context_menu(
     view: Entity<RainstallerWindow>,
     game_id: String,
     mod_id: String,
@@ -648,6 +648,30 @@ pub(crate) fn render_contextual_action(
     }
 
     None
+}
+
+/// Compute a window-space anchor for opening a context menu on a keyboard-focused mod row.
+pub(crate) fn resolve_mod_row_menu_anchor(
+    list_bounds: Bounds<Pixels>,
+    scroll_y: Pixels,
+    row_height: Pixels,
+    row_index: usize,
+) -> Point<Pixels> {
+    let origin_x = f32::from(list_bounds.origin.x);
+    let origin_y = f32::from(list_bounds.origin.y);
+    let width = f32::from(list_bounds.size.width).max(0.0);
+    let height = f32::from(list_bounds.size.height).max(0.0);
+    if width <= 0.0 || height <= 0.0 {
+        return list_bounds.origin;
+    }
+
+    let rh = f32::from(row_height).max(0.0);
+    let x = origin_x + 24.0_f32.min(width * 0.5);
+    let row_center_y = origin_y + f32::from(scroll_y) + rh * (row_index as f32 + 0.5);
+    let list_bottom = origin_y + height;
+    let min_y = (origin_y + rh * 0.5).min(list_bottom);
+    let max_y = (list_bottom - rh * 0.5).max(min_y);
+    point(px(x), px(row_center_y.clamp(min_y, max_y)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1832,6 +1856,43 @@ mod tests {
                 "missing",
             ),
             ModListEmptyState::NoMatches { facets_only: false }
+        );
+    }
+
+    #[test]
+    fn resolve_mod_row_menu_anchor_computes_visible_and_clamped_row_positions() {
+        let bounds = gpui_kit::Bounds::new(
+            gpui_kit::point(px(200.0), px(120.0)),
+            gpui_kit::size(px(640.0), px(370.0)),
+        );
+
+        // Top row at zero scroll: indented from left edge, vertically centered on row 0.
+        let top = resolve_mod_row_menu_anchor(bounds, px(0.0), MOD_ROW_HEIGHT, 0);
+        assert_eq!(top, gpui_kit::point(px(224.0), px(120.0 + 37.0)));
+
+        // Row 3 with 2 rows scrolled off the top (-148px): lands at row slot 1.
+        let scrolled = resolve_mod_row_menu_anchor(bounds, px(-148.0), MOD_ROW_HEIGHT, 3);
+        assert_eq!(
+            scrolled,
+            gpui_kit::point(px(224.0), px(120.0 + 74.0 + 37.0))
+        );
+
+        // Row above the viewport clamps to the top row slot.
+        let above = resolve_mod_row_menu_anchor(bounds, px(-370.0), MOD_ROW_HEIGHT, 1);
+        assert_eq!(above, gpui_kit::point(px(224.0), px(120.0 + 37.0)));
+
+        // Row below the viewport clamps to the bottom row slot.
+        let below = resolve_mod_row_menu_anchor(bounds, px(0.0), MOD_ROW_HEIGHT, 20);
+        assert_eq!(below, gpui_kit::point(px(224.0), px(490.0 - 37.0)));
+
+        // Zero-sized bounds stay at origin without panicking.
+        let empty = gpui_kit::Bounds::new(
+            gpui_kit::point(px(40.0), px(60.0)),
+            gpui_kit::size(px(0.0), px(0.0)),
+        );
+        assert_eq!(
+            resolve_mod_row_menu_anchor(empty, px(0.0), MOD_ROW_HEIGHT, 2),
+            gpui_kit::point(px(40.0), px(60.0))
         );
     }
 }

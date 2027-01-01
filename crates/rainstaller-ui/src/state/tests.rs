@@ -3448,3 +3448,150 @@ fn can_play_game_returns_false_while_launch_options_saving_and_recovers_on_clear
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resolve_next_focus_pane_cycles_game_panes_with_and_without_docked_inspector() {
+    // Without docked inspector: Sidebar -> Search -> ModList -> Sidebar.
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, None, true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::Sidebar), true),
+        FocusPane::Search
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::Search), true),
+        FocusPane::ModList
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::ModList), true),
+        FocusPane::Sidebar
+    );
+
+    // Backward without docked inspector: None -> ModList -> Search -> Sidebar -> ModList.
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, None, false),
+        FocusPane::ModList
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::ModList), false),
+        FocusPane::Search
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::Search), false),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::Sidebar), false),
+        FocusPane::ModList
+    );
+
+    // With docked inspector: Sidebar -> Search -> ModList -> Inspector -> Sidebar.
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, true, Some(FocusPane::ModList), true),
+        FocusPane::Inspector
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, true, Some(FocusPane::Inspector), true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, true, None, false),
+        FocusPane::Inspector
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, true, Some(FocusPane::Sidebar), false),
+        FocusPane::Inspector
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, true, Some(FocusPane::Inspector), false),
+        FocusPane::ModList
+    );
+}
+
+#[test]
+fn resolve_next_focus_pane_cycles_home_and_settings_and_recovers_from_unknown() {
+    // Home: Sidebar <-> Home.
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, false, None, true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, false, Some(FocusPane::Sidebar), true),
+        FocusPane::Home
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, false, Some(FocusPane::Home), true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, false, None, false),
+        FocusPane::Home
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, false, Some(FocusPane::Sidebar), false),
+        FocusPane::Home
+    );
+    // Docked inspector flag is ignored outside Game view.
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, true, Some(FocusPane::Home), false),
+        FocusPane::Sidebar
+    );
+
+    // Settings: Sidebar <-> Settings.
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Settings, false, None, true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(
+            WorkspaceView::Settings,
+            false,
+            Some(FocusPane::Sidebar),
+            true
+        ),
+        FocusPane::Settings
+    );
+    assert_eq!(
+        resolve_next_focus_pane(
+            WorkspaceView::Settings,
+            false,
+            Some(FocusPane::Settings),
+            true
+        ),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Settings, false, None, false),
+        FocusPane::Settings
+    );
+
+    // Stale/cross-view current pane falls back to first (forward) or last (backward).
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Game, false, Some(FocusPane::Inspector), true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(
+            WorkspaceView::Game,
+            false,
+            Some(FocusPane::Inspector),
+            false
+        ),
+        FocusPane::ModList
+    );
+    assert_eq!(
+        resolve_next_focus_pane(WorkspaceView::Home, false, Some(FocusPane::ModList), true),
+        FocusPane::Sidebar
+    );
+    assert_eq!(
+        resolve_next_focus_pane(
+            WorkspaceView::Settings,
+            false,
+            Some(FocusPane::Search),
+            false
+        ),
+        FocusPane::Settings
+    );
+}

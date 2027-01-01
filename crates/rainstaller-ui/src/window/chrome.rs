@@ -16,8 +16,8 @@ use rainstaller_core::{ConfigPatch, WindowBounds as CoreWindowBounds};
 use crate::{
     bridge, diagnostics, inspector, menus, mod_list, motion, platform_win, sidebar,
     state::{
-        self, GlobalShortcutAction, GlobalShortcutInput, ModListNavKey, ModRowKeyAction,
-        ModRowKeyInput,
+        self, FocusPane, GlobalShortcutAction, GlobalShortcutInput, ModListNavKey, ModRowKeyAction,
+        ModRowKeyInput, WorkspaceView,
     },
     theme::{self, BackdropMode, ThemePreference},
     toasts::Toast,
@@ -293,6 +293,19 @@ impl RainstallerWindow {
         cx.notify();
     }
 
+    pub fn open_keyboard_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        items: Vec<menus::FlyoutItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_dialog_open(window, cx) || self.active_context_menu.is_some() {
+            return;
+        }
+        self.open_context_menu(position, items, window, cx);
+    }
+
     pub fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(active) = self.active_context_menu.take() else {
             return false;
@@ -488,6 +501,168 @@ impl RainstallerWindow {
                 cx.propagate();
             }
         }
+    }
+
+    fn current_focus_pane(
+        &self,
+        active_view: WorkspaceView,
+        inspector_docked_open: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusPane> {
+        if self.sidebar_pane_focus.contains_focused(window, cx) {
+            return Some(FocusPane::Sidebar);
+        }
+        match active_view {
+            WorkspaceView::Game => {
+                if self.search_input.focus_handle(cx).is_focused(window) {
+                    Some(FocusPane::Search)
+                } else if inspector_docked_open
+                    && self.inspector_overlay_focus.contains_focused(window, cx)
+                {
+                    Some(FocusPane::Inspector)
+                } else if self.focus_handle.is_focused(window) {
+                    Some(FocusPane::ModList)
+                } else {
+                    None
+                }
+            }
+            WorkspaceView::Home => (self.home_pane_focus.contains_focused(window, cx)
+                || (self.focus_handle.is_focused(window) && self.app.read(cx).games().is_empty()))
+            .then_some(FocusPane::Home),
+            WorkspaceView::Settings => self
+                .settings_pane_focus
+                .contains_focused(window, cx)
+                .then_some(FocusPane::Settings),
+        }
+    }
+
+    pub(super) fn dispatch_focus_pane_cycle(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_dialog_open(window, cx) || self.active_context_menu.is_some() {
+            return;
+        }
+        let (active_view, inspector_open) = {
+            let app = self.app.read(cx);
+            (
+                app.active_view,
+                app.active_view == WorkspaceView::Game
+                    && app.inspector_open
+                    && app.has_selected_mod(),
+            )
+        };
+        let inspector_overlay = self.is_inspector_overlay(window);
+        if inspector_open && inspector_overlay {
+            return;
+        }
+        let inspector_docked_open = inspector_open && !inspector_overlay;
+        let current = self.current_focus_pane(active_view, inspector_docked_open, window, cx);
+        let next =
+            state::resolve_next_focus_pane(active_view, inspector_docked_open, current, forward);
+
+        if next != FocusPane::ModList {
+            self.clear_keyboard_nav(cx);
+        }
+
+        match next {
+            FocusPane::Sidebar => {
+                self.sidebar_toggle_focus.focus(window, cx);
+            }
+            FocusPane::Search => {
+                self.search_input.focus_handle(cx).focus(window, cx);
+            }
+            FocusPane::ModList => {
+                let target_index = self.app.update(cx, |app, cx| {
+                    let visible = app.visible_mod_ids_for_active_game();
+                    let next_id = state::sync_focused_mod(&visible, app.focused_mod_id.as_deref())
+                        .or_else(|| visible.first().cloned());
+                    let index = next_id
+                        .as_deref()
+                        .and_then(|id| visible.iter().position(|v| v == id));
+                    app.focused_mod_id = next_id;
+                    app.keyboard_nav_active = index.is_some();
+                    cx.notify();
+                    index
+                });
+                self.focus_handle.focus(window, cx);
+                if let Some(ix) = target_index {
+                    self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                }
+            }
+            FocusPane::Inspector => {
+                self.inspector_close_focus.focus(window, cx);
+            }
+            FocusPane::Home => {
+                let first_card = self
+                    .app
+                    .read(cx)
+                    .games()
+                    .first()
+                    .and_then(|g| self.home_card_focus.get(&g.id))
+                    .cloned();
+                if let Some(handle) = first_card {
+                    handle.focus(window, cx);
+                } else {
+                    self.focus_handle.focus(window, cx);
+                }
+            }
+            FocusPane::Settings => {
+                self.catalog_url_input.focus_handle(cx).focus(window, cx);
+            }
+        }
+    }
+
+    pub(super) fn dispatch_open_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_dialog_open(window, cx) || self.active_context_menu.is_some() {
+            return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        let target = {
+            let app = self.app.read(cx);
+            if app.active_view != WorkspaceView::Game
+                || (app.inspector_open
+                    && app.has_selected_mod()
+                    && self.is_inspector_overlay(window))
+            {
+                None
+            } else {
+                app.active_game().and_then(|game| {
+                    let focused_id = app.focused_mod_id.as_deref()?;
+                    let rows = app.filtered_mods(&game.id);
+                    let ix = rows.iter().position(|item| item.id == focused_id)?;
+                    Some((game.id.clone(), focused_id.to_string(), ix))
+                })
+            }
+        };
+        let Some((gid, mod_id, ix)) = target else {
+            cx.propagate();
+            return;
+        };
+        self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        let (list_bounds, scroll_y, row_height) = {
+            let state = self.list_scroll.0.borrow();
+            let list_bounds = state.base_handle.bounds();
+            let scroll_y = state.base_handle.offset().y;
+            let row_height = state
+                .last_item_size
+                .map(|s| s.item.height)
+                .unwrap_or(mod_list::MOD_ROW_HEIGHT);
+            (list_bounds, scroll_y, row_height)
+        };
+        let anchor = mod_list::resolve_mod_row_menu_anchor(list_bounds, scroll_y, row_height, ix);
+        let items = mod_list::build_mod_context_menu(cx.entity(), gid, mod_id, cx);
+        self.open_context_menu(anchor, items, window, cx);
     }
 
     pub fn sync_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {

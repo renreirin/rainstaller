@@ -32,6 +32,9 @@ gpui_kit::actions!(
         ModListPageDown,
         ModListToggle,
         ModListInspect,
+        FocusNextPane,
+        FocusPrevPane,
+        OpenContextMenu,
     ]
 );
 
@@ -123,6 +126,22 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new(
             "enter",
             ModListInspect,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new("f6", FocusNextPane, Some("Rainstaller && !FlyoutMenu")),
+        KeyBinding::new(
+            "shift-f6",
+            FocusPrevPane,
+            Some("Rainstaller && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "shift-f10",
+            OpenContextMenu,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "menu",
+            OpenContextMenu,
             Some("Rainstaller && !Input && !FlyoutMenu"),
         ),
     ]);
@@ -333,4 +352,40 @@ pub fn resolve_mod_list_nav_key(
         mod_id,
         index: next_ix,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusPane {
+    Sidebar,
+    Search,
+    ModList,
+    Inspector,
+    Home,
+    Settings,
+}
+
+pub fn resolve_next_focus_pane(
+    view: WorkspaceView,
+    inspector_docked_open: bool,
+    current: Option<FocusPane>,
+    forward: bool,
+) -> FocusPane {
+    let ring: &[FocusPane] = match view {
+        WorkspaceView::Game if inspector_docked_open => &[
+            FocusPane::Sidebar,
+            FocusPane::Search,
+            FocusPane::ModList,
+            FocusPane::Inspector,
+        ],
+        WorkspaceView::Game => &[FocusPane::Sidebar, FocusPane::Search, FocusPane::ModList],
+        WorkspaceView::Home => &[FocusPane::Sidebar, FocusPane::Home],
+        WorkspaceView::Settings => &[FocusPane::Sidebar, FocusPane::Settings],
+    };
+
+    match current.and_then(|pane| ring.iter().position(|&candidate| candidate == pane)) {
+        Some(ix) if forward => ring[(ix + 1) % ring.len()],
+        Some(ix) => ring[(ix + ring.len() - 1) % ring.len()],
+        None if forward => ring[0],
+        None => ring[ring.len() - 1],
+    }
 }

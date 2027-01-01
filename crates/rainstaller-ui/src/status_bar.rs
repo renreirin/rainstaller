@@ -1,8 +1,10 @@
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Entity, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Bounds, BoxShadow, Entity, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
-    base::Button as BaseButton,
+    base::{Button as BaseButton, ElementExt as _},
     component::{Icon, h_flex},
     div, point,
     prelude::FluentBuilder as _,
@@ -13,7 +15,9 @@ use rainstaller_core::{APP_VERSION, AppUpdateStatus, CatalogSource};
 use crate::{
     controls::{self, StateTone},
     menus::{FlyoutItem, MenuEntry},
-    state::{AppModel, UpdateDialogMode, normalize_version_tag, should_show_update_pill},
+    state::{
+        AppModel, OpenContextMenu, UpdateDialogMode, normalize_version_tag, should_show_update_pill,
+    },
     theme,
     window::RainstallerWindow,
 };
@@ -167,6 +171,32 @@ pub(crate) fn status_bar_catalog_pill(
     }
 }
 
+fn build_update_pill_context_menu(
+    view: Entity<RainstallerWindow>,
+    version: String,
+) -> Vec<FlyoutItem> {
+    let open_view = view.clone();
+    vec![
+        FlyoutItem::Action(
+            MenuEntry::new("View")
+                .icon(IconName::ArrowDownToLine)
+                .on_click(move |_, cx| {
+                    open_view.update(cx, |this, cx| {
+                        this.open_update_dialog(UpdateDialogMode::Update, cx);
+                    });
+                }),
+        ),
+        FlyoutItem::Action(MenuEntry::new("Dismiss").icon(IconName::Close).on_click(
+            move |_, cx| {
+                let version = version.clone();
+                view.update(cx, |this, cx| {
+                    this.dismiss_update_version(version, cx);
+                });
+            },
+        )),
+    ]
+}
+
 pub fn render_status_bar(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
@@ -199,12 +229,15 @@ pub fn render_status_bar(
     let left_pill: AnyElement = if let Some(pill) = update_pill {
         let open_view = view.clone();
         let ctx_open_view = view.clone();
-        let ctx_dismiss_view = view.clone();
+        let key_open_view = view.clone();
         let dismiss_version = pill.version.clone();
+        let key_dismiss_version = pill.version.clone();
         let tip = pill.tooltip.clone();
         let aria = pill.tooltip.clone();
         let filled = pill.filled;
         let progress = pill.progress;
+        let pill_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+        let pill_bounds_action = Rc::clone(&pill_bounds);
 
         BaseButton::new("statusbar-update-pill")
             .accessibility_label(aria)
@@ -258,6 +291,19 @@ pub fn render_status_bar(
                     this.open_update_dialog(UpdateDialogMode::Update, cx);
                 });
             })
+            .on_action(move |_: &OpenContextMenu, window, cx| {
+                let anchor = pill_bounds_action
+                    .get()
+                    .map(|bounds| bounds.origin)
+                    .unwrap_or_else(|| point(px(16.0), window.viewport_size().height - px(28.0)));
+                let items = build_update_pill_context_menu(
+                    key_open_view.clone(),
+                    key_dismiss_version.clone(),
+                );
+                key_open_view.update(cx, |this, cx| {
+                    this.open_keyboard_context_menu(anchor, items, window, cx);
+                });
+            })
             .child(
                 Icon::new(IconName::ArrowDownToLine)
                     .size(px(12.0))
@@ -266,31 +312,14 @@ pub fn render_status_bar(
             .child(pill.label)
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
-                let open_view = ctx_open_view.clone();
-                let dismiss_view = ctx_dismiss_view.clone();
-                let version = dismiss_version.clone();
-                let items = vec![
-                    FlyoutItem::Action(
-                        MenuEntry::new("View")
-                            .icon(IconName::ArrowDownToLine)
-                            .on_click(move |_, cx| {
-                                open_view.update(cx, |this, cx| {
-                                    this.open_update_dialog(UpdateDialogMode::Update, cx);
-                                });
-                            }),
-                    ),
-                    FlyoutItem::Action(MenuEntry::new("Dismiss").icon(IconName::Close).on_click(
-                        move |_, cx| {
-                            let version = version.clone();
-                            dismiss_view.update(cx, |this, cx| {
-                                this.dismiss_update_version(version, cx);
-                            });
-                        },
-                    )),
-                ];
+                let items =
+                    build_update_pill_context_menu(ctx_open_view.clone(), dismiss_version.clone());
                 ctx_open_view.update(cx, |this, cx| {
                     this.open_context_menu(event.position, items, window, cx);
                 });
+            })
+            .on_prepaint(move |bounds, _, _| {
+                pill_bounds.set(Some(bounds));
             })
             .into_any_element()
     } else {

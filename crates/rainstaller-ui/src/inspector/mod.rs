@@ -566,6 +566,7 @@ pub fn render_inspector(
                 .opacity(progress)
                 .child(
                     v_flex()
+                        .track_focus(overlay_focus)
                         .w(INSPECTOR_WIDTH)
                         .flex_shrink_0()
                         .h_full()
