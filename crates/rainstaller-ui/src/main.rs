@@ -4,6 +4,7 @@ mod action_dialog;
 mod bridge;
 mod caption;
 mod controls;
+mod diagnostics;
 mod game_header;
 mod home;
 mod inspector;
@@ -27,8 +28,8 @@ mod window;
 use std::borrow::Cow;
 
 use gpui_kit::{
-    AppContext as _, AssetSource, Bounds, Result, SharedString, TaskExt as _, WindowBounds,
-    WindowOptions, component::TitleBar, point, px, size,
+    AppContext as _, AssetSource, Bounds, Result, SharedString, WindowBounds, WindowOptions,
+    component::TitleBar, point, px, size,
 };
 use rainstaller_core::{
     CoreEngine, WorkArea, validate_physical_rect, validate_window_bounds,
@@ -112,6 +113,7 @@ where
 }
 
 fn main() -> anyhow::Result<()> {
+    diagnostics::install_panic_hook();
     let launched_after_update = has_updated_cli_flag(std::env::args());
     let app = gpui_kit::application().with_assets(AppAssets);
     app.run(move |cx| {
@@ -124,7 +126,10 @@ fn main() -> anyhow::Result<()> {
         let engine = match CoreEngine::new_default() {
             Ok(engine) => engine,
             Err(err) => {
-                eprintln!("Rainstaller failed to initialize core engine: {err}");
+                diagnostics::report_fatal_startup_error(
+                    "Failed to initialize core engine",
+                    &err.to_string(),
+                );
                 cx.quit();
                 return;
             }
@@ -208,7 +213,7 @@ fn main() -> anyhow::Result<()> {
             ..TitleBar::window_options()
         };
 
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 RainstallerWindow::new(
                     engine,
@@ -219,8 +224,17 @@ fn main() -> anyhow::Result<()> {
                     cx,
                 )
             })
+        });
+        cx.spawn(async move |cx| {
+            if let Err(err) = open_task.await {
+                diagnostics::report_fatal_startup_error(
+                    "Failed to open main window",
+                    &err.to_string(),
+                );
+                let _ = cx.update(|cx| cx.quit());
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     });
 
     Ok(())
