@@ -173,6 +173,7 @@ pub struct GameFolderInfo {
     pub override_path: Option<PathBuf>,
     pub detected: Option<DetectResult>,
     pub override_verified: bool,
+    pub config_dir: Option<PathBuf>,
 }
 
 impl GameFolderInfo {

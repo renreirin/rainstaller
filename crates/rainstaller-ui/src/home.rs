@@ -765,6 +765,7 @@ mod tests {
                 override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
                 detected: None,
                 override_verified: true,
+                config_dir: None,
             },
         );
         assert!(!compute_home_attention(&model).needs_attention());
@@ -776,6 +777,7 @@ mod tests {
                 override_path: Some(PathBuf::from(r"D:\Missing\GTFO")),
                 detected: None,
                 override_verified: false,
+                config_dir: None,
             },
         );
         let attn = compute_home_attention(&model);
@@ -799,6 +801,7 @@ mod tests {
                 override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
                 detected: None,
                 override_verified: true,
+                config_dir: None,
             },
         );
         gs.mods.insert(
@@ -832,6 +835,7 @@ mod tests {
                 override_path: Some(PathBuf::from(r"D:\Missing\GTFO")),
                 detected: None,
                 override_verified: false,
+                config_dir: None,
             },
         );
         let attn = compute_home_attention(&model);
@@ -900,6 +904,7 @@ mod tests {
                     override_path: Some(PathBuf::from(format!(r"D:\Games\{gid}"))),
                     detected: None,
                     override_verified: true,
+                    config_dir: None,
                 },
             );
         }
@@ -941,6 +946,7 @@ mod tests {
                 override_path: Some(PathBuf::from(r"D:\Missing\ror2")),
                 detected: None,
                 override_verified: false,
+                config_dir: None,
             },
         );
         assert_eq!(

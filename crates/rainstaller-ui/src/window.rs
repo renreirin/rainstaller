@@ -35,9 +35,10 @@ use crate::{
         self, APP_KEY_CONTEXT, AppModel, DismissOverlay, FocusSearch, GameFolderInfo,
         GlobalShortcutInput, ModListDown, ModListEnd, ModListHome, ModListInspect, ModListNavKey,
         ModListPageDown, ModListPageUp, ModListToggle, ModListUp, ModRowKeyInput, OpenHome,
-        OpenSettings, OpsModel, PlayActiveGame, QuickSearch, RefreshCatalog, SelectGame1,
-        SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7, SelectGame8,
-        SelectGame9, ToggleSidebar, UpdateDialogMode, UpdatedLaunchOutcome, WorkspaceView,
+        OpenSettings, OpsModel, PasteLoadout, PlayActiveGame, QuickSearch, RefreshCatalog,
+        SelectGame1, SelectGame2, SelectGame3, SelectGame4, SelectGame5, SelectGame6, SelectGame7,
+        SelectGame8, SelectGame9, ToggleSidebar, UpdateDialogMode, UpdatedLaunchOutcome,
+        WorkspaceView,
     },
     status_bar,
     theme::{self, BackdropMode, ThemePreference},
@@ -103,15 +104,24 @@ async fn fetch_game_snapshot(
     } else {
         false
     };
-    let folder = GameFolderInfo {
+    let mut folder = GameFolderInfo {
         override_path,
         detected,
         override_verified,
+        config_dir: None,
     };
-    match engine.get_game_state(game_id).await {
-        Ok(state) => (folder, Some(state), None),
-        Err(err) => (folder, None, Some(err)),
+    let (state, err) = match engine.get_game_state(game_id).await {
+        Ok(state) => (Some(state), None),
+        Err(err) => (None, Some(err)),
+    };
+    if folder.is_verified()
+        && let Some(active_dir) = folder.active_path().map(std::path::Path::to_path_buf)
+    {
+        folder.config_dir = engine
+            .resolve_game_config_dir(game_id, active_dir, state.clone())
+            .await;
     }
+    (folder, state, err)
 }
 
 fn cleared_mods_message(count: usize, prefix: &str) -> String {
@@ -1122,6 +1132,9 @@ impl Render for RainstallerWindow {
             }))
             .on_action(cx.listener(|this, _: &QuickSearch, window, cx| {
                 this.dispatch_global_shortcut(GlobalShortcutInput::SlashSearch, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PasteLoadout, window, cx| {
+                this.dispatch_global_shortcut(GlobalShortcutInput::PasteLoadout, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHome, window, cx| {
                 this.dispatch_global_shortcut(GlobalShortcutInput::CtrlZero, window, cx);

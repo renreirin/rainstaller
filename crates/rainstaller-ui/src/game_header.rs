@@ -119,6 +119,7 @@ pub(crate) enum OverflowMenuEntry {
         disabled: bool,
     },
     Separator,
+    OpenConfigFolder,
     CopyLoadout {
         disabled: bool,
     },
@@ -134,6 +135,7 @@ pub(crate) enum OverflowMenuEntry {
 pub(crate) fn overflow_menu_entries(
     has_game: bool,
     catalog_loading: bool,
+    has_config_dir: bool,
     copy_loadout_disabled: bool,
     import_loadout_disabled: bool,
     vanilla_action: Option<VanillaAction>,
@@ -144,6 +146,10 @@ pub(crate) fn overflow_menu_entries(
     }];
     if has_game {
         entries.push(OverflowMenuEntry::Separator);
+        if has_config_dir {
+            entries.push(OverflowMenuEntry::OpenConfigFolder);
+            entries.push(OverflowMenuEntry::Separator);
+        }
         entries.push(OverflowMenuEntry::CopyLoadout {
             disabled: copy_loadout_disabled,
         });
@@ -169,6 +175,7 @@ pub(crate) struct GameContextMenuInput {
     pub cancelling_update_all: bool,
     pub has_folder_path: bool,
     pub folder_verified: bool,
+    pub has_config_dir: bool,
     pub game_busy: bool,
     pub is_launching: bool,
     pub game_locked: bool,
@@ -192,6 +199,7 @@ pub(crate) enum GameContextMenuEntry {
     OpenFolder {
         disabled: bool,
     },
+    OpenConfigFolder,
     ChangeFolder {
         has_path: bool,
         disabled: bool,
@@ -228,6 +236,9 @@ pub(crate) fn game_context_menu_entries(input: &GameContextMenuInput) -> Vec<Gam
     entries.push(GameContextMenuEntry::OpenFolder {
         disabled: !input.folder_verified,
     });
+    if input.has_config_dir {
+        entries.push(GameContextMenuEntry::OpenConfigFolder);
+    }
     entries.push(GameContextMenuEntry::ChangeFolder {
         has_path: input.has_folder_path,
         disabled: input.game_locked,
@@ -260,13 +271,14 @@ pub(crate) fn build_game_context_menu(
     game_id: String,
     cx: &App,
 ) -> Vec<FlyoutItem> {
-    let (input, active_path) = {
+    let (input, active_path, config_dir) = {
         let win = view.read(cx);
         let app = win.app.read(cx);
         let ops = win.ops.read(cx);
         let folder = app.folder_info(&game_id);
         let active_path = folder.active_path().map(Path::to_path_buf);
         let folder_verified = active_path.is_some() && folder.is_verified();
+        let config_dir = folder_verified.then(|| folder.config_dir.clone()).flatten();
         let counts = app.counts_for_game(&game_id);
         let enabled_catalog_mods = app.enabled_catalog_mod_count(&game_id);
         let snapshot_count = app.vanilla_snapshot_count(&game_id);
@@ -277,13 +289,14 @@ pub(crate) fn build_game_context_menu(
             cancelling_update_all: ops.is_cancelling_update_all(&game_id),
             has_folder_path: active_path.is_some(),
             folder_verified,
+            has_config_dir: config_dir.is_some(),
             game_busy: ops.has_active_game_op(&game_id),
             is_launching: ops.is_launching(&game_id),
             game_locked: ops.is_game_locked(&game_id),
             enabled_catalog_mods,
             vanilla_action: vanilla_button_action(counts.enabled, snapshot_count),
         };
-        (input, active_path)
+        (input, active_path, config_dir)
     };
 
     let mut items = Vec::new();
@@ -336,6 +349,19 @@ pub(crate) fn build_game_context_menu(
                     MenuEntry::new("Open game folder")
                         .icon(IconName::ExternalLink)
                         .disabled(disabled)
+                        .on_click(move |_, cx| {
+                            if let Some(path) = path.clone() {
+                                v.update(cx, |this, cx| this.open_folder(path, cx));
+                            }
+                        }),
+                )
+            }
+            GameContextMenuEntry::OpenConfigFolder => {
+                let v = view.clone();
+                let path = config_dir.clone();
+                FlyoutItem::Action(
+                    MenuEntry::new("Open config folder")
+                        .icon(IconName::FolderOpen)
                         .on_click(move |_, cx| {
                             if let Some(path) = path.clone() {
                                 v.update(cx, |this, cx| this.open_folder(path, cx));
@@ -515,6 +541,7 @@ pub fn render_game_header(
     };
     let active_path = folder.active_path().map(Path::to_path_buf);
     let is_verified = active_path.is_some() && folder.is_verified();
+    let config_dir = is_verified.then(|| folder.config_dir.clone()).flatten();
     let has_banner = catalog_error.is_some()
         || (matches!(catalog_source, CatalogSource::Cache | CatalogSource::None)
             && offline_error.is_some())
@@ -581,6 +608,7 @@ pub fn render_game_header(
     let overflow_entries = overflow_menu_entries(
         game_id.is_some(),
         catalog_loading,
+        config_dir.is_some(),
         copy_loadout_disabled,
         import_loadout_disabled,
         vanilla_action.as_ref().map(|(_, a)| *a),
@@ -751,6 +779,38 @@ pub fn render_game_header(
                                         this.pick_game_folder(gid, window, cx);
                                     });
                                 }),
+                            )
+                            .when_some(
+                                (!compact).then(|| config_dir.clone()).flatten(),
+                                |this, cfg_path| {
+                                    let cfg_view = view.clone();
+                                    let cfg_tip =
+                                        format!("Open config folder: {}", cfg_path.display());
+                                    this.child(
+                                        controls::button_small_motion(
+                                            SharedString::from(format!("config-folder-{gid}")),
+                                            "",
+                                            Some(IconName::FolderOpen),
+                                            SharedString::from(format!("hdr-config-folder-{gid}")),
+                                            Tone::Ghost,
+                                            false,
+                                            false,
+                                            &p,
+                                        )
+                                        .accessibility_label("Open config folder")
+                                        .tooltip(move |window, cx| {
+                                            controls::tooltip(cfg_tip.clone(), window, cx)
+                                        })
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                let path = cfg_path.clone();
+                                                cfg_view.update(cx, |this, cx| {
+                                                    this.open_folder(path, cx);
+                                                });
+                                            },
+                                        ),
+                                    )
+                                },
                             ),
                     )
                 }),
@@ -890,6 +950,8 @@ pub fn render_game_header(
                 .when(compact, |this| {
                     let overflow_entries = overflow_entries.clone();
                     let overflow_gid = game_id.clone();
+                    let overflow_cfg_dir = config_dir.clone();
+                    let overflow_cfg_view = view.clone();
                     let refresh_view = refresh_view.clone();
                     let copy_loadout_view = copy_loadout_view.clone();
                     let import_loadout_view = import_loadout_view.clone();
@@ -930,6 +992,21 @@ pub fn render_game_header(
                                         )
                                     }
                                     OverflowMenuEntry::Separator => FlyoutItem::Separator,
+                                    OverflowMenuEntry::OpenConfigFolder => {
+                                        let path = overflow_cfg_dir.clone();
+                                        let cfg_view = overflow_cfg_view.clone();
+                                        FlyoutItem::Action(
+                                            MenuEntry::new("Open config folder")
+                                                .icon(IconName::FolderOpen)
+                                                .on_click(move |_, cx| {
+                                                    if let Some(path) = path.clone() {
+                                                        cfg_view.update(cx, |this, cx| {
+                                                            this.open_folder(path, cx);
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    }
                                     OverflowMenuEntry::CopyLoadout { disabled } => {
                                         let copy_gid = overflow_gid.clone();
                                         let copy_view = copy_loadout_view.clone();
@@ -1388,6 +1465,7 @@ mod tests {
             false,
             false,
             false,
+            false,
             Some(VanillaAction::DisableAll),
             false,
         );
@@ -1406,7 +1484,7 @@ mod tests {
             ]
         );
 
-        let no_vanilla = overflow_menu_entries(true, true, true, true, None, true);
+        let no_vanilla = overflow_menu_entries(true, true, false, true, true, None, true);
         assert_eq!(
             no_vanilla,
             vec![
@@ -1419,6 +1497,7 @@ mod tests {
 
         let restore = overflow_menu_entries(
             true,
+            false,
             false,
             true,
             false,
@@ -1434,7 +1513,7 @@ mod tests {
         );
 
         assert_eq!(
-            overflow_menu_entries(false, false, true, true, None, false),
+            overflow_menu_entries(false, false, false, true, true, None, false),
             vec![OverflowMenuEntry::Refresh { disabled: false }]
         );
     }
@@ -1448,6 +1527,7 @@ mod tests {
             cancelling_update_all: false,
             has_folder_path: true,
             folder_verified: true,
+            has_config_dir: false,
             game_busy: false,
             is_launching: false,
             game_locked: false,
@@ -1485,6 +1565,7 @@ mod tests {
             cancelling_update_all: false,
             has_folder_path: true,
             folder_verified: true,
+            has_config_dir: false,
             game_busy: true,
             is_launching: false,
             game_locked: true,
@@ -1519,6 +1600,7 @@ mod tests {
             cancelling_update_all: true,
             has_folder_path: true,
             folder_verified: true,
+            has_config_dir: false,
             game_busy: true,
             is_launching: false,
             game_locked: true,
@@ -1534,6 +1616,7 @@ mod tests {
             cancelling_update_all: false,
             has_folder_path: false,
             folder_verified: false,
+            has_config_dir: false,
             game_busy: false,
             is_launching: false,
             game_locked: false,
@@ -1563,6 +1646,7 @@ mod tests {
             cancelling_update_all: false,
             has_folder_path: true,
             folder_verified: true,
+            has_config_dir: false,
             game_busy: false,
             is_launching: false,
             game_locked: false,
@@ -1576,5 +1660,52 @@ mod tests {
                 disabled: false,
             })
         );
+    }
+
+    #[test]
+    fn config_folder_entry_appears_in_context_and_overflow_menus_only_when_present() {
+        let with_cfg = game_context_menu_entries(&GameContextMenuInput {
+            can_play: true,
+            updates: 0,
+            updating_all: false,
+            cancelling_update_all: false,
+            has_folder_path: true,
+            folder_verified: true,
+            has_config_dir: true,
+            game_busy: false,
+            is_launching: false,
+            game_locked: false,
+            enabled_catalog_mods: 1,
+            vanilla_action: None,
+        });
+        let open_pos = with_cfg
+            .iter()
+            .position(|e| matches!(e, GameContextMenuEntry::OpenFolder { .. }))
+            .expect("OpenFolder present");
+        assert_eq!(
+            with_cfg.get(open_pos + 1),
+            Some(&GameContextMenuEntry::OpenConfigFolder)
+        );
+
+        let without_cfg = game_context_menu_entries(&GameContextMenuInput {
+            can_play: true,
+            updates: 0,
+            updating_all: false,
+            cancelling_update_all: false,
+            has_folder_path: true,
+            folder_verified: true,
+            has_config_dir: false,
+            game_busy: false,
+            is_launching: false,
+            game_locked: false,
+            enabled_catalog_mods: 1,
+            vanilla_action: None,
+        });
+        assert!(!without_cfg.contains(&GameContextMenuEntry::OpenConfigFolder));
+
+        let overflow_with = overflow_menu_entries(true, false, true, false, false, None, false);
+        assert!(overflow_with.contains(&OverflowMenuEntry::OpenConfigFolder));
+        let overflow_without = overflow_menu_entries(true, false, false, false, false, None, false);
+        assert!(!overflow_without.contains(&OverflowMenuEntry::OpenConfigFolder));
     }
 }

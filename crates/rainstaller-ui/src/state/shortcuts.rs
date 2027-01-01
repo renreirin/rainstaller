@@ -10,6 +10,7 @@ gpui_kit::actions!(
         OpenSettings,
         FocusSearch,
         QuickSearch,
+        PasteLoadout,
         DismissOverlay,
         ToggleSidebar,
         OpenHome,
@@ -48,6 +49,16 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new(
             "/",
             QuickSearch,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "ctrl-v",
+            PasteLoadout,
+            Some("Rainstaller && !Input && !FlyoutMenu"),
+        ),
+        KeyBinding::new(
+            "cmd-v",
+            PasteLoadout,
             Some("Rainstaller && !Input && !FlyoutMenu"),
         ),
         KeyBinding::new("escape", DismissOverlay, Some(APP_KEY_CONTEXT)),
@@ -120,6 +131,7 @@ pub fn bind_app_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalShortcutInput {
     SlashSearch,
+    PasteLoadout,
     CtrlZero,
     CtrlDigit(usize),
     PlayGame,
@@ -128,6 +140,7 @@ pub enum GlobalShortcutInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GlobalShortcutAction {
     FocusSearch,
+    PasteLoadout,
     OpenHome,
     SelectGame(String),
     PlayGame(String),
@@ -149,6 +162,13 @@ pub fn resolve_global_shortcut(
         GlobalShortcutInput::SlashSearch => {
             if active_view == WorkspaceView::Game && !search_focused {
                 Some(GlobalShortcutAction::FocusSearch)
+            } else {
+                None
+            }
+        }
+        GlobalShortcutInput::PasteLoadout => {
+            if matches!(active_view, WorkspaceView::Home | WorkspaceView::Game) && !search_focused {
+                Some(GlobalShortcutAction::PasteLoadout)
             } else {
                 None
             }

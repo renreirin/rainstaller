@@ -188,6 +188,29 @@ pub fn encode_loadout(game_id: &str, mod_ids: &[String]) -> Result<String> {
     Ok(encoded)
 }
 
+/// Fast clipboard check: strips ASCII whitespace while scanning at most `MAX_ENCODED_CHARS`
+/// non-whitespace ASCII characters and returns `true` if the cleaned text begins with `LOADOUT_PREFIX`.
+pub fn looks_like_loadout_code(input: &str) -> bool {
+    let prefix = LOADOUT_PREFIX.as_bytes();
+    let mut non_ws = 0usize;
+    for ch in input.chars() {
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if !ch.is_ascii() {
+            return false;
+        }
+        non_ws += 1;
+        if non_ws > MAX_ENCODED_CHARS {
+            return false;
+        }
+        if non_ws <= prefix.len() && ch as u8 != prefix[non_ws - 1] {
+            return false;
+        }
+    }
+    non_ws >= prefix.len()
+}
+
 /// Decodes and validates a `RAIN1-...` loadout share code.
 pub fn decode_loadout(raw: &str) -> Result<LoadoutCode> {
     let mut cleaned = String::with_capacity(raw.len().min(MAX_ENCODED_CHARS));
@@ -1576,5 +1599,35 @@ mod tests {
         assert!(reason.contains("unsupported install strategy custom-v2"));
         assert!(!reason.contains('"'), "unexpected quotes in: {reason}");
         assert!(reason.contains("requires Rainstaller >= 9.0.0"));
+    }
+
+    #[test]
+    fn looks_like_loadout_code_detects_prefix_whitespace_and_rejects_invalid() {
+        assert!(looks_like_loadout_code("RAIN1-abc123"));
+        assert!(looks_like_loadout_code("RAIN1-"));
+        assert!(looks_like_loadout_code("  \r\n\tRAIN1-\n  abc \t 123\r\n"));
+        assert!(looks_like_loadout_code("R A I N 1 - abc"));
+
+        assert!(!looks_like_loadout_code(""));
+        assert!(!looks_like_loadout_code("   \r\n\t  "));
+        assert!(!looks_like_loadout_code("RAIN1"));
+        assert!(!looks_like_loadout_code("rain1-abc123"));
+        assert!(!looks_like_loadout_code("hello world"));
+        assert!(!looks_like_loadout_code("https://example.com/RAIN1-abc"));
+        assert!(!looks_like_loadout_code("RAIN1-abc✓"));
+
+        let exact_max = format!(
+            "{LOADOUT_PREFIX}{}",
+            "A".repeat(MAX_ENCODED_CHARS - LOADOUT_PREFIX.len())
+        );
+        assert!(looks_like_loadout_code(&exact_max));
+        let exact_max_with_ws = format!("  \n{exact_max}\r\n  ");
+        assert!(looks_like_loadout_code(&exact_max_with_ws));
+
+        let oversized = format!(
+            "{LOADOUT_PREFIX}{}",
+            "A".repeat(MAX_ENCODED_CHARS - LOADOUT_PREFIX.len() + 1)
+        );
+        assert!(!looks_like_loadout_code(&oversized));
     }
 }

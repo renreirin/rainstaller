@@ -14,6 +14,213 @@ pub enum LaunchOutcome {
     SteamFallback,
 }
 
+/// Result of attempting to open a mod config file via OS file association or Explorer fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenConfigOutcome {
+    Opened,
+    Revealed,
+}
+
+const SAFE_CONFIG_EXTENSIONS: &[&str] = &[
+    "cfg",
+    "ini",
+    "json",
+    "jsonc",
+    "toml",
+    "yaml",
+    "yml",
+    "xml",
+    "txt",
+    "log",
+    "properties",
+];
+
+/// Returns `true` only when the final extension of `rel_path` matches the strict config allowlist.
+pub fn is_safe_config_extension(rel_path: &str) -> bool {
+    if rel_path.is_empty() || rel_path.contains('\0') {
+        return false;
+    }
+    let file_name = rel_path.rsplit(['/', '\\']).next().unwrap_or("");
+    if file_name.is_empty() || file_name.ends_with(['.', ' ']) {
+        return false;
+    }
+    let Some(ext) = Path::new(file_name).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let lower = ext.to_ascii_lowercase();
+    SAFE_CONFIG_EXTENSIONS.contains(&lower.as_str())
+}
+
+/// Extracts the longest non-empty relative directory prefix before any glob wildcard segment
+/// (`*`, `?`, `[`), rejecting traversal (`..`), leading slashes, NUL bytes, and drive/colon syntax.
+pub fn static_dir_prefix_from_glob(glob: &str) -> Option<String> {
+    let trimmed = glob.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut prefix_segments = Vec::new();
+    let mut hit_wildcard = false;
+    for seg in trimmed.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        if !hit_wildcard {
+            if seg.contains(['*', '?', '[']) {
+                hit_wildcard = true;
+            } else {
+                prefix_segments.push(seg);
+            }
+        }
+    }
+    if prefix_segments.is_empty() {
+        None
+    } else {
+        Some(prefix_segments.join("/"))
+    }
+}
+
+/// Validates that `game_dir` is an existing directory and `rel_path` resolves to an existing
+/// regular file contained within canonical `game_dir`.
+pub fn resolve_contained_file_sync(game_dir: &Path, rel_path: &str) -> Result<PathBuf> {
+    if is_blank_path(game_dir) {
+        return Err(AppError::InvalidInput("game folder path is empty".into()));
+    }
+    let dir_meta = fs::metadata(game_dir).map_err(|err| map_io_error(err, game_dir))?;
+    if !dir_meta.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "{} is not a directory",
+            game_dir.display()
+        )));
+    }
+
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.starts_with(['/', '\\']) {
+        return Err(AppError::InvalidInput(format!(
+            "invalid relative file path {rel_path:?}"
+        )));
+    }
+
+    let base_dir = clean_dir_for_launch(game_dir);
+    let mut file_path = base_dir.clone();
+    let mut pushed = false;
+    for seg in trimmed.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return Err(AppError::InvalidInput(format!(
+                "unsafe relative file path {rel_path:?}"
+            )));
+        }
+        file_path.push(seg);
+        pushed = true;
+    }
+    if !pushed || file_path == base_dir {
+        return Err(AppError::InvalidInput(format!(
+            "invalid relative file path {rel_path:?}"
+        )));
+    }
+
+    let file_meta = fs::metadata(&file_path).map_err(|err| map_io_error(err, &file_path))?;
+    if !file_meta.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "{} is not a regular file",
+            file_path.display()
+        )));
+    }
+
+    let canon_dir = fs::canonicalize(game_dir).map_err(|err| map_io_error(err, game_dir))?;
+    let canon_file = fs::canonicalize(&file_path).map_err(|err| map_io_error(err, &file_path))?;
+    if !canon_file.starts_with(&canon_dir) {
+        return Err(AppError::InvalidInput(format!(
+            "file {rel_path:?} escapes game folder"
+        )));
+    }
+
+    Ok(file_path)
+}
+
+fn resolve_contained_dir_sync(
+    clean_game_dir: &Path,
+    canon_game_dir: &Path,
+    rel_dir: &str,
+) -> Option<PathBuf> {
+    let mut candidate = clean_game_dir.to_path_buf();
+    let mut pushed = false;
+    for seg in rel_dir.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') || seg.contains('\0') {
+            return None;
+        }
+        candidate.push(seg);
+        pushed = true;
+    }
+    if !pushed {
+        return None;
+    }
+    if !fs::metadata(&candidate).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let canon_candidate = fs::canonicalize(&candidate).ok()?;
+    if canon_candidate.starts_with(canon_game_dir) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Probes the best existing mod config directory inside `game_dir` in priority order:
+/// 1. `<game_dir>/BepInEx/config`
+/// 2. Parent directory of the first existing on-disk preserved `DeployedFile`
+/// 3. First existing static directory prefix from `catalog_preserve_globs`
+pub fn resolve_game_config_dir_sync(
+    game_dir: &Path,
+    deployed_preserved_rel_paths: &[&str],
+    catalog_preserve_globs: &[&str],
+) -> Option<PathBuf> {
+    if is_blank_path(game_dir) || !fs::metadata(game_dir).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let canon_game_dir = fs::canonicalize(game_dir).ok()?;
+    let clean_game_dir = clean_dir_for_launch(game_dir);
+
+    if let Some(dir) =
+        resolve_contained_dir_sync(&clean_game_dir, &canon_game_dir, "BepInEx/config")
+    {
+        return Some(dir);
+    }
+
+    for rel_path in deployed_preserved_rel_paths {
+        let Ok(file_path) = resolve_contained_file_sync(game_dir, rel_path) else {
+            continue;
+        };
+        let Some(parent) = file_path.parent() else {
+            continue;
+        };
+        if fs::metadata(parent).is_ok_and(|m| m.is_dir())
+            && fs::canonicalize(parent).is_ok_and(|c| c.starts_with(&canon_game_dir))
+        {
+            return Some(parent.to_path_buf());
+        }
+    }
+
+    for glob in catalog_preserve_globs {
+        let Some(prefix) = static_dir_prefix_from_glob(glob) else {
+            continue;
+        };
+        if let Some(dir) = resolve_contained_dir_sync(&clean_game_dir, &canon_game_dir, &prefix) {
+            return Some(dir);
+        }
+    }
+
+    None
+}
+
 fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
@@ -167,6 +374,31 @@ pub async fn open_folder(path: PathBuf) -> Result<()> {
     .await?
 }
 
+/// Validates containment of `rel_path` inside `game_dir` and reveals it in File Explorer.
+pub async fn reveal_in_explorer(game_dir: PathBuf, rel_path: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let file_path = resolve_contained_file_sync(&game_dir, &rel_path)?;
+        reveal_in_explorer_os(&file_path)
+    })
+    .await?
+}
+
+/// Validates containment of `rel_path` inside `game_dir` and opens it with the OS default handler
+/// when its extension is on the safe config allowlist; otherwise reveals it in File Explorer.
+pub async fn open_config_file(game_dir: PathBuf, rel_path: String) -> Result<OpenConfigOutcome> {
+    tokio::task::spawn_blocking(move || {
+        let file_path = resolve_contained_file_sync(&game_dir, &rel_path)?;
+        if is_safe_config_extension(&rel_path) {
+            open_file_os(&file_path)?;
+            Ok(OpenConfigOutcome::Opened)
+        } else {
+            reveal_in_explorer_os(&file_path)?;
+            Ok(OpenConfigOutcome::Revealed)
+        }
+    })
+    .await?
+}
+
 /// Returns the Steam installation path from the OS registry, or `None` if absent.
 pub async fn read_steam_registry_path() -> Result<Option<PathBuf>> {
     tokio::task::spawn_blocking(read_steam_registry_path_os).await?
@@ -219,6 +451,147 @@ fn open_folder_os(path: &Path) -> Result<()> {
 fn open_folder_os(_path: &Path) -> Result<()> {
     Err(AppError::InvalidInput(
         "open_folder is not supported on this OS".into(),
+    ))
+}
+
+#[cfg(windows)]
+struct ComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComGuard {
+    fn init_sta() -> Result<Self> {
+        use std::io;
+        use windows::Win32::{
+            Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK},
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+        };
+
+        // SAFETY: Initializes STA COM for the current blocking worker thread; `CoUninitialize` is
+        // called in `Drop` strictly when `S_OK` or `S_FALSE` is returned (never `RPC_E_CHANGED_MODE`).
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(AppError::Io(io::Error::other(format!(
+                "CoInitializeEx failed ({hr:?})"
+            ))))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            // SAFETY: Matches a prior `S_OK`/`S_FALSE` `CoInitializeEx` on this same thread.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(windows)]
+struct PidlGuard(*mut windows::Win32::UI::Shell::Common::ITEMIDLIST);
+
+#[cfg(windows)]
+impl Drop for PidlGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by `ILCreateFromPathW` and is freed once here.
+            unsafe { windows::Win32::UI::Shell::ILFree(Some(self.0.cast_const())) };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn reveal_in_explorer_os(path: &Path) -> Result<()> {
+    use std::{io, os::windows::ffi::OsStrExt};
+    use windows::{
+        Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems},
+        core::PCWSTR,
+    };
+
+    let _com = ComGuard::init_sta()?;
+    let clean = clean_windows_path(path);
+    let path_w: Vec<u16> = clean
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `path_w` is NUL-terminated UTF-16; returned PIDL is owned by `PidlGuard`.
+    let raw_pidl = unsafe { ILCreateFromPathW(PCWSTR(path_w.as_ptr())) };
+    if raw_pidl.is_null() {
+        return Err(AppError::Io(io::Error::other(format!(
+            "ILCreateFromPathW failed for {}",
+            clean.display()
+        ))));
+    }
+    let pidl = PidlGuard(raw_pidl);
+    // SAFETY: `pidl.0` is a valid non-null ITEMIDLIST; `apidl: None` (`cidl == 0`) opens the
+    // item's parent folder and selects the item itself.
+    unsafe { SHOpenFolderAndSelectItems(pidl.0.cast_const(), None, 0) }.map_err(|err| {
+        AppError::Io(io::Error::other(format!(
+            "SHOpenFolderAndSelectItems failed for {}: {err}",
+            clean.display()
+        )))
+    })?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer_os(_path: &Path) -> Result<()> {
+    Err(AppError::InvalidInput(
+        "reveal_in_explorer is not supported on this OS".into(),
+    ))
+}
+
+#[cfg(windows)]
+fn open_file_os(path: &Path) -> Result<()> {
+    use std::{io, os::windows::ffi::OsStrExt};
+    use windows::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::{PCWSTR, w},
+    };
+
+    let _com = ComGuard::init_sta()?;
+    let clean = clean_windows_path(path);
+    let path_w: Vec<u16> = clean
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `w!("open")` and `path_w` are NUL-terminated UTF-16 strings; optional args are null.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code <= 32 {
+        return Err(AppError::Io(io::Error::other(format!(
+            "failed to open file {} (ShellExecuteW code {code})",
+            clean.display()
+        ))));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_file_os(_path: &Path) -> Result<()> {
+    Err(AppError::InvalidInput(
+        "open_config_file is not supported on this OS".into(),
     ))
 }
 
@@ -622,5 +995,190 @@ mod tests {
                 "must not call steam:// for ({game_dir:?}, {exe:?})"
             );
         }
+    }
+
+    #[test]
+    fn safe_config_extension_allowlist_accepts_text_configs_and_rejects_executables() {
+        for safe in [
+            "BepInEx/config/mod.cfg",
+            "BepInEx/config/mod.CFG",
+            "settings.ini",
+            "config/data.json",
+            "config/data.jsonc",
+            "config/app.toml",
+            "config/a.yaml",
+            "config/b.yml",
+            "config/c.xml",
+            "notes.txt",
+            "BepInEx/LogOutput.log",
+            "mod.properties",
+            r"BepInEx\config\Mod.Json",
+        ] {
+            assert!(is_safe_config_extension(safe), "expected safe: {safe}");
+        }
+
+        for unsafe_path in [
+            "",
+            "   ",
+            ".cfg",
+            "noext",
+            "run.exe",
+            "mod.dll",
+            "script.bat",
+            "script.cmd",
+            "script.ps1",
+            "shortcut.lnk",
+            "script.vbs",
+            "tricky.cfg.exe",
+            "tricky.json.bat",
+            "BepInEx/config/mod.cfg ",
+            "BepInEx/config/mod.cfg.",
+        ] {
+            assert!(
+                !is_safe_config_extension(unsafe_path),
+                "expected unsafe: {unsafe_path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_dir_prefix_from_glob_extracts_prefix_and_rejects_unsafe_patterns() {
+        assert_eq!(
+            static_dir_prefix_from_glob("BepInEx/config/**"),
+            Some("BepInEx/config".to_string())
+        );
+        assert_eq!(
+            static_dir_prefix_from_glob("BepInEx/config/*.cfg"),
+            Some("BepInEx/config".to_string())
+        );
+        assert_eq!(
+            static_dir_prefix_from_glob(r"UserData\Config\mod_?.toml"),
+            Some("UserData/Config".to_string())
+        );
+        assert_eq!(
+            static_dir_prefix_from_glob("config/[ab].json"),
+            Some("config".to_string())
+        );
+        assert_eq!(
+            static_dir_prefix_from_glob("user/configs/"),
+            Some("user/configs".to_string())
+        );
+        assert_eq!(
+            static_dir_prefix_from_glob("BepInEx/config"),
+            Some("BepInEx/config".to_string())
+        );
+
+        for rejected in [
+            "",
+            "   ",
+            "*.cfg",
+            "**/config.json",
+            "../config/**",
+            "BepInEx/../secret/**",
+            "/BepInEx/config/**",
+            r"\BepInEx\config\**",
+            "C:/BepInEx/config/**",
+            "C:config/**",
+            "BepInEx/config\0/**",
+        ] {
+            assert_eq!(
+                static_dir_prefix_from_glob(rejected),
+                None,
+                "expected None for {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_contained_file_sync_accepts_inner_file_and_rejects_escapes() {
+        let outer = TempDir::new().expect("outer temp");
+        let game_dir = outer.path().join("Game");
+        let cfg_dir = game_dir.join("BepInEx").join("config");
+        std::fs::create_dir_all(&cfg_dir).expect("create config dir");
+        let cfg_file = cfg_dir.join("mod.cfg");
+        std::fs::write(&cfg_file, b"key=1").expect("write cfg");
+        let outside_file = outer.path().join("secret.cfg");
+        std::fs::write(&outside_file, b"secret").expect("write outside");
+
+        let resolved =
+            resolve_contained_file_sync(&game_dir, "BepInEx/config/mod.cfg").expect("inner file");
+        assert_eq!(
+            std::fs::canonicalize(&resolved).unwrap(),
+            std::fs::canonicalize(&cfg_file).unwrap()
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "BepInEx/config/mod.cfg\0",
+            "/BepInEx/config/mod.cfg",
+            r"\BepInEx\config\mod.cfg",
+            "../secret.cfg",
+            "BepInEx/../../secret.cfg",
+            "C:\\Windows\\win.ini",
+            "BepInEx/config", // directory, not regular file
+            "BepInEx/config/missing.cfg",
+        ] {
+            assert!(
+                resolve_contained_file_sync(&game_dir, bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_game_config_dir_sync_follows_priority_order() {
+        let dir = TempDir::new().expect("temp");
+        let game_dir = dir.path();
+
+        // None when nothing exists.
+        assert_eq!(
+            resolve_game_config_dir_sync(
+                game_dir,
+                &["custom/sub/mod.json"],
+                &["user/configs/**", "../escape/**"],
+            ),
+            None
+        );
+
+        // Priority 3: static directory prefix from catalog preserve globs.
+        let glob_dir = game_dir.join("user").join("configs");
+        std::fs::create_dir_all(&glob_dir).expect("create glob dir");
+        let res3 = resolve_game_config_dir_sync(
+            game_dir,
+            &["custom/sub/mod.json"],
+            &["missing/**", "user/configs/**"],
+        )
+        .expect("priority 3 match");
+        assert_eq!(
+            std::fs::canonicalize(&res3).unwrap(),
+            std::fs::canonicalize(&glob_dir).unwrap()
+        );
+
+        // Priority 2: parent dir of first existing on-disk preserved DeployedFile beats priority 3.
+        let deployed_dir = game_dir.join("custom").join("sub");
+        std::fs::create_dir_all(&deployed_dir).expect("create deployed dir");
+        std::fs::write(deployed_dir.join("mod.json"), b"{}").expect("write deployed cfg");
+        let res2 = resolve_game_config_dir_sync(
+            game_dir,
+            &["missing/x.cfg", "custom/sub/mod.json"],
+            &["user/configs/**"],
+        )
+        .expect("priority 2 match");
+        assert_eq!(
+            std::fs::canonicalize(&res2).unwrap(),
+            std::fs::canonicalize(&deployed_dir).unwrap()
+        );
+
+        // Priority 1: <game_dir>/BepInEx/config beats priority 2 and 3.
+        let bepinex_cfg = game_dir.join("BepInEx").join("config");
+        std::fs::create_dir_all(&bepinex_cfg).expect("create bepinex config dir");
+        let res1 =
+            resolve_game_config_dir_sync(game_dir, &["custom/sub/mod.json"], &["user/configs/**"])
+                .expect("priority 1 match");
+        assert_eq!(
+            std::fs::canonicalize(&res1).unwrap(),
+            std::fs::canonicalize(&bepinex_cfg).unwrap()
+        );
     }
 }

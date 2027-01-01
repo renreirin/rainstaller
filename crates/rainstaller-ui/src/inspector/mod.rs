@@ -1,6 +1,6 @@
 mod cards;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use gpui_kit::{
     AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
@@ -93,13 +93,27 @@ pub fn render_inspector(
     }
     let progress = presence.progress.clamp(0.0, 1.0);
 
-    let (item, op, game_locked, game_launching, dep_lookup, verify_result, app_update_status) = {
+    let (
+        item,
+        op,
+        game_dir,
+        game_locked,
+        game_launching,
+        dep_lookup,
+        verify_result,
+        app_update_status,
+    ) = {
         let app = app_entity.read(cx);
         let ops = ops_entity.read(cx);
         let game_id = app.selected_game_id.as_deref()?;
         let mod_id = app.selected_mod_id.as_deref()?;
         let merged = app.merged_mods(game_id);
         let item = merged.iter().find(|m| m.id == mod_id)?.clone();
+        let folder = app.folder_info(&item.game_id);
+        let game_dir = folder
+            .is_verified()
+            .then(|| folder.active_path().map(Path::to_path_buf))
+            .flatten();
         let op = ops.op_for_game(&item.game_id, &item.id).cloned();
         let game_locked = ops.is_game_locked(&item.game_id);
         let game_launching = ops.is_launching(&item.game_id);
@@ -120,6 +134,7 @@ pub fn render_inspector(
         (
             item,
             op,
+            game_dir,
             game_locked,
             game_launching,
             dep_lookup,
@@ -446,6 +461,7 @@ pub fn render_inspector(
         view: &view,
         item: &item,
         op,
+        game_dir: game_dir.as_deref(),
         dep_lookup: &dep_lookup,
         conflict_names: &conflict_names,
         game_locked,

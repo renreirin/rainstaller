@@ -131,6 +131,28 @@ impl RainstallerWindow {
         });
     }
 
+    pub fn try_paste_loadout_from_clipboard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loadout_apply_cancel.is_some() {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if !rainstaller_core::looks_like_loadout_code(&text) {
+            return;
+        }
+        let trimmed = text.trim().to_string();
+        self.open_import_loadout_dialog(window, cx);
+        self.loadout_code_input.update(cx, |input, cx| {
+            input.set_value(trimmed.clone(), window, cx);
+        });
+        self.on_loadout_input_changed(trimmed, cx);
+    }
+
     pub fn paste_loadout_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.loadout_apply_cancel.is_some()
             || self

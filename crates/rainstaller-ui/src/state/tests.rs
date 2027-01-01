@@ -511,6 +511,7 @@ fn ops_model_has_active_game_op_guards_play() {
             override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
             detected: None,
             override_verified: true,
+            config_dir: None,
         },
     );
     assert!(model.can_play_game("gtfo", &ops));
@@ -576,6 +577,7 @@ fn can_play_game_returns_false_while_launching_and_recovers_on_finish() {
             override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
             detected: None,
             override_verified: true,
+            config_dir: None,
         },
     );
     assert!(model.can_play_game("gtfo", &ops));
@@ -912,6 +914,7 @@ fn f5_only_plays_in_game_view_when_can_play_game() {
             override_path: Some(PathBuf::from(r"D:\Games\GTFO")),
             detected: None,
             override_verified: true,
+            config_dir: None,
         },
     );
     assert_eq!(
@@ -977,6 +980,62 @@ fn f5_only_plays_in_game_view_when_can_play_game() {
         ),
         None
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ctrl_v_loadout_paste_allowed_on_home_and_game_and_blocked_elsewhere() {
+    let (model, dir) = sample_model();
+    let games = model.games();
+
+    assert_eq!(
+        resolve_global_shortcut(
+            GlobalShortcutInput::PasteLoadout,
+            WorkspaceView::Home,
+            false,
+            false,
+            games,
+            None,
+            false,
+        ),
+        Some(GlobalShortcutAction::PasteLoadout)
+    );
+    assert_eq!(
+        resolve_global_shortcut(
+            GlobalShortcutInput::PasteLoadout,
+            WorkspaceView::Game,
+            false,
+            false,
+            games,
+            Some("gtfo"),
+            false,
+        ),
+        Some(GlobalShortcutAction::PasteLoadout)
+    );
+
+    // Blocked in Settings, dialogs/menus (`dialog_open`), or focused inputs (`search_focused`).
+    for (view, input_focused, dialog_or_menu_open) in [
+        (WorkspaceView::Settings, false, false),
+        (WorkspaceView::Home, false, true),
+        (WorkspaceView::Game, false, true),
+        (WorkspaceView::Home, true, false),
+        (WorkspaceView::Game, true, false),
+    ] {
+        assert_eq!(
+            resolve_global_shortcut(
+                GlobalShortcutInput::PasteLoadout,
+                view,
+                input_focused,
+                dialog_or_menu_open,
+                games,
+                Some("gtfo"),
+                false,
+            ),
+            None,
+            "expected None for ({view:?}, input={input_focused}, modal={dialog_or_menu_open})"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

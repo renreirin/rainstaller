@@ -428,16 +428,42 @@ impl RainstallerWindow {
     }
 
     pub fn reload_game_state(&mut self, game_id: String, cx: &mut Context<Self>) {
-        let engine = self.engine(cx);
+        let (engine, verified_dir) = {
+            let app = self.app.read(cx);
+            let folder = app.folder_info(&game_id);
+            let verified_dir = folder
+                .is_verified()
+                .then(|| folder.active_path().map(std::path::Path::to_path_buf))
+                .flatten();
+            (app.engine.clone(), verified_dir)
+        };
         let gid = game_id.clone();
-        let rx = bridge::spawn_tokio(async move { engine.get_game_state(&gid).await });
+        let dir_for_bg = verified_dir.clone();
+        let rx = bridge::spawn_tokio(async move {
+            let gs = engine.get_game_state(&gid).await?;
+            let config_dir = match dir_for_bg {
+                Some(dir) => {
+                    engine
+                        .resolve_game_config_dir(&gid, dir, Some(gs.clone()))
+                        .await
+                }
+                None => None,
+            };
+            Ok::<_, rainstaller_core::AppError>((gs, config_dir))
+        });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(gs)) = rx.recv().await else {
+            let Ok(Ok((gs, config_dir))) = rx.recv().await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
                 this.app.update(cx, |app, cx| {
-                    app.set_game_state(game_id, gs);
+                    app.set_game_state(game_id.clone(), gs);
+                    if let Some(entry) = app.game_folders.get_mut(&game_id)
+                        && entry.is_verified()
+                        && entry.active_path() == verified_dir.as_deref()
+                    {
+                        entry.config_dir = config_dir;
+                    }
                     app.sync_focused_mod_for_active_game();
                     cx.notify();
                 });
