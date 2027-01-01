@@ -127,6 +127,7 @@ fn capture_window_bounds(window: &Window) -> CoreWindowBounds {
         width: f32::from(rect.size.width),
         height: f32::from(rect.size.height),
         maximized,
+        normal_rect: None,
     }
 }
 

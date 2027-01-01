@@ -989,6 +989,7 @@ fn minimized_window_keeps_last_valid_bounds() {
         width: 1160.0,
         height: 760.0,
         maximized: false,
+        normal_rect: None,
     };
     let minimized_bogus = rainstaller_core::WindowBounds {
         x: -32000.0,
@@ -996,6 +997,7 @@ fn minimized_window_keeps_last_valid_bounds() {
         width: 160.0,
         height: 28.0,
         maximized: false,
+        normal_rect: None,
     };
     assert_eq!(
         next_persisted_window_bounds(Some(valid), minimized_bogus, true),
@@ -1012,6 +1014,7 @@ fn minimized_window_keeps_last_valid_bounds() {
         width: 1280.0,
         height: 820.0,
         maximized: true,
+        normal_rect: None,
     };
     assert_eq!(
         next_persisted_window_bounds(Some(valid), resized, false),
