@@ -7,6 +7,8 @@ use gpui_kit::{
     div, px,
 };
 
+use rainstaller_core::{ModSort, ModSortDir};
+
 use crate::{
     controls, game_header,
     menus::{FlyoutItem, MenuEntry},
@@ -46,7 +48,7 @@ pub(crate) fn toolbar_layout(compact: bool) -> ToolbarLayout {
         controls_gap: 8.0,
         reset_button_width: 32.0,
         right_min_width: 220.0,
-        right_max_width: 440.0,
+        right_max_width: 544.0,
         search_min_width: if compact { 140.0 } else { 160.0 },
         search_max_width: 300.0,
     }
@@ -101,6 +103,62 @@ pub(crate) fn filter_trigger_tooltip(role: ModRoleFilter, state: ModStateFilter)
     }
 }
 
+pub(crate) fn sort_trigger_label(compact: bool) -> &'static str {
+    if compact { "" } else { "Sort" }
+}
+
+pub(crate) fn sort_trigger_icon(dir: ModSortDir) -> IconName {
+    match dir {
+        ModSortDir::Asc => IconName::SortAscending,
+        ModSortDir::Desc => IconName::SortDescending,
+    }
+}
+
+pub(crate) fn is_sort_active(sort: ModSort, dir: ModSortDir) -> bool {
+    sort != ModSort::Default || dir != ModSortDir::Asc
+}
+
+pub(crate) fn mod_sort_label(sort: ModSort) -> &'static str {
+    match sort {
+        ModSort::Default => "Default",
+        ModSort::Name => "Name",
+        ModSort::Status => "Status",
+        ModSort::Size => "Size",
+    }
+}
+
+pub(crate) fn mod_sort_meta(sort: ModSort) -> &'static str {
+    match sort {
+        ModSort::Default => "Role",
+        ModSort::Name => "A\u{2013}Z",
+        ModSort::Status => "Priority",
+        ModSort::Size => "Bytes",
+    }
+}
+
+pub(crate) fn mod_sort_dir_label(dir: ModSortDir) -> &'static str {
+    match dir {
+        ModSortDir::Asc => "Ascending",
+        ModSortDir::Desc => "Descending",
+    }
+}
+
+pub(crate) fn sort_trigger_aria_label(sort: ModSort, dir: ModSortDir) -> String {
+    format!(
+        "Sort mods: {} ({})",
+        mod_sort_label(sort),
+        mod_sort_dir_label(dir)
+    )
+}
+
+pub(crate) fn sort_trigger_tooltip(sort: ModSort, dir: ModSortDir) -> String {
+    format!(
+        "Sort: {} ({})",
+        mod_sort_label(sort),
+        mod_sort_dir_label(dir)
+    )
+}
+
 pub fn render_mod_toolbar(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
@@ -113,13 +171,15 @@ pub fn render_mod_toolbar(
     let p = theme::shell_palette(cx);
     let compact = game_header::is_compact_header(content_width);
     let layout = toolbar_layout(compact);
-    let (filter, role_filter, state_filter, active_count) = {
+    let (filter, role_filter, state_filter, active_count, mod_sort, mod_sort_dir) = {
         let app = app_entity.read(cx);
         (
             app.filter,
             app.role_filter,
             app.state_filter,
             app.active_mod_filter_count(),
+            app.config.mod_sort,
+            app.config.mod_sort_dir,
         )
     };
     let selected_index = match filter {
@@ -137,8 +197,10 @@ pub fn render_mod_toolbar(
 
     let tab_view = view.clone();
     let reset_view = view.clone();
+    let sort_view = view.clone();
     let menu_view = view;
     let menu_app = app_entity.clone();
+    let sort_app = app_entity.clone();
     let trigger_label = filter_trigger_label(active_count, compact);
     let trigger_aria = filter_trigger_aria_label(role_filter, state_filter);
     let trigger_tip = filter_trigger_tooltip(role_filter, state_filter);
@@ -249,6 +311,76 @@ pub fn render_mod_toolbar(
         },
     );
 
+    let sort_label = sort_trigger_label(compact);
+    let sort_aria = sort_trigger_aria_label(mod_sort, mod_sort_dir);
+    let sort_tip = sort_trigger_tooltip(mod_sort, mod_sort_dir);
+    let sort_trigger = controls::filter_menu_trigger_motion(
+        "mod-sort-trigger",
+        sort_label,
+        Some(sort_trigger_icon(mod_sort_dir)),
+        (!compact).then_some(IconName::ChevronDown),
+        "toolbar-sort",
+        is_sort_active(mod_sort, mod_sort_dir),
+        &p,
+    )
+    .accessibility_label(sort_aria)
+    .tooltip(move |window, cx| controls::tooltip(sort_tip.clone(), window, cx));
+
+    let sort_menu = controls::menu_button(
+        "mod-sort-menu",
+        sort_trigger,
+        false,
+        Anchor::TopRight,
+        move |_, cx| {
+            let (cur_sort, cur_dir) = {
+                let app = sort_app.read(cx);
+                (app.config.mod_sort, app.config.mod_sort_dir)
+            };
+
+            let sort_entry = |target: ModSort| {
+                let v = sort_view.clone();
+                FlyoutItem::Action(
+                    MenuEntry::new(mod_sort_label(target))
+                        .checked(cur_sort == target)
+                        .meta(mod_sort_meta(target))
+                        .keep_open(true)
+                        .on_click(move |_, cx| {
+                            v.update(cx, |this, cx| {
+                                this.set_mod_sort(target, cx);
+                            });
+                        }),
+                )
+            };
+
+            let dir_entry = |target: ModSortDir| {
+                let v = sort_view.clone();
+                FlyoutItem::Action(
+                    MenuEntry::new(mod_sort_dir_label(target))
+                        .icon(sort_trigger_icon(target))
+                        .checked(cur_dir == target)
+                        .keep_open(true)
+                        .on_click(move |_, cx| {
+                            v.update(cx, |this, cx| {
+                                this.set_mod_sort_dir(target, cx);
+                            });
+                        }),
+                )
+            };
+
+            vec![
+                FlyoutItem::Section("SORT BY".into()),
+                sort_entry(ModSort::Default),
+                sort_entry(ModSort::Name),
+                sort_entry(ModSort::Status),
+                sort_entry(ModSort::Size),
+                FlyoutItem::Separator,
+                FlyoutItem::Section("ORDER".into()),
+                dir_entry(ModSortDir::Asc),
+                dir_entry(ModSortDir::Desc),
+            ]
+        },
+    );
+
     let mut filter_menu = Some(filter_menu);
     let mut reset_view = Some(reset_view);
     let mut filter_controls = h_flex()
@@ -349,6 +481,7 @@ pub fn render_mod_toolbar(
                 .items_center()
                 .gap(px(layout.controls_gap))
                 .child(filter_controls)
+                .child(sort_menu)
                 .child(
                     div()
                         .flex_1()
@@ -448,6 +581,8 @@ mod tests {
         model.search_query = "bep".to_string();
         model.role_filter = ModRoleFilter::ModsOnly;
         model.state_filter = ModStateFilter::Enabled;
+        model.config.mod_sort = rainstaller_core::ModSort::Size;
+        model.config.mod_sort_dir = rainstaller_core::ModSortDir::Desc;
 
         let mut focus_restored = false;
         let cleared = activate_filter_quick_reset(&mut model, || {
@@ -459,25 +594,66 @@ mod tests {
         assert_eq!(model.role_filter, ModRoleFilter::All);
         assert_eq!(model.state_filter, ModStateFilter::All);
         assert_eq!(model.active_mod_filter_count(), 0);
-        // Preserves tab and search query.
+        // Preserves tab, search query, and persisted sort preference.
         assert_eq!(model.filter, ModFilter::Installed);
         assert_eq!(model.search_query, "bep");
+        assert_eq!(model.config.mod_sort, rainstaller_core::ModSort::Size);
+        assert_eq!(
+            model.config.mod_sort_dir,
+            rainstaller_core::ModSortDir::Desc
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sort_trigger_labels_icons_active_state_and_accessibility() {
+        use rainstaller_core::{ModSort, ModSortDir};
+
+        assert_eq!(sort_trigger_label(false), "Sort");
+        assert_eq!(sort_trigger_label(true), "");
+
+        assert_eq!(sort_trigger_icon(ModSortDir::Asc), IconName::SortAscending);
+        assert_eq!(
+            sort_trigger_icon(ModSortDir::Desc),
+            IconName::SortDescending
+        );
+
+        assert!(!is_sort_active(ModSort::Default, ModSortDir::Asc));
+        assert!(is_sort_active(ModSort::Default, ModSortDir::Desc));
+        assert!(is_sort_active(ModSort::Name, ModSortDir::Asc));
+        assert!(is_sort_active(ModSort::Size, ModSortDir::Desc));
+
+        assert_eq!(mod_sort_meta(ModSort::Default), "Role");
+        assert_eq!(mod_sort_meta(ModSort::Name), "A\u{2013}Z");
+        assert_eq!(mod_sort_meta(ModSort::Status), "Priority");
+        assert_eq!(mod_sort_meta(ModSort::Size), "Bytes");
+
+        assert_eq!(
+            sort_trigger_aria_label(ModSort::Default, ModSortDir::Asc),
+            "Sort mods: Default (Ascending)"
+        );
+        assert_eq!(
+            sort_trigger_tooltip(ModSort::Size, ModSortDir::Desc),
+            "Sort: Size (Descending)"
+        );
     }
 
     #[test]
     fn toolbar_width_budget_fits_single_row_at_568px_with_active_filters() {
         let compact = toolbar_layout(true);
         // Worst-case 3-digit counts in segmented switcher (`All (999)`, `Installed (999)`, `Updates (99)`),
-        // compact icon-only Filter trigger (`32px`), and ghost `×` reset button (`32px`).
+        // compact icon-only Filter + Sort triggers (`32px` each), and ghost `×` reset button (`32px`).
         let worst_segmented_w = 292.0;
         let compact_trigger_w = 32.0;
+        let compact_sort_w = 32.0;
         let filter_cluster_w =
             compact.reset_button_width + compact.filter_group_gap + compact_trigger_w;
         let min_row_w = worst_segmented_w
             + compact.outer_gap
             + filter_cluster_w
+            + compact.controls_gap
+            + compact_sort_w
             + compact.controls_gap
             + compact.search_min_width;
         assert!(
@@ -488,19 +664,25 @@ mod tests {
             - worst_segmented_w
             - compact.outer_gap
             - filter_cluster_w
+            - compact.controls_gap
+            - compact_sort_w
             - compact.controls_gap;
         assert!(
             remaining_search_w >= compact.search_min_width && remaining_search_w >= 140.0,
             "search input starved at 568px: {remaining_search_w}px"
         );
 
-        // Wide layout (`content_width >= 840px`, inner >= 808px) keeps `[×] [Filter ▾] [Search 300px]`
-        // inside `right_max_width` so toggling `×` on the left never shifts `Filter` or `Search`.
+        // Wide layout (`content_width >= 840px`, inner >= 808px) keeps `[×] [Filter ▾] [Sort ▾] [Search 300px]`
+        // inside `right_max_width` (`544px`) so toggling `×` or changing sort never shifts controls.
         let wide = toolbar_layout(false);
+        assert_eq!(wide.right_max_width, 544.0);
         let wide_trigger_w = 96.0;
+        let wide_sort_w = 96.0;
         let wide_right_needed = wide.reset_button_width
             + wide.filter_group_gap
             + wide_trigger_w
+            + wide.controls_gap
+            + wide_sort_w
             + wide.controls_gap
             + wide.search_max_width;
         assert!(

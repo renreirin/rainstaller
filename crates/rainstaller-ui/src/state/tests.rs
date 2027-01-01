@@ -2823,3 +2823,443 @@ fn compute_mod_list_page_stride_derives_visible_rows_or_default() {
         DEFAULT_MOD_LIST_PAGE_STRIDE
     );
 }
+
+#[test]
+fn tokenized_search_matches_cross_field_tokens_whitespace_and_facet_counts() {
+    assert!(tokenize_search_query("   \t\u{00A0}  ").is_empty());
+    assert_eq!(
+        tokenize_search_query("  DinoRush\tCrossHair  "),
+        vec!["dinorush".to_string(), "crosshair".to_string()]
+    );
+
+    let (engine, dir) = test_engine();
+    let mut model = AppModel::new(engine);
+    model.selected_game_id = Some("gtfo".into());
+    model.catalog = Some(Catalog {
+        schema_version: 2,
+        catalog_id: "cat".into(),
+        catalog_name: "Test".into(),
+        updated_at: String::new(),
+        min_app_version: None,
+        games: vec![Game {
+            id: "gtfo".into(),
+            name: "GTFO".into(),
+            detect: GameDetect {
+                steam_app_id: Some(493520),
+                steam_folder_name: Some("GTFO".into()),
+                executable: "GTFO.exe".into(),
+            },
+        }],
+        mods: vec![
+            catalog_mod(
+                "crosshair-mod",
+                "Better Crosshair",
+                "1.0.0",
+                Some("plugin"),
+                "Clean aim reticle",
+                Some("Dinorush"),
+                &["hud"],
+            ),
+            catalog_mod(
+                "dino-other",
+                "Extra Tools",
+                "1.0.0",
+                Some("library"),
+                "Utility library",
+                Some("Dinorush"),
+                &["core"],
+            ),
+            catalog_mod(
+                "other-crosshair",
+                "Crosshair Colors",
+                "1.0.0",
+                Some("plugin"),
+                "Recolors aiming UI",
+                Some("SomeoneElse"),
+                &["visual"],
+            ),
+        ],
+    });
+    let mut gs = GameState::default();
+    gs.mods.insert(
+        "crosshair-mod".into(),
+        installed_mod(
+            "crosshair-mod",
+            "Better Crosshair",
+            "1.0.0",
+            "plugin",
+            true,
+            ModStatus::Ok,
+        ),
+    );
+    model.set_game_state("gtfo".into(), gs);
+
+    // Multi-word cross-field query matches author + name.
+    model.search_query = "dinorush crosshair".into();
+    let matched = model.filtered_mods("gtfo");
+    let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["crosshair-mod"]);
+
+    // Facet counts use the same tokenized search predicate.
+    let fc = model.facet_counts("gtfo");
+    assert_eq!(fc.all_types, 1);
+    assert_eq!(fc.mods_only, 1);
+    assert_eq!(fc.libraries_and_frameworks, 0);
+    assert_eq!(fc.all_states, 1);
+    assert_eq!(fc.enabled, 1);
+    assert_eq!(fc.not_installed, 0);
+
+    // Whitespace-only query behaves as empty query.
+    model.search_query = "  \t\u{00A0}  ".into();
+    assert_eq!(model.filtered_mods("gtfo").len(), 3);
+    assert_eq!(model.facet_counts("gtfo").all_types, 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mod_sort_modes_and_directions_order_all_comparators_and_keep_none_size_last() {
+    use rainstaller_core::{DeployedFile, ModSort, ModSortDir};
+
+    let (engine, dir) = test_engine();
+    let mut model = AppModel::new(engine);
+    model.selected_game_id = Some("gtfo".into());
+
+    let mut m_fw_disabled = catalog_mod(
+        "fw-disabled",
+        "Core Loader",
+        "1.0.0",
+        Some("framework"),
+        "Framework",
+        Some("Dev"),
+        &[],
+    );
+    m_fw_disabled.download.size_bytes = 5_000;
+
+    let mut m_update = catalog_mod(
+        "mod-update",
+        "Alpha Update",
+        "2.0.0",
+        Some("plugin"),
+        "Has update",
+        Some("Dev"),
+        &[],
+    );
+    m_update.download.size_bytes = 500;
+
+    let mut m_enabled = catalog_mod(
+        "mod-enabled",
+        "Gamma Enabled",
+        "1.0.0",
+        Some("plugin"),
+        "Enabled",
+        Some("Dev"),
+        &[],
+    );
+    m_enabled.download.size_bytes = 2_000;
+
+    let mut m_not_inst_a = catalog_mod(
+        "mod-avail-a",
+        "Beta Available",
+        "1.0.0",
+        Some("plugin"),
+        "Not installed",
+        Some("Dev"),
+        &[],
+    );
+    m_not_inst_a.download.size_bytes = 2_000;
+
+    let mut m_not_inst_lib = catalog_mod(
+        "lib-avail",
+        "Zeta Library",
+        "1.0.0",
+        Some("library"),
+        "Library not installed",
+        Some("Dev"),
+        &[],
+    );
+    m_not_inst_lib.download.size_bytes = 1_000;
+
+    let mut m_drifted = catalog_mod(
+        "mod-drifted",
+        "Delta Broken",
+        "1.0.0",
+        Some("plugin"),
+        "Broken payload",
+        Some("Dev"),
+        &[],
+    );
+    m_drifted.download.size_bytes = 3_000;
+
+    model.catalog = Some(Catalog {
+        schema_version: 2,
+        catalog_id: "cat".into(),
+        catalog_name: "Test".into(),
+        updated_at: String::new(),
+        min_app_version: None,
+        games: vec![Game {
+            id: "gtfo".into(),
+            name: "GTFO".into(),
+            detect: GameDetect {
+                steam_app_id: Some(493520),
+                steam_folder_name: Some("GTFO".into()),
+                executable: "GTFO.exe".into(),
+            },
+        }],
+        mods: vec![
+            m_fw_disabled,
+            m_update,
+            m_enabled,
+            m_not_inst_a,
+            m_not_inst_lib,
+            m_drifted,
+        ],
+    });
+
+    let mut gs = GameState::default();
+    gs.mods.insert(
+        "fw-disabled".into(),
+        installed_mod(
+            "fw-disabled",
+            "Core Loader",
+            "1.0.0",
+            "framework",
+            false,
+            ModStatus::Ok,
+        ),
+    );
+    gs.mods.insert(
+        "mod-update".into(),
+        installed_mod(
+            "mod-update",
+            "Alpha Update",
+            "1.0.0",
+            "plugin",
+            true,
+            ModStatus::Ok,
+        ),
+    );
+    gs.mods.insert(
+        "mod-enabled".into(),
+        installed_mod(
+            "mod-enabled",
+            "Gamma Enabled",
+            "1.0.0",
+            "plugin",
+            true,
+            ModStatus::Ok,
+        ),
+    );
+    gs.mods.insert(
+        "mod-drifted".into(),
+        installed_mod(
+            "mod-drifted",
+            "Delta Broken",
+            "1.0.0",
+            "plugin",
+            true,
+            ModStatus::Drifted,
+        ),
+    );
+    let mut unlisted_sized = installed_mod(
+        "unlisted-sized",
+        "Epsilon Local",
+        "0.5.0",
+        "plugin",
+        false,
+        ModStatus::Ok,
+    );
+    unlisted_sized.files = vec![
+        DeployedFile {
+            rel_path: "a.dll".into(),
+            size: 900,
+            sha256: "a".repeat(64),
+            backed_up: false,
+            preserve: false,
+            preserved_on_disable: false,
+        },
+        DeployedFile {
+            rel_path: "b.dll".into(),
+            size: 600,
+            sha256: "b".repeat(64),
+            backed_up: false,
+            preserve: false,
+            preserved_on_disable: false,
+        },
+    ];
+    gs.mods.insert("unlisted-sized".into(), unlisted_sized);
+    // Unlisted installed mod with no recorded files -> effective size None.
+    gs.mods.insert(
+        "unlisted-nosize".into(),
+        installed_mod(
+            "unlisted-nosize",
+            "Aardvark Unknown",
+            "0.1.0",
+            "plugin",
+            false,
+            ModStatus::Ok,
+        ),
+    );
+    model.set_game_state("gtfo".into(), gs);
+
+    let ids_for = |model: &mut AppModel, sort: ModSort, dir_val: ModSortDir| -> Vec<String> {
+        model.config.mod_sort = sort;
+        model.config.mod_sort_dir = dir_val;
+        model
+            .filtered_mods("gtfo")
+            .iter()
+            .map(|m| m.id.clone())
+            .collect()
+    };
+
+    // Default Asc: framework -> library -> plugin, then name_lower.
+    let default_asc = ids_for(&mut model, ModSort::Default, ModSortDir::Asc);
+    assert_eq!(
+        default_asc,
+        vec![
+            "fw-disabled",
+            "lib-avail",
+            "unlisted-nosize",
+            "mod-update",
+            "mod-avail-a",
+            "mod-drifted",
+            "unlisted-sized",
+            "mod-enabled",
+        ]
+    );
+    // Default Desc: exact reverse.
+    let mut expected_default_desc = default_asc.clone();
+    expected_default_desc.reverse();
+    assert_eq!(
+        ids_for(&mut model, ModSort::Default, ModSortDir::Desc),
+        expected_default_desc
+    );
+
+    // Name Asc: purely name_lower, ignoring role rank.
+    let name_asc = ids_for(&mut model, ModSort::Name, ModSortDir::Asc);
+    assert_eq!(
+        name_asc,
+        vec![
+            "unlisted-nosize", // Aardvark Unknown
+            "mod-update",      // Alpha Update
+            "mod-avail-a",     // Beta Available
+            "fw-disabled",     // Core Loader
+            "mod-drifted",     // Delta Broken
+            "unlisted-sized",  // Epsilon Local
+            "mod-enabled",     // Gamma Enabled
+            "lib-avail",       // Zeta Library
+        ]
+    );
+    let mut expected_name_desc = name_asc.clone();
+    expected_name_desc.reverse();
+    assert_eq!(
+        ids_for(&mut model, ModSort::Name, ModSortDir::Desc),
+        expected_name_desc
+    );
+
+    // Status Asc: 0=attention, 1=update, 2=enabled, 3=disabled (role-rank tie-break), 4=not installed (role-rank tie-break).
+    assert_eq!(
+        ids_for(&mut model, ModSort::Status, ModSortDir::Asc),
+        vec![
+            "mod-drifted",     // rank 0: Drifted
+            "mod-update",      // rank 1: has_update
+            "mod-enabled",     // rank 2: installed & enabled
+            "fw-disabled",     // rank 3: disabled (framework)
+            "unlisted-nosize", // rank 3: disabled (plugin, Aardvark)
+            "unlisted-sized",  // rank 3: disabled (plugin, Epsilon)
+            "lib-avail",       // rank 4: not installed (library)
+            "mod-avail-a",     // rank 4: not installed (plugin)
+        ]
+    );
+    // Status Desc: reversed rank (4 -> 3 -> 2 -> 1 -> 0) with stable (role_rank, name_lower, id) tie-breaker.
+    assert_eq!(
+        ids_for(&mut model, ModSort::Status, ModSortDir::Desc),
+        vec![
+            "lib-avail",       // rank 4 (library before plugin)
+            "mod-avail-a",     // rank 4
+            "fw-disabled",     // rank 3 (framework before plugins, Aardvark before Epsilon)
+            "unlisted-nosize", // rank 3
+            "unlisted-sized",  // rank 3
+            "mod-enabled",     // rank 2
+            "mod-update",      // rank 1
+            "mod-drifted",     // rank 0
+        ]
+    );
+
+    // Size Asc: 500, 1000, 1500 (files sum), 2000 (Beta before Gamma), 3000, 5000, None LAST.
+    assert_eq!(
+        ids_for(&mut model, ModSort::Size, ModSortDir::Asc),
+        vec![
+            "mod-update",      // 500
+            "lib-avail",       // 1000
+            "unlisted-sized",  // 1500 (900 + 600)
+            "mod-avail-a",     // 2000 (Beta Available)
+            "mod-enabled",     // 2000 (Gamma Enabled)
+            "mod-drifted",     // 3000
+            "fw-disabled",     // 5000
+            "unlisted-nosize", // None -> always last
+        ]
+    );
+    // Size Desc: 5000, 3000, 2000 (stable Beta before Gamma), 1500, 1000, 500, None LAST.
+    assert_eq!(
+        ids_for(&mut model, ModSort::Size, ModSortDir::Desc),
+        vec![
+            "fw-disabled",     // 5000
+            "mod-drifted",     // 3000
+            "mod-avail-a",     // 2000 (Beta Available)
+            "mod-enabled",     // 2000 (Gamma Enabled)
+            "unlisted-sized",  // 1500
+            "lib-avail",       // 1000
+            "mod-update",      // 500
+            "unlisted-nosize", // None -> always last
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn derived_cache_invalidates_on_sort_and_dir_changes_and_gates_fast_path() {
+    use rainstaller_core::{ModSort, ModSortDir};
+
+    let (mut model, dir) = sample_model();
+    let merged = model.merged_mods("gtfo");
+    let default_filtered = model.filtered_mods("gtfo");
+    assert!(std::sync::Arc::ptr_eq(&merged, &default_filtered));
+    let (merged_builds_0, filtered_builds_0) = model.cache_stats();
+
+    // Switching direction away from Default+Asc bypasses fast path and rebuilds filtered only.
+    model.config.mod_sort_dir = ModSortDir::Desc;
+    let desc_filtered = model.filtered_mods("gtfo");
+    assert!(!std::sync::Arc::ptr_eq(&merged, &desc_filtered));
+    assert_eq!(
+        model.cache_stats(),
+        (merged_builds_0, filtered_builds_0 + 1)
+    );
+
+    // Repeated call with same sort/dir hits cache.
+    let desc_filtered_2 = model.filtered_mods("gtfo");
+    assert!(std::sync::Arc::ptr_eq(&desc_filtered, &desc_filtered_2));
+    assert_eq!(
+        model.cache_stats(),
+        (merged_builds_0, filtered_builds_0 + 1)
+    );
+
+    // Switching sort mode invalidates filtered cache without rebuilding merged.
+    model.config.mod_sort = ModSort::Name;
+    let name_desc = model.filtered_mods("gtfo");
+    assert!(!std::sync::Arc::ptr_eq(&desc_filtered, &name_desc));
+    assert_eq!(
+        model.cache_stats(),
+        (merged_builds_0, filtered_builds_0 + 2)
+    );
+
+    // Switching back to Default+Asc uses Arc::clone fast path again.
+    model.config.mod_sort = ModSort::Default;
+    model.config.mod_sort_dir = ModSortDir::Asc;
+    let restored = model.filtered_mods("gtfo");
+    assert!(std::sync::Arc::ptr_eq(&merged, &restored));
+    assert_eq!(model.cache_stats().0, merged_builds_0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

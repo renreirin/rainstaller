@@ -45,6 +45,24 @@ pub enum Backdrop {
     Solid,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSort {
+    #[default]
+    Default,
+    Name,
+    Status,
+    Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSortDir {
+    #[default]
+    Asc,
+    Desc,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhysicalRect {
     pub left: i32,
@@ -253,6 +271,10 @@ pub struct Config {
     pub show_whats_new: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed_update_version: Option<String>,
+    #[serde(default)]
+    pub mod_sort: ModSort,
+    #[serde(default)]
+    pub mod_sort_dir: ModSortDir,
 }
 
 fn default_true() -> bool {
@@ -279,6 +301,8 @@ impl Default for Config {
             auto_download_updates: true,
             show_whats_new: true,
             dismissed_update_version: None,
+            mod_sort: ModSort::default(),
+            mod_sort_dir: ModSortDir::default(),
         }
     }
 }
@@ -297,6 +321,8 @@ pub struct ConfigPatch {
     pub auto_download_updates: Option<bool>,
     pub show_whats_new: Option<bool>,
     pub dismissed_update_version: Option<Option<String>>,
+    pub mod_sort: Option<ModSort>,
+    pub mod_sort_dir: Option<ModSortDir>,
 }
 
 struct TempFileGuard {
@@ -533,6 +559,12 @@ impl ConfigStore {
                 cfg.dismissed_update_version = dismissed_update_version
                     .map(|ver| ver.trim().to_string())
                     .filter(|ver| !ver.is_empty());
+            }
+            if let Some(mod_sort) = patch.mod_sort {
+                cfg.mod_sort = mod_sort;
+            }
+            if let Some(mod_sort_dir) = patch.mod_sort_dir {
+                cfg.mod_sort_dir = mod_sort_dir;
             }
             if let Some(game_folders) = patch.game_folders {
                 for (game_id, folder) in game_folders {
@@ -1316,5 +1348,59 @@ mod tests {
         assert_eq!(clamped.bottom - clamped.top, 760);
         let horiz_overlap = clamped.right.min(wa.right) - clamped.left.max(wa.left);
         assert!(horiz_overlap >= 80, "horiz_overlap={horiz_overlap}");
+    }
+
+    #[tokio::test]
+    async fn config_without_sort_fields_defaults_to_default_asc() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.config_path(),
+            "schema_version = 1\ntheme = \"dark\"\nanimations = true\n",
+        )
+        .expect("write legacy config");
+
+        let cfg = store.load().await.expect("load legacy config");
+        assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(cfg.mod_sort, ModSort::Default);
+        assert_eq!(cfg.mod_sort_dir, ModSortDir::Asc);
+    }
+
+    #[tokio::test]
+    async fn config_round_trips_mod_sort_and_dir_via_update() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+
+        for (sort, dir_val, expected_sort_str, expected_dir_str) in [
+            (ModSort::Default, ModSortDir::Asc, "default", "asc"),
+            (ModSort::Name, ModSortDir::Desc, "name", "desc"),
+            (ModSort::Status, ModSortDir::Asc, "status", "asc"),
+            (ModSort::Size, ModSortDir::Desc, "size", "desc"),
+        ] {
+            let updated = store
+                .update(ConfigPatch {
+                    mod_sort: Some(sort),
+                    mod_sort_dir: Some(dir_val),
+                    ..ConfigPatch::default()
+                })
+                .await
+                .expect("update mod sort");
+            assert_eq!(updated.mod_sort, sort);
+            assert_eq!(updated.mod_sort_dir, dir_val);
+
+            let raw = fs::read_to_string(store.config_path()).expect("read config.toml");
+            assert!(
+                raw.contains(&format!("mod_sort = \"{expected_sort_str}\"")),
+                "expected snake_case mod_sort in:\n{raw}"
+            );
+            assert!(
+                raw.contains(&format!("mod_sort_dir = \"{expected_dir_str}\"")),
+                "expected snake_case mod_sort_dir in:\n{raw}"
+            );
+
+            let reloaded = store.load().await.expect("reload config");
+            assert_eq!(reloaded.mod_sort, sort);
+            assert_eq!(reloaded.mod_sort_dir, dir_val);
+        }
     }
 }

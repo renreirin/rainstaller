@@ -17,9 +17,9 @@ pub use catalog::{
     ModInstall,
 };
 pub use config::{
-    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, PhysicalRect,
-    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Theme, USER_AGENT, WindowBounds,
-    WorkArea, validate_physical_rect, validate_window_bounds,
+    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, ModSort,
+    ModSortDir, PhysicalRect, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Theme,
+    USER_AGENT, WindowBounds, WorkArea, validate_physical_rect, validate_window_bounds,
 };
 pub use deploy::{CoreEvent, DeployEngine, InstallResult, LoadoutApplyResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
