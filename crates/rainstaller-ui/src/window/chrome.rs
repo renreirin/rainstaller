@@ -131,6 +131,10 @@ fn capture_window_bounds(window: &Window) -> CoreWindowBounds {
     }
 }
 
+pub(super) fn should_record_bounds(restore_pending: bool) -> bool {
+    !restore_pending
+}
+
 impl RainstallerWindow {
     pub fn push_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
         self.toast_overlay.update(cx, |overlay, cx| {
@@ -139,10 +143,21 @@ impl RainstallerWindow {
     }
 
     pub(super) fn record_window_bounds(&mut self, window: &Window) -> bool {
-        let is_minimized = platform_win::is_window_minimized(window);
+        if !should_record_bounds(self.bounds_restore_pending) {
+            return false;
+        }
+        let placement_snap = platform_win::read_window_placement(window);
+        let is_minimized = placement_snap
+            .map(|p| p.minimized)
+            .unwrap_or_else(|| platform_win::is_window_minimized(window));
+        let placement = placement_snap.map(|p| (p.normal_rect, p.maximized));
         let current = capture_window_bounds(window);
-        let next =
-            state::next_persisted_window_bounds(self.last_valid_bounds, current, is_minimized);
+        let next = state::next_persisted_window_bounds(
+            self.last_valid_bounds,
+            current,
+            is_minimized,
+            placement,
+        );
         if next != self.last_valid_bounds {
             self.last_valid_bounds = next;
             self.bounds_dirty = true;
@@ -1084,5 +1099,11 @@ mod tests {
 
         // The cancelled debounce task must never fire later.
         assert!(clock.advance(500).is_empty());
+    }
+
+    #[test]
+    fn bounds_restore_guard_ignores_events_until_settled() {
+        assert!(!should_record_bounds(true));
+        assert!(should_record_bounds(false));
     }
 }

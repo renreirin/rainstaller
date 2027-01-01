@@ -81,6 +81,7 @@ pub struct RainstallerWindow {
     auto_update_stop: CancellationToken,
     _auto_update_guard: DropGuard,
     last_valid_bounds: Option<CoreWindowBounds>,
+    bounds_restore_pending: bool,
     bounds_dirty: bool,
     bounds_save_task: Option<Task<()>>,
     last_os_appearance: platform_win::OsAppearanceSnapshot,
@@ -147,6 +148,7 @@ impl RainstallerWindow {
         engine: CoreEngine,
         initial_config: Config,
         launched_after_update: bool,
+        pending_placement: Option<(rainstaller_core::PhysicalRect, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -170,6 +172,18 @@ impl RainstallerWindow {
         }
         let (effective_backdrop, initial_os_appearance) =
             apply_appearance_to_window(window, initial_pref, initial_backdrop, initial_anim, cx);
+        let bounds_restore_pending = if let Some((rect, maximized)) = pending_placement {
+            let _ = platform_win::restore_window_placement(window, rect, maximized);
+            let restore_view = cx.entity().downgrade();
+            window.defer(cx, move |_, cx| {
+                let _ = restore_view.update(cx, |this, _| {
+                    this.bounds_restore_pending = false;
+                });
+            });
+            true
+        } else {
+            false
+        };
 
         let app = cx.new(|_| {
             let mut model = AppModel::new(engine.clone());
@@ -639,6 +653,7 @@ impl RainstallerWindow {
             auto_update_stop,
             _auto_update_guard: auto_update_guard,
             last_valid_bounds: initial_saved_bounds,
+            bounds_restore_pending,
             bounds_dirty: false,
             bounds_save_task: None,
             last_os_appearance: initial_os_appearance,

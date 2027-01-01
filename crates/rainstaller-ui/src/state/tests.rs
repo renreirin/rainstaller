@@ -1000,11 +1000,11 @@ fn minimized_window_keeps_last_valid_bounds() {
         normal_rect: None,
     };
     assert_eq!(
-        next_persisted_window_bounds(Some(valid), minimized_bogus, true),
+        next_persisted_window_bounds(Some(valid), minimized_bogus, true, None),
         Some(valid)
     );
     assert_eq!(
-        next_persisted_window_bounds(None, minimized_bogus, true),
+        next_persisted_window_bounds(None, minimized_bogus, true, None),
         None
     );
 
@@ -1013,12 +1013,68 @@ fn minimized_window_keeps_last_valid_bounds() {
         y: 90.0,
         width: 1280.0,
         height: 820.0,
-        maximized: true,
+        maximized: false,
         normal_rect: None,
     };
     assert_eq!(
-        next_persisted_window_bounds(Some(valid), resized, false),
+        next_persisted_window_bounds(Some(valid), resized, false, None),
         Some(resized)
+    );
+}
+
+#[test]
+fn maximized_and_minimized_preserve_normal_logical_bounds_and_restore_flag() {
+    let normal_rect = rainstaller_core::PhysicalRect {
+        left: 100,
+        top: 80,
+        right: 1840,
+        bottom: 1220,
+    };
+    let normal = rainstaller_core::WindowBounds {
+        x: 100.0,
+        y: 80.0,
+        width: 1160.0,
+        height: 760.0,
+        maximized: false,
+        normal_rect: Some(normal_rect),
+    };
+    let max_frame = rainstaller_core::WindowBounds {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1040.0,
+        maximized: true,
+        normal_rect: None,
+    };
+    let after_max =
+        next_persisted_window_bounds(Some(normal), max_frame, false, Some((normal_rect, true)));
+    assert_eq!(
+        after_max,
+        Some(rainstaller_core::WindowBounds {
+            x: 100.0,
+            y: 80.0,
+            width: 1160.0,
+            height: 760.0,
+            maximized: true,
+            normal_rect: Some(normal_rect),
+        })
+    );
+
+    let minimized_bogus = rainstaller_core::WindowBounds {
+        x: -32000.0,
+        y: -32000.0,
+        width: 160.0,
+        height: 28.0,
+        maximized: false,
+        normal_rect: None,
+    };
+    let after_min =
+        next_persisted_window_bounds(after_max, minimized_bogus, true, Some((normal_rect, true)));
+    assert_eq!(after_min, after_max);
+
+    assert_eq!(
+        next_persisted_window_bounds(Some(normal), minimized_bogus, true, None),
+        Some(normal)
     );
 }
 

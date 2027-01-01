@@ -30,7 +30,9 @@ use gpui_kit::{
     AppContext as _, AssetSource, Bounds, Result, SharedString, TaskExt as _, WindowBounds,
     WindowOptions, component::TitleBar, point, px, size,
 };
-use rainstaller_core::{CoreEngine, WorkArea, validate_window_bounds};
+use rainstaller_core::{
+    CoreEngine, WorkArea, validate_physical_rect, validate_window_bounds,
+};
 
 use crate::theme::BackdropMode;
 use crate::window::RainstallerWindow;
@@ -161,10 +163,24 @@ fn main() -> anyhow::Result<()> {
                 })
                 .map(|(display, _)| display.id())
         });
+        let phys_work_areas = platform_win::enumerate_monitor_work_areas();
+        let pending_placement = initial_config
+            .window_bounds
+            .and_then(|saved| saved.normal_rect.map(|rect| (rect, saved.maximized)))
+            .filter(|(rect, _)| {
+                validate_physical_rect(
+                    *rect,
+                    &phys_work_areas,
+                    MIN_WINDOW_WIDTH as i32,
+                    MIN_WINDOW_HEIGHT as i32,
+                )
+            });
         let initial_bounds = validated
             .map(|b| {
                 let rect = Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height)));
-                if b.maximized {
+                // When Win32 two-pass `SetWindowPlacement` will restore placement inside
+                // `RainstallerWindow::new`, avoid queuing a racing `ShowWindowAsync(SW_MAXIMIZE)`.
+                if b.maximized && pending_placement.is_none() {
                     WindowBounds::Maximized(rect)
                 } else {
                     WindowBounds::Windowed(rect)
@@ -194,7 +210,14 @@ fn main() -> anyhow::Result<()> {
 
         gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                RainstallerWindow::new(engine, initial_config, launched_after_update, window, cx)
+                RainstallerWindow::new(
+                    engine,
+                    initial_config,
+                    launched_after_update,
+                    pending_placement,
+                    window,
+                    cx,
+                )
             })
         })
         .detach_and_log_err(cx);
