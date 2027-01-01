@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{Hsla, Rgba, Window};
+use rainstaller_core::PhysicalRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::theme::{BackdropMode, ThemePreference};
@@ -172,6 +173,217 @@ pub fn is_window_minimized(_window: &Window) -> bool {
     false
 }
 
+/// Captured native window placement snapshot (`WINDOWPLACEMENT` + maximize/minimize flags).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowPlacementSnapshot {
+    pub normal_rect: PhysicalRect,
+    pub maximized: bool,
+    pub minimized: bool,
+}
+
+pub(crate) fn compute_placement_maximized(
+    is_zoomed: bool,
+    is_iconic: bool,
+    restore_to_maximized: bool,
+) -> bool {
+    is_zoomed || (is_iconic && restore_to_maximized)
+}
+
+pub(crate) fn needs_second_dpi_placement_pass(dpi_before: u32, dpi_after: u32) -> bool {
+    dpi_before != 0 && dpi_after != 0 && dpi_after != dpi_before
+}
+
+/// Offset raw monitor `rcWork` screen rectangles into Win32 `WINDOWPLACEMENT` workspace coordinates
+/// by subtracting the primary monitor's `rcWork` origin.
+pub(crate) fn normalize_work_areas_to_workspace(
+    raw_monitors: &[(PhysicalRect, bool)],
+) -> Vec<PhysicalRect> {
+    let (ox, oy) = raw_monitors
+        .iter()
+        .find(|(_, is_primary)| *is_primary)
+        .map(|(r, _)| (r.left, r.top))
+        .unwrap_or((0, 0));
+    raw_monitors
+        .iter()
+        .map(|(r, _)| PhysicalRect {
+            left: r.left.saturating_sub(ox),
+            top: r.top.saturating_sub(oy),
+            right: r.right.saturating_sub(ox),
+            bottom: r.bottom.saturating_sub(oy),
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn read_window_placement_hwnd(hwnd_val: isize) -> Option<WindowPlacementSnapshot> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            GetWindowPlacement, IsIconic, IsZoomed, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+        },
+    };
+    if hwnd_val == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_val as *mut _);
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
+    let is_zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+    let is_iconic = unsafe { IsIconic(hwnd) }.as_bool();
+    let restore_to_max = (placement.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0;
+    let rc = placement.rcNormalPosition;
+    Some(WindowPlacementSnapshot {
+        normal_rect: PhysicalRect {
+            left: rc.left,
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.bottom,
+        },
+        maximized: compute_placement_maximized(is_zoomed, is_iconic, restore_to_max),
+        minimized: is_iconic,
+    })
+}
+
+/// Read Win32 `WINDOWPLACEMENT` (`rcNormalPosition`) and effective maximize/minimize state.
+#[cfg(windows)]
+pub fn read_window_placement(window: &Window) -> Option<WindowPlacementSnapshot> {
+    read_window_placement_hwnd(window_hwnd(window)?)
+}
+
+#[cfg(not(windows))]
+pub fn read_window_placement(_window: &Window) -> Option<WindowPlacementSnapshot> {
+    None
+}
+
+#[cfg(windows)]
+fn restore_window_placement_hwnd(hwnd_val: isize, rect: PhysicalRect, maximized: bool) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SetWindowPlacement, WINDOWPLACEMENT,
+            },
+        },
+    };
+    if hwnd_val == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_val as *mut _);
+    let placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        showCmd: if maximized {
+            SW_SHOWMAXIMIZED.0 as u32
+        } else {
+            SW_SHOWNORMAL.0 as u32
+        },
+        rcNormalPosition: RECT {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        },
+        ..Default::default()
+    };
+    let dpi_before = unsafe { GetDpiForWindow(hwnd) };
+    if unsafe { SetWindowPlacement(hwnd, &placement) }.is_err() {
+        return false;
+    }
+    let dpi_after = unsafe { GetDpiForWindow(hwnd) };
+    if needs_second_dpi_placement_pass(dpi_before, dpi_after) {
+        let _ = unsafe { SetWindowPlacement(hwnd, &placement) };
+    }
+    true
+}
+
+/// Restore saved `WINDOWPLACEMENT` using a two-pass DPI check so cross-DPI monitor restores
+/// preserve physical dimensions without double-scaling.
+#[cfg(windows)]
+pub fn restore_window_placement(window: &Window, rect: PhysicalRect, maximized: bool) -> bool {
+    let Some(hwnd_val) = window_hwnd(window) else {
+        return false;
+    };
+    restore_window_placement_hwnd(hwnd_val, rect, maximized)
+}
+
+#[cfg(not(windows))]
+pub fn restore_window_placement(_window: &Window, _rect: PhysicalRect, _maximized: bool) -> bool {
+    false
+}
+
+/// Enumerate active monitor work areas normalized to `WINDOWPLACEMENT` workspace coordinates.
+#[cfg(windows)]
+pub fn enumerate_monitor_work_areas() -> Vec<PhysicalRect> {
+    use windows::Win32::{
+        Foundation::{LPARAM, RECT},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        UI::WindowsAndMessaging::MONITORINFOF_PRIMARY,
+    };
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn enum_proc(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let out = unsafe { &mut *(data.0 as *mut Vec<(PhysicalRect, bool)>) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmonitor, &mut info) }.as_bool() {
+            let rc = info.rcWork;
+            out.push((
+                PhysicalRect {
+                    left: rc.left,
+                    top: rc.top,
+                    right: rc.right,
+                    bottom: rc.bottom,
+                },
+                (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            ));
+        }
+        BOOL(1)
+    }
+
+    let mut raw: Vec<(PhysicalRect, bool)> = Vec::new();
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(enum_proc),
+            LPARAM(&mut raw as *mut Vec<(PhysicalRect, bool)> as isize),
+        )
+    };
+    normalize_work_areas_to_workspace(&raw)
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_monitor_work_areas() -> Vec<PhysicalRect> {
+    Vec::new()
+}
+
+/// Display a native modal error dialog (used only for fatal startup errors and panic hook).
+#[cfg(windows)]
+pub fn show_error_message_box(title: &str, message: &str) {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+        core::HSTRING,
+    };
+    let title_w = HSTRING::from(title);
+    let message_w = HSTRING::from(message);
+    let _ = unsafe { MessageBoxW(None, &message_w, &title_w, MB_OK | MB_ICONERROR) };
+}
+
+#[cfg(not(windows))]
+pub fn show_error_message_box(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+}
+
 /// Strip `WS_SYSMENU` so Windows does not paint duplicate native caption buttons behind `TitleBar`,
 /// while preserving resize/min/max styles and requesting rounded Win11 corners.
 #[cfg(windows)]
@@ -325,6 +537,68 @@ fn current_os_build() -> u32 {
 #[cfg(not(windows))]
 fn current_os_build() -> u32 {
     0
+}
+
+/// Windows OS build number (`RtlGetVersion`) and Update Build Revision (`UBR` registry DWORD).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OsVersionInfo {
+    pub build: u32,
+    pub ubr: Option<u32>,
+}
+
+#[cfg(windows)]
+fn current_os_ubr() -> Option<u32> {
+    static OS_UBR: OnceLock<Option<u32>> = OnceLock::new();
+    *OS_UBR.get_or_init(|| {
+        use std::ffi::c_void;
+        use windows::{
+            Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+            core::w,
+        };
+        let mut ubr: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+                w!("UBR"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut ubr as *mut u32).cast::<c_void>()),
+                Some(&mut size),
+            )
+        };
+        status.is_ok().then_some(ubr)
+    })
+}
+
+#[cfg(not(windows))]
+fn current_os_ubr() -> Option<u32> {
+    None
+}
+
+/// Query the running Windows build number and UBR (cached once per process).
+pub fn current_os_version() -> OsVersionInfo {
+    OsVersionInfo {
+        build: current_os_build(),
+        ubr: current_os_ubr(),
+    }
+}
+
+/// Format an `OsVersionInfo` into a strictly allowlisted diagnostics OS string.
+pub fn format_os_version(info: OsVersionInfo) -> String {
+    if info.build == 0 {
+        return if cfg!(windows) {
+            "Windows (build unknown)".to_string()
+        } else {
+            "non-windows".to_string()
+        };
+    }
+    let major = if info.build >= 22000 { "11" } else { "10" };
+    match info.ubr {
+        Some(ubr) => format!("Windows {major} (build {}.{})", info.build, ubr),
+        None => format!("Windows {major} (build {})", info.build),
+    }
 }
 
 /// Read the current Windows appearance snapshot (system dark mode, DWM accent ARGB, reduced motion).
@@ -851,5 +1125,113 @@ mod tests {
 
         let light = adjust_colorization_accent(0xFFC8_A2E8, false);
         assert!((0.32..=0.44).contains(&light.l), "light.l={}", light.l);
+    }
+
+    #[test]
+    fn normalize_work_areas_to_workspace_offsets_by_primary_origin() {
+        let raw = [
+            (
+                PhysicalRect {
+                    left: -1920,
+                    top: 0,
+                    right: 0,
+                    bottom: 1080,
+                },
+                false,
+            ),
+            (
+                PhysicalRect {
+                    left: 0,
+                    top: 48,
+                    right: 2560,
+                    bottom: 1440,
+                },
+                true,
+            ),
+        ];
+        assert_eq!(
+            normalize_work_areas_to_workspace(&raw),
+            vec![
+                PhysicalRect {
+                    left: -1920,
+                    top: -48,
+                    right: 0,
+                    bottom: 1032,
+                },
+                PhysicalRect {
+                    left: 0,
+                    top: 0,
+                    right: 2560,
+                    bottom: 1392,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn placement_maximized_and_second_dpi_pass_logic() {
+        assert!(compute_placement_maximized(true, false, false));
+        assert!(compute_placement_maximized(false, true, true));
+        assert!(!compute_placement_maximized(false, true, false));
+        assert!(!compute_placement_maximized(false, false, true));
+
+        assert!(needs_second_dpi_placement_pass(96, 144));
+        assert!(!needs_second_dpi_placement_pass(144, 144));
+        assert!(!needs_second_dpi_placement_pass(0, 144));
+        assert!(!needs_second_dpi_placement_pass(96, 0));
+    }
+
+    #[test]
+    fn format_os_version_distinguishes_win10_win11_and_ubr() {
+        assert_eq!(
+            format_os_version(OsVersionInfo {
+                build: 26100,
+                ubr: Some(3476),
+            }),
+            "Windows 11 (build 26100.3476)"
+        );
+        assert_eq!(
+            format_os_version(OsVersionInfo {
+                build: 19045,
+                ubr: Some(5011),
+            }),
+            "Windows 10 (build 19045.5011)"
+        );
+        assert_eq!(
+            format_os_version(OsVersionInfo {
+                build: 22631,
+                ubr: None,
+            }),
+            "Windows 11 (build 22631)"
+        );
+        assert_eq!(
+            format_os_version(OsVersionInfo {
+                build: 0,
+                ubr: None,
+            }),
+            if cfg!(windows) {
+                "Windows (build unknown)"
+            } else {
+                "non-windows"
+            }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_hwnd_placement_restore_returns_false_and_os_version_populated() {
+        assert!(!restore_window_placement_hwnd(
+            0,
+            PhysicalRect {
+                left: 0,
+                top: 0,
+                right: 1000,
+                bottom: 800,
+            },
+            false,
+        ));
+        assert!(read_window_placement_hwnd(0).is_none());
+        let ver = current_os_version();
+        assert!(ver.build >= 10240);
     }
 }
