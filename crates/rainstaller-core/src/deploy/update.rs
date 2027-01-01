@@ -87,7 +87,8 @@ impl DeployEngine {
         }
 
         let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
-        self.ensure_game_not_running(&game_dir, game_id).await?;
+        self.ensure_game_not_running(&game_dir, game_id, &op_token)
+            .await?;
         let now = now_rfc3339();
 
         if !existing.enabled {
@@ -717,7 +718,8 @@ impl DeployEngine {
         if !order.is_empty()
             && let Some(game_dir) = Self::existing_deployed_dir_async(&cfg, &gs, game_id).await?
         {
-            self.ensure_game_not_running(&game_dir, game_id).await?;
+            self.ensure_game_not_running(&game_dir, game_id, &token)
+                .await?;
         }
         let mut res = UpdateAllResult {
             updated: Vec::with_capacity(order.len()),

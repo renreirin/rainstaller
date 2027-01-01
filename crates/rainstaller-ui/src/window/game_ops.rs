@@ -460,7 +460,14 @@ impl RainstallerWindow {
                 let gid_for_dialog = game_id.clone();
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this_for_dialog.update(cx, |this, cx| {
-                        this.open_launch_options_dialog(gid_for_dialog, true, window, cx);
+                        if !this.open_launch_options_dialog(gid_for_dialog, true, window, cx) {
+                            this.push_toast(
+                                Toast::info(
+                                    "Close the open dialog, then click Play again to choose how to launch this game.",
+                                ),
+                                cx,
+                            );
+                        }
                     });
                 });
             }
@@ -485,8 +492,8 @@ impl RainstallerWindow {
         first_run_prompt: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let blocked = {
+    ) -> bool {
+        let blocked = self.ops.read(cx).is_launch_options_saving(&game_id) || {
             let app = self.app.read(cx);
             if app.launch_options_dialog.as_ref().is_some_and(|d| d.saving)
                 || app
@@ -503,7 +510,7 @@ impl RainstallerWindow {
             }
         };
         if blocked {
-            return;
+            return false;
         }
 
         self.close_context_menu(window, cx);
@@ -525,12 +532,11 @@ impl RainstallerWindow {
             (app.engine.clone(), name, has_steam, opts)
         };
 
-        let initial_mode =
-            if first_run_prompt || (!has_steam_app_id && current_opts.mode == LaunchMode::Steam) {
-                LaunchMode::Direct
-            } else {
-                current_opts.mode
-            };
+        let initial_mode = if first_run_prompt {
+            LaunchMode::Direct
+        } else {
+            crate::launch_options_dialog::normalize_launch_mode(current_opts.mode, has_steam_app_id)
+        };
         let initial_steam_managed = if first_run_prompt || !has_steam_app_id {
             Some(false)
         } else {
@@ -581,6 +587,7 @@ impl RainstallerWindow {
             })
             .detach();
         }
+        true
     }
 
     pub fn dismiss_launch_options_dialog(&mut self, cx: &mut Context<Self>) {
@@ -710,6 +717,13 @@ impl RainstallerWindow {
         mode: LaunchMode,
         cx: &mut Context<Self>,
     ) {
+        if self.ops.read(cx).is_launch_options_saving(&game_id) {
+            return;
+        }
+        self.ops.update(cx, |ops, cx| {
+            ops.mark_launch_options_saving(&game_id);
+            cx.notify();
+        });
         let (engine, existing_args) = {
             let app = self.app.read(cx);
             let args = app
@@ -722,7 +736,7 @@ impl RainstallerWindow {
         };
         let mut map = BTreeMap::new();
         map.insert(
-            game_id,
+            game_id.clone(),
             Some(GameLaunchOptions {
                 mode,
                 args: existing_args,
@@ -734,21 +748,32 @@ impl RainstallerWindow {
         };
         let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
         cx.spawn(async move |this, cx| {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| match res {
-                Ok(updated_cfg) => {
-                    this.app.update(cx, |app, cx| {
-                        app.config = updated_cfg;
-                        cx.notify();
-                    });
-                }
-                Err(err) => {
-                    this.push_toast(
-                        Toast::error(err.to_string()).title("Failed to update launch mode"),
-                        cx,
-                    );
+            let res = rx.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                this.ops.update(cx, |ops, cx| {
+                    ops.clear_launch_options_saving(&game_id);
+                    cx.notify();
+                });
+                match res {
+                    Ok(Ok(updated_cfg)) => {
+                        this.app.update(cx, |app, cx| {
+                            app.config = updated_cfg;
+                            cx.notify();
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        this.push_toast(
+                            Toast::error(err.to_string()).title("Failed to update launch mode"),
+                            cx,
+                        );
+                    }
+                    Err(_) => {
+                        this.push_toast(
+                            Toast::error("Save task terminated unexpectedly.")
+                                .title("Failed to update launch mode"),
+                            cx,
+                        );
+                    }
                 }
             });
         })

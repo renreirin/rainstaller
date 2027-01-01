@@ -5002,11 +5002,11 @@ async fn game_running_blocks_all_ten_mutating_ops_before_writes_or_downloads() {
         ),
     ]);
 
-    let running_engine = h.engine.clone().with_running_process_probe(|_| {
-        Some(RunningProcess {
+    let running_engine = h.engine.clone().with_running_process_probe(|_, _| {
+        Ok(Some(RunningProcess {
             executable: GAME_EXE.to_string(),
             pid: 9999,
-        })
+        }))
     });
 
     let assert_game_running = |label: &str, err: AppError| {
@@ -5164,11 +5164,11 @@ async fn game_running_does_not_block_reconcile_or_verify_integrity() {
         .await
         .expect("install");
 
-    let running_engine = h.engine.clone().with_running_process_probe(|_| {
-        Some(RunningProcess {
+    let running_engine = h.engine.clone().with_running_process_probe(|_, _| {
+        Ok(Some(RunningProcess {
             executable: GAME_EXE.to_string(),
             pid: 4242,
-        })
+        }))
     });
 
     let gs = running_engine
@@ -5228,11 +5228,11 @@ async fn missing_folder_disable_and_uninstall_still_clean_orphans_with_running_p
     // Delete the deployed game folder from disk.
     fs::remove_dir_all(&h.game_path).expect("delete game dir");
 
-    let running_engine = h.engine.clone().with_running_process_probe(|_| {
-        Some(RunningProcess {
+    let running_engine = h.engine.clone().with_running_process_probe(|_, _| {
+        Ok(Some(RunningProcess {
             executable: GAME_EXE.to_string(),
             pid: 5555,
-        })
+        }))
     });
 
     let disabled = running_engine
@@ -5246,4 +5246,29 @@ async fn missing_folder_disable_and_uninstall_still_clean_orphans_with_running_p
         .await
         .expect("missing-folder uninstall_mod must clean orphans");
     assert_eq!(uninstalled, vec!["mod-b".to_string()]);
+}
+
+#[tokio::test]
+async fn ensure_game_not_running_returns_cancelled_when_token_pre_cancelled() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let h = setup_harness().await;
+    let probed = Arc::new(AtomicBool::new(false));
+    let probed_flag = Arc::clone(&probed);
+    let engine = h.engine.clone().with_running_process_probe(move |_, _| {
+        probed_flag.store(true, Ordering::SeqCst);
+        Ok(None)
+    });
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let err = engine
+        .ensure_game_not_running(&h.game_path, GAME_ID, &token)
+        .await
+        .expect_err("pre-cancelled token must return Cancelled");
+    assert!(matches!(err, AppError::Cancelled), "got {err:?}");
+    assert!(
+        !probed.load(Ordering::SeqCst),
+        "probe must not run when token is already cancelled"
+    );
 }

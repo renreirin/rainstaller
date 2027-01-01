@@ -383,14 +383,7 @@ fn load_library_roots_sync(raw_root: &Path) -> Result<Vec<PathBuf>> {
 
 fn canonical_or_dedup_key(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| clean_os_path(path));
-    let raw = resolved.to_string_lossy();
-    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(verbatim)
-    } else {
-        resolved
-    };
+    let stripped = crate::platform::strip_verbatim_prefix(&resolved);
     path_dedup_key(&clean_os_path(&stripped))
 }
 

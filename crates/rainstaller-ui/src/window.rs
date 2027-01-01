@@ -333,13 +333,19 @@ impl RainstallerWindow {
                     if needs_pending_sync && !pending_open {
                         action_dialog::sync_pending_dialog(entity.clone(), window, cx);
                     }
-                    if needs_pending_sync && pending_open {
+                    let allow_sibling_open = !launch_opts_open && {
+                        let win = entity.read(cx);
+                        win.app
+                            .read(cx)
+                            .can_open_sibling_dialog(win.launch_options_dialog_id.is_some())
+                    };
+                    if needs_pending_sync && pending_open && allow_sibling_open {
                         action_dialog::sync_pending_dialog(entity.clone(), window, cx);
                     }
-                    if needs_update_sync && update_open {
+                    if needs_update_sync && update_open && allow_sibling_open {
                         update_dialog::sync_update_dialog(entity.clone(), window, cx);
                     }
-                    if needs_loadout_sync && loadout_open {
+                    if needs_loadout_sync && loadout_open && allow_sibling_open {
                         loadout_dialog::sync_import_loadout_dialog(entity.clone(), window, cx);
                     }
                     if needs_launch_opts_sync && launch_opts_open {

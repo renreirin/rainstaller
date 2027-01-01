@@ -180,11 +180,7 @@ pub(crate) fn play_context_menu_entries(
     mode: LaunchMode,
     has_steam_app_id: bool,
 ) -> Vec<PlayMenuEntry> {
-    let effective = if !has_steam_app_id && mode == LaunchMode::Steam {
-        LaunchMode::Direct
-    } else {
-        mode
-    };
+    let effective = crate::launch_options_dialog::normalize_launch_mode(mode, has_steam_app_id);
     let mut entries = vec![PlayMenuEntry::Mode {
         mode: LaunchMode::Auto,
         checked: effective == LaunchMode::Auto,
@@ -229,11 +225,7 @@ pub(crate) fn build_play_context_menu(
         .into_iter()
         .map(|entry| match entry {
             PlayMenuEntry::Mode { mode, checked } => {
-                let label = match mode {
-                    LaunchMode::Auto => "Auto",
-                    LaunchMode::Steam => "Steam",
-                    LaunchMode::Direct => "Direct (.exe)",
-                };
+                let label = crate::launch_options_dialog::launch_mode_label(mode);
                 let v = view.clone();
                 let gid = game_id.clone();
                 FlyoutItem::Action(

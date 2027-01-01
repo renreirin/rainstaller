@@ -117,7 +117,7 @@ impl DeployEngine {
 
         let game = find_catalog_game(cat, &plan.game_id)?;
         let game_dir = self.resolve_game_dir(&cfg, &gs, game).await?;
-        self.ensure_game_not_running(&game_dir, &plan.game_id)
+        self.ensure_game_not_running(&game_dir, &plan.game_id, &token)
             .await?;
 
         if let Some(prev) = gs.deployed_root.as_deref()

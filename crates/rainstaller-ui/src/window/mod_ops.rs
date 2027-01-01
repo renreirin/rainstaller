@@ -360,6 +360,7 @@ impl RainstallerWindow {
                     let key = AppModel::verify_result_key(&game_id, &mod_id);
                     this.app.update(cx, |app, cx| {
                         app.verify_results.insert(key, verify.clone());
+                        app.clear_dismissible_launch_options();
                         app.pending_dialog = Some(PendingDialog::UninstallConfirm {
                             game_id,
                             mod_id,

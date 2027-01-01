@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
 };
 
@@ -286,6 +286,7 @@ pub struct OpsModel {
     tokens: BTreeMap<String, (CancellationToken, String)>,
     active_game_ops: BTreeMap<String, usize>,
     launching_games: BTreeSet<String>,
+    pending_launch_options_saves: HashSet<String>,
     update_all_tokens: BTreeMap<String, CancellationToken>,
 }
 
@@ -512,6 +513,19 @@ impl OpsModel {
 
     pub fn is_launching(&self, game_id: &str) -> bool {
         self.launching_games.contains(game_id)
+    }
+
+    pub fn mark_launch_options_saving(&mut self, game_id: &str) {
+        self.pending_launch_options_saves
+            .insert(game_id.to_string());
+    }
+
+    pub fn clear_launch_options_saving(&mut self, game_id: &str) {
+        self.pending_launch_options_saves.remove(game_id);
+    }
+
+    pub fn is_launch_options_saving(&self, game_id: &str) -> bool {
+        self.pending_launch_options_saves.contains(game_id)
     }
 
     pub fn active_summary(&self) -> (usize, Option<f64>) {

@@ -420,6 +420,10 @@ impl AppModel {
         }
     }
 
+    pub fn can_open_sibling_dialog(&self, launch_options_dialog_active: bool) -> bool {
+        self.launch_options_dialog.is_none() && !launch_options_dialog_active
+    }
+
     pub fn enabled_catalog_mod_count(&self, game_id: &str) -> usize {
         let Some(catalog) = self.catalog.as_ref() else {
             return 0;
@@ -523,7 +527,10 @@ impl AppModel {
 
     pub fn can_play_game(&self, game_id: &str, ops: &OpsModel) -> bool {
         let folder = self.folder_info(game_id);
-        folder.active_path().is_some() && folder.is_verified() && !ops.is_game_locked(game_id)
+        folder.active_path().is_some()
+            && folder.is_verified()
+            && !ops.is_game_locked(game_id)
+            && !ops.is_launch_options_saving(game_id)
     }
 
     pub fn active_game(&self) -> Option<&Game> {

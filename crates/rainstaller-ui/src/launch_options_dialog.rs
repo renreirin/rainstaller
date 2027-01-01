@@ -80,7 +80,15 @@ pub(crate) fn launch_mode_options(
     }
 }
 
-fn launch_mode_label(mode: LaunchMode) -> &'static str {
+pub(crate) fn normalize_launch_mode(mode: LaunchMode, has_steam_app_id: bool) -> LaunchMode {
+    if !has_steam_app_id && mode == LaunchMode::Steam {
+        LaunchMode::Direct
+    } else {
+        mode
+    }
+}
+
+pub(crate) fn launch_mode_label(mode: LaunchMode) -> &'static str {
     match mode {
         LaunchMode::Auto => "Auto",
         LaunchMode::Steam => "Steam",
@@ -574,5 +582,28 @@ mod tests {
             launch_mode_options(false, false),
             &[LaunchMode::Auto, LaunchMode::Direct]
         );
+    }
+
+    #[test]
+    fn normalize_launch_mode_and_labels_handle_missing_steam_app_id() {
+        assert_eq!(
+            normalize_launch_mode(LaunchMode::Steam, true),
+            LaunchMode::Steam
+        );
+        assert_eq!(
+            normalize_launch_mode(LaunchMode::Steam, false),
+            LaunchMode::Direct
+        );
+        assert_eq!(
+            normalize_launch_mode(LaunchMode::Auto, false),
+            LaunchMode::Auto
+        );
+        assert_eq!(
+            normalize_launch_mode(LaunchMode::Direct, false),
+            LaunchMode::Direct
+        );
+        assert_eq!(launch_mode_label(LaunchMode::Auto), "Auto");
+        assert_eq!(launch_mode_label(LaunchMode::Steam), "Steam");
+        assert_eq!(launch_mode_label(LaunchMode::Direct), "Direct (.exe)");
     }
 }

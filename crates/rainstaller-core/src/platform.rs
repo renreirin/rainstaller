@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tokio_util::sync::CancellationToken;
+
 use crate::{
     config::{GameLaunchOptions, LaunchMode},
     error::{AppError, Result, map_io_error},
@@ -236,24 +238,28 @@ fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
 
-fn normalized_path_components(path: &Path) -> Vec<String> {
+/// Strips Windows extended-length verbatim prefixes (`\\?\UNC\` and `\\?\`).
+pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(verbatim)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn path_components_pure(path: &Path) -> Vec<String> {
     if is_blank_path(path) {
         return Vec::new();
     }
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
-    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
-        verbatim.to_string()
+    let stripped = strip_verbatim_prefix(path);
+    let raw = stripped.to_string_lossy();
+    let normalized = if cfg!(windows) {
+        raw.replace('/', "\\")
     } else {
         raw.into_owned()
-    };
-
-    let normalized = if cfg!(windows) {
-        stripped.replace('/', "\\")
-    } else {
-        stripped
     };
 
     let mut comps = Vec::new();
@@ -273,13 +279,36 @@ fn normalized_path_components(path: &Path) -> Vec<String> {
     comps
 }
 
-fn match_process_in_dir_components(
-    dir_comps: &[String],
+fn game_dir_candidate_components(game_dir: &Path) -> Vec<Vec<String>> {
+    if is_blank_path(game_dir) {
+        return Vec::new();
+    }
+    let mut candidates = Vec::with_capacity(2);
+    if let Ok(canon) = fs::canonicalize(game_dir) {
+        let canon_comps = path_components_pure(&canon);
+        if !canon_comps.is_empty() {
+            candidates.push(canon_comps);
+        }
+    }
+    let raw_comps = path_components_pure(game_dir);
+    if !raw_comps.is_empty() && !candidates.iter().any(|c| c == &raw_comps) {
+        candidates.push(raw_comps);
+    }
+    candidates
+}
+
+fn match_process_in_dir_candidates(
+    dir_candidates: &[Vec<String>],
     pid: u32,
     proc_path: &Path,
 ) -> Option<RunningProcess> {
-    let proc_comps = normalized_path_components(proc_path);
-    if proc_comps.len() <= dir_comps.len() || proc_comps[..dir_comps.len()] != *dir_comps {
+    let proc_comps = path_components_pure(proc_path);
+    let matched = dir_candidates.iter().any(|dir_comps| {
+        !dir_comps.is_empty()
+            && proc_comps.len() > dir_comps.len()
+            && proc_comps[..dir_comps.len()] == *dir_comps
+    });
+    if !matched {
         return None;
     }
     let executable = proc_path
@@ -292,18 +321,19 @@ fn match_process_in_dir_components(
 
 /// Returns the first process in `processes` whose executable image resides inside `game_dir`.
 ///
-/// Compares canonicalized/normalized path components (case-insensitively on Windows), rejecting
-/// sibling prefix collisions such as `C:\Games\GTFO` vs `C:\Games\GTFO2\GTFO.exe`.
+/// Pre-normalizes `game_dir` once (canonicalized + raw forms) and matches process image paths
+/// purely via normalized path components (case-insensitively on Windows), rejecting sibling
+/// prefix collisions such as `C:\Games\GTFO` vs `C:\Games\GTFO2\GTFO.exe`.
 pub fn find_running_process_in_dir(
     game_dir: &Path,
     processes: &[(u32, PathBuf)],
 ) -> Option<RunningProcess> {
-    let dir_comps = normalized_path_components(game_dir);
-    if dir_comps.is_empty() {
+    let dir_candidates = game_dir_candidate_components(game_dir);
+    if dir_candidates.is_empty() {
         return None;
     }
     for (pid, proc_path) in processes {
-        if let Some(hit) = match_process_in_dir_components(&dir_comps, *pid, proc_path) {
+        if let Some(hit) = match_process_in_dir_candidates(&dir_candidates, *pid, proc_path) {
             return Some(hit);
         }
     }
@@ -369,9 +399,13 @@ fn query_process_image_path(handle: windows::Win32::Foundation::HANDLE) -> Optio
 }
 
 /// Enumerates running Windows processes via Toolhelp and returns the first process executing from
-/// inside `game_dir`. Best-effort: returns `None` if snapshot creation fails or access is denied.
+/// inside `game_dir`. Best-effort: returns `Ok(None)` if snapshot creation fails or access is denied,
+/// and `Err(AppError::Cancelled)` immediately if `token` is cancelled.
 #[cfg(windows)]
-pub fn find_running_game_process_os(game_dir: &Path) -> Option<RunningProcess> {
+pub fn find_running_game_process_os(
+    game_dir: &Path,
+    token: &CancellationToken,
+) -> Result<Option<RunningProcess>> {
     use std::mem::size_of;
     use windows::Win32::System::{
         Diagnostics::ToolHelp::{
@@ -381,13 +415,23 @@ pub fn find_running_game_process_os(game_dir: &Path) -> Option<RunningProcess> {
         Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
 
-    let dir_comps = normalized_path_components(game_dir);
-    if dir_comps.is_empty() {
-        return None;
+    if token.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
+
+    let dir_candidates = game_dir_candidate_components(game_dir);
+    if dir_candidates.is_empty() {
+        return Ok(None);
+    }
+
+    if token.is_cancelled() {
+        return Err(AppError::Cancelled);
     }
 
     // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointer arguments.
-    let snapshot_handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let Ok(snapshot_handle) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Ok(None);
+    };
     let _snapshot = HandleGuard(snapshot_handle);
 
     let self_pid = std::process::id();
@@ -398,10 +442,13 @@ pub fn find_running_game_process_os(game_dir: &Path) -> Option<RunningProcess> {
 
     // SAFETY: `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()` and `snapshot_handle` is valid.
     if unsafe { Process32FirstW(snapshot_handle, &mut entry) }.is_err() {
-        return None;
+        return Ok(None);
     }
 
     loop {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let pid = entry.th32ProcessID;
         if pid != 0 && pid != self_pid {
             // SAFETY: Requesting limited query access for a single PID; closed immediately by `HandleGuard`.
@@ -410,9 +457,10 @@ pub fn find_running_game_process_os(game_dir: &Path) -> Option<RunningProcess> {
             {
                 let _proc_guard = HandleGuard(proc_handle);
                 if let Some(image_path) = query_process_image_path(proc_handle)
-                    && let Some(hit) = match_process_in_dir_components(&dir_comps, pid, &image_path)
+                    && let Some(hit) =
+                        match_process_in_dir_candidates(&dir_candidates, pid, &image_path)
                 {
-                    return Some(hit);
+                    return Ok(Some(hit));
                 }
             }
         }
@@ -422,12 +470,18 @@ pub fn find_running_game_process_os(game_dir: &Path) -> Option<RunningProcess> {
         }
     }
 
-    None
+    Ok(None)
 }
 
 #[cfg(not(windows))]
-pub fn find_running_game_process_os(_game_dir: &Path) -> Option<RunningProcess> {
-    None
+pub fn find_running_game_process_os(
+    _game_dir: &Path,
+    token: &CancellationToken,
+) -> Result<Option<RunningProcess>> {
+    if token.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
+    Ok(None)
 }
 
 fn clean_dir_for_launch(path: &Path) -> PathBuf {
@@ -1665,19 +1719,66 @@ mod tests {
     }
 
     #[test]
-    fn find_running_process_in_dir_matches_canonical_tempdir_and_non_verbatim_process_path() {
-        let dir = TempDir::new().expect("temp dir");
-        let exe = dir.path().join("Game.exe");
-        std::fs::write(&exe, b"bin").expect("write exe");
-        let canon_dir = std::fs::canonicalize(dir.path()).expect("canonicalize");
+    fn strip_verbatim_prefix_handles_drive_unc_and_regular_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Games\GTFO")),
+            PathBuf::from(r"C:\Games\GTFO")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\GTFO")),
+            PathBuf::from(r"\\server\share\GTFO")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Games\GTFO")),
+            PathBuf::from(r"C:\Games\GTFO")
+        );
+    }
 
-        let hit = find_running_process_in_dir(&canon_dir, &[(7777, exe.clone())])
-            .expect("canonical dir must match non-verbatim child");
+    #[test]
+    fn find_running_game_process_os_returns_cancelled_when_token_pre_cancelled() {
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let err = find_running_game_process_os(Path::new(r"C:\Games\GTFO"), &token)
+            .expect_err("pre-cancelled token must abort process scan");
+        assert!(matches!(err, AppError::Cancelled), "got {err:?}");
+    }
+
+    #[test]
+    fn find_running_process_in_dir_matches_canonical_and_non_canonical_without_disk_exe() {
+        let dir = TempDir::new().expect("temp dir");
+        let canon_dir = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        let plain_canon = strip_verbatim_prefix(&canon_dir);
+
+        // Process executable does not exist on disk; matching must use pure normalized components.
+        let ghost_exe = plain_canon.join("Sub").join("GhostGame.exe");
+        let hit = find_running_process_in_dir(dir.path(), &[(7777, ghost_exe.clone())])
+            .expect("raw game_dir must match non-existent canonical child");
         assert_eq!(
             hit,
             RunningProcess {
-                executable: "Game.exe".to_string(),
+                executable: "GhostGame.exe".to_string(),
                 pid: 7777,
+            }
+        );
+
+        let verbatim_ghost = canon_dir.join("Sub").join("GhostGame.exe");
+        let hit_verbatim = find_running_process_in_dir(&canon_dir, &[(8888, verbatim_ghost)])
+            .expect("canonical verbatim game_dir must match verbatim child");
+        assert_eq!(
+            hit_verbatim,
+            RunningProcess {
+                executable: "GhostGame.exe".to_string(),
+                pid: 8888,
+            }
+        );
+
+        let hit_plain = find_running_process_in_dir(&canon_dir, &[(9999, ghost_exe)])
+            .expect("canonical verbatim game_dir must match non-verbatim child");
+        assert_eq!(
+            hit_plain,
+            RunningProcess {
+                executable: "GhostGame.exe".to_string(),
+                pid: 9999,
             }
         );
     }

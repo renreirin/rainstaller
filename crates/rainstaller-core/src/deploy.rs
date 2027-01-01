@@ -116,7 +116,8 @@ pub struct LoadoutApplyResult {
     pub notices: Vec<String>,
 }
 
-type RunningProcessProbe = Arc<dyn Fn(&Path) -> Option<RunningProcess> + Send + Sync>;
+type RunningProcessProbe =
+    Arc<dyn Fn(&Path, &CancellationToken) -> Result<Option<RunningProcess>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct DeployEngine {
@@ -157,7 +158,10 @@ impl DeployEngine {
     #[cfg(test)]
     pub(crate) fn with_running_process_probe(
         mut self,
-        probe: impl Fn(&Path) -> Option<RunningProcess> + Send + Sync + 'static,
+        probe: impl Fn(&Path, &CancellationToken) -> Result<Option<RunningProcess>>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         self.running_process_probe = Arc::new(probe);
         self
@@ -167,11 +171,16 @@ impl DeployEngine {
         &self,
         game_dir: &Path,
         game_id: &str,
+        token: &CancellationToken,
     ) -> Result<()> {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let probe = self.running_process_probe.clone();
         let dir = game_dir.to_path_buf();
         let gid = game_id.to_string();
-        if let Some(proc_info) = tokio::task::spawn_blocking(move || (probe)(&dir)).await? {
+        let tok = token.clone();
+        if let Some(proc_info) = tokio::task::spawn_blocking(move || (probe)(&dir, &tok)).await?? {
             return Err(AppError::GameRunning {
                 game_id: gid,
                 executable: proc_info.executable,
