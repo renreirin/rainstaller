@@ -333,6 +333,9 @@ impl RainstallerWindow {
             Some(GlobalShortcutAction::FocusSearch) => {
                 self.search_input.focus_handle(cx).focus(window, cx);
             }
+            Some(GlobalShortcutAction::PasteLoadout) => {
+                self.try_paste_loadout_from_clipboard(window, cx);
+            }
             Some(GlobalShortcutAction::OpenHome) => {
                 self.open_home(cx);
             }

@@ -329,6 +329,47 @@ impl RainstallerWindow {
         .detach();
     }
 
+    pub fn open_mod_config_file(
+        &mut self,
+        game_dir: PathBuf,
+        rel_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine(cx);
+        let rx =
+            bridge::spawn_tokio(async move { engine.open_config_file(game_dir, rel_path).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(Err(err)) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.push_toast(
+                    Toast::error(err.to_string()).title("Failed to open config file"),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    pub fn reveal_mod_file(&mut self, game_dir: PathBuf, rel_path: String, cx: &mut Context<Self>) {
+        let engine = self.engine(cx);
+        let rx =
+            bridge::spawn_tokio(async move { engine.reveal_in_explorer(game_dir, rel_path).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(Err(err)) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.push_toast(
+                    Toast::error(err.to_string()).title("Failed to show file in Explorer"),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     pub fn launch_game(&mut self, game_id: String, cx: &mut Context<Self>) {
         if !self.app.read(cx).can_play_game(&game_id, self.ops.read(cx)) {
             return;

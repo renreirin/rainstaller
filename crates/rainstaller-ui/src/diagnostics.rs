@@ -579,6 +579,7 @@ mod tests {
                 override_path: Some(PathBuf::from(r"C:\Users\Alice\Games\RoR2")),
                 detected: None,
                 override_verified: true,
+                config_dir: None,
             },
         );
         let mk_mod = |id: &str, ver: &str| Mod {

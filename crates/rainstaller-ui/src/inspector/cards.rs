@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use gpui_kit::{
     App, BoxShadow, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -116,6 +116,7 @@ pub(super) struct CardContext<'a> {
     pub view: &'a Entity<RainstallerWindow>,
     pub item: &'a MergedModItem,
     pub op: Option<&'a ModOpState>,
+    pub game_dir: Option<&'a Path>,
     pub dep_lookup: &'a HashMap<String, MergedModItem>,
     pub conflict_names: &'a [String],
     pub game_locked: bool,
@@ -793,7 +794,21 @@ pub(super) fn render_files_card(
                         .into_any_element()
                 } else {
                     v_flex()
-                        .children(files.iter().map(|file| {
+                        .children(files.iter().enumerate().map(|(ix, file)| {
+                            let show_badges =
+                                file.backed_up || file.preserve || file.preserved_on_disable;
+                            let show_config_actions = ctx.game_dir.is_some()
+                                && file.preserve
+                                && (item.enabled || file.preserved_on_disable);
+                            let can_open_config = show_config_actions
+                                && rainstaller_core::is_safe_config_extension(&file.rel_path);
+                            let game_dir_for_open = ctx.game_dir.map(Path::to_path_buf);
+                            let game_dir_for_reveal = ctx.game_dir.map(Path::to_path_buf);
+                            let open_view = ctx.view.clone();
+                            let reveal_view = ctx.view.clone();
+                            let open_rel = file.rel_path.clone();
+                            let reveal_rel = file.rel_path.clone();
+
                             v_flex()
                                 .gap(px(4.0))
                                 .px(px(14.0))
@@ -825,37 +840,156 @@ pub(super) fn render_files_card(
                                                 .child(state::format_bytes(file.size)),
                                         ),
                                 )
-                                .when(
-                                    file.backed_up || file.preserve || file.preserved_on_disable,
-                                    |this| {
-                                        this.child(
-                                            h_flex()
-                                                .gap(px(4.0))
-                                                .flex_wrap()
-                                                .when(file.backed_up, |this| {
-                                                    this.child(mod_list::pill(
-                                                        "Backup",
-                                                        p.badge_neutral_bg,
-                                                        p.badge_neutral_fg,
-                                                    ))
-                                                })
-                                                .when(file.preserve, |this| {
-                                                    this.child(mod_list::pill(
-                                                        "Preserved",
-                                                        p.badge_neutral_bg,
-                                                        p.badge_neutral_fg,
-                                                    ))
-                                                })
-                                                .when(file.preserved_on_disable, |this| {
-                                                    this.child(mod_list::pill(
-                                                        "Kept on disable",
-                                                        p.badge_warning_bg,
-                                                        p.badge_warning_fg,
-                                                    ))
-                                                }),
-                                        )
-                                    },
-                                )
+                                .when(show_badges || show_config_actions, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(4.0))
+                                                    .flex_wrap()
+                                                    .when(file.backed_up, |this| {
+                                                        this.child(mod_list::pill(
+                                                            "Backup",
+                                                            p.badge_neutral_bg,
+                                                            p.badge_neutral_fg,
+                                                        ))
+                                                    })
+                                                    .when(file.preserve, |this| {
+                                                        this.child(mod_list::pill(
+                                                            "Preserved",
+                                                            p.badge_neutral_bg,
+                                                            p.badge_neutral_fg,
+                                                        ))
+                                                    })
+                                                    .when(file.preserved_on_disable, |this| {
+                                                        this.child(mod_list::pill(
+                                                            "Kept on disable",
+                                                            p.badge_warning_bg,
+                                                            p.badge_warning_fg,
+                                                        ))
+                                                    }),
+                                            )
+                                            .when(show_config_actions, |this| {
+                                                let open_label =
+                                                    format!("Open {}", file.rel_path);
+                                                let reveal_label = format!(
+                                                    "Show {} in Explorer",
+                                                    file.rel_path
+                                                );
+                                                this.child(
+                                                    h_flex()
+                                                        .flex_shrink_0()
+                                                        .gap(px(2.0))
+                                                        .items_center()
+                                                        .when(can_open_config, |this| {
+                                                            let dir = game_dir_for_open.clone();
+                                                            let rel = open_rel.clone();
+                                                            let v = open_view.clone();
+                                                            this.child(
+                                                                BaseButton::new(
+                                                                    SharedString::from(format!(
+                                                                        "insp-file-open-{}-{ix}",
+                                                                        item.id
+                                                                    )),
+                                                                )
+                                                                .relative()
+                                                                .w(px(22.0))
+                                                                .h(px(22.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .rounded(theme::RADIUS_CONTROL)
+                                                                .cursor_pointer()
+                                                                .hover(move |s| s.bg(hover))
+                                                                .active(move |s| s.bg(press))
+                                                                .focus_visible(move |s| {
+                                                                    s.shadow(inset_focus_ring(
+                                                                        accent,
+                                                                    ))
+                                                                })
+                                                                .accessibility_label(open_label)
+                                                                .tooltip(|window, cx| {
+                                                                    controls::tooltip(
+                                                                        "Open config file",
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                })
+                                                                .on_click(move |_, _, cx| {
+                                                                    if let Some(dir) = dir.clone() {
+                                                                        let rel = rel.clone();
+                                                                        v.update(cx, |this, cx| {
+                                                                            this.open_mod_config_file(
+                                                                                dir, rel, cx,
+                                                                            );
+                                                                        });
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    Icon::new(
+                                                                        IconName::ExternalLink,
+                                                                    )
+                                                                    .size(px(12.0))
+                                                                    .text_color(p.muted),
+                                                                ),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            BaseButton::new(SharedString::from(
+                                                                format!(
+                                                                    "insp-file-reveal-{}-{ix}",
+                                                                    item.id
+                                                                ),
+                                                            ))
+                                                            .relative()
+                                                            .w(px(22.0))
+                                                            .h(px(22.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded(theme::RADIUS_CONTROL)
+                                                            .cursor_pointer()
+                                                            .hover(move |s| s.bg(hover))
+                                                            .active(move |s| s.bg(press))
+                                                            .focus_visible(move |s| {
+                                                                s.shadow(inset_focus_ring(accent))
+                                                            })
+                                                            .accessibility_label(reveal_label)
+                                                            .tooltip(|window, cx| {
+                                                                controls::tooltip(
+                                                                    "Show in Explorer",
+                                                                    window,
+                                                                    cx,
+                                                                )
+                                                            })
+                                                            .on_click(move |_, _, cx| {
+                                                                if let Some(dir) =
+                                                                    game_dir_for_reveal.clone()
+                                                                {
+                                                                    let rel = reveal_rel.clone();
+                                                                    reveal_view.update(
+                                                                        cx,
+                                                                        |this, cx| {
+                                                                            this.reveal_mod_file(
+                                                                                dir, rel, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            })
+                                                            .child(
+                                                                Icon::new(IconName::FolderOpen)
+                                                                    .size(px(12.0))
+                                                                    .text_color(p.muted),
+                                                            ),
+                                                        ),
+                                                )
+                                            }),
+                                    )
+                                })
                         }))
                         .into_any_element()
                 };
