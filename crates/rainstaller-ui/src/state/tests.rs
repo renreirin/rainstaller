@@ -1079,6 +1079,43 @@ fn maximized_and_minimized_preserve_normal_logical_bounds_and_restore_flag() {
 }
 
 #[test]
+fn normal_resize_without_native_placement_clears_stale_normal_rect() {
+    let stale_rect = rainstaller_core::PhysicalRect {
+        left: 100,
+        top: 80,
+        right: 1840,
+        bottom: 1220,
+    };
+    let prev = rainstaller_core::WindowBounds {
+        x: 100.0,
+        y: 80.0,
+        width: 1160.0,
+        height: 760.0,
+        maximized: false,
+        normal_rect: Some(stale_rect),
+    };
+    let resized = rainstaller_core::WindowBounds {
+        x: 240.0,
+        y: 120.0,
+        width: 1400.0,
+        height: 900.0,
+        maximized: false,
+        normal_rect: None,
+    };
+    assert_eq!(
+        next_persisted_window_bounds(Some(prev), resized, false, None),
+        Some(rainstaller_core::WindowBounds {
+            x: 240.0,
+            y: 120.0,
+            width: 1400.0,
+            height: 900.0,
+            maximized: false,
+            normal_rect: None,
+        })
+    );
+}
+
+#[test]
 fn step_focused_mod_starts_at_first_or_last_and_clamps_bounds() {
     let ids: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
 

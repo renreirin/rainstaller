@@ -145,24 +145,21 @@ pub fn validate_window_bounds(
 
 const MIN_VISIBLE_PHYSICAL_INTERSECTION_PX: i64 = 80;
 
-/// Validates a saved Win32 workspace-coordinate rect against active monitor work areas.
+/// Validates and clamps a saved Win32 workspace-coordinate rect against active monitor work areas.
+/// Returns `None` when degenerate, undersized, or lacking visible overlap with any active work area.
 pub fn validate_physical_rect(
     rect: PhysicalRect,
     work_areas: &[PhysicalRect],
     min_width: i32,
     min_height: i32,
-) -> bool {
+) -> Option<PhysicalRect> {
     if min_width <= 0 || min_height <= 0 || work_areas.is_empty() {
-        return false;
+        return None;
     }
-    let (Some(width), Some(height)) = (
-        rect.right.checked_sub(rect.left),
-        rect.bottom.checked_sub(rect.top),
-    ) else {
-        return false;
-    };
+    let width = rect.right.checked_sub(rect.left)?;
+    let height = rect.bottom.checked_sub(rect.top)?;
     if width < min_width || height < min_height {
-        return false;
+        return None;
     }
 
     let r_left = i64::from(rect.left);
@@ -170,6 +167,7 @@ pub fn validate_physical_rect(
     let r_right = i64::from(rect.right);
     let r_bottom = i64::from(rect.bottom);
 
+    let mut best: Option<(i128, PhysicalRect)> = None;
     for &wa in work_areas {
         let wa_left = i64::from(wa.left);
         let wa_top = i64::from(wa.top);
@@ -182,13 +180,49 @@ pub fn validate_physical_rect(
         }
         let inter_w = (r_right.min(wa_right) - r_left.max(wa_left)).max(0);
         let inter_h = (r_bottom.min(wa_bottom) - r_top.max(wa_top)).max(0);
-        if inter_w >= MIN_VISIBLE_PHYSICAL_INTERSECTION_PX.min(wa_w)
-            && inter_h >= MIN_VISIBLE_PHYSICAL_INTERSECTION_PX.min(wa_h)
+        if inter_w < MIN_VISIBLE_PHYSICAL_INTERSECTION_PX.min(wa_w)
+            || inter_h < MIN_VISIBLE_PHYSICAL_INTERSECTION_PX.min(wa_h)
         {
-            return true;
+            continue;
+        }
+        let area = i128::from(inter_w) * i128::from(inter_h);
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, wa));
         }
     }
-    false
+
+    let (_, wa) = best?;
+    let wa_left = i64::from(wa.left);
+    let wa_top = i64::from(wa.top);
+    let wa_right = i64::from(wa.right);
+    let wa_bottom = i64::from(wa.bottom);
+    let wa_w = wa_right - wa_left;
+    let wa_h = wa_bottom - wa_top;
+
+    let clamped_w = i64::from(width).min(wa_w);
+    let clamped_h = i64::from(height).min(wa_h);
+    if clamped_w < i64::from(min_width) || clamped_h < i64::from(min_height) {
+        return None;
+    }
+
+    let min_vis_w = MIN_VISIBLE_PHYSICAL_INTERSECTION_PX.min(wa_w);
+    let min_vis_bar = MIN_VISIBLE_PHYSICAL_INTERSECTION_PX.min(wa_h);
+
+    let min_left = wa_left + min_vis_w - clamped_w;
+    let max_left = (wa_right - min_vis_w).max(min_left);
+    let left = r_left.clamp(min_left, max_left);
+    let right = left + clamped_w;
+
+    let max_top = (wa_bottom - min_vis_bar).max(wa_top);
+    let top = r_top.clamp(wa_top, max_top);
+    let bottom = top + clamped_h;
+
+    Some(PhysicalRect {
+        left: i32::try_from(left).ok()?,
+        top: i32::try_from(top).ok()?,
+        right: i32::try_from(right).ok()?,
+        bottom: i32::try_from(bottom).ok()?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1134,96 +1168,153 @@ mod tests {
             right: 0,
             bottom: 1000,
         };
-        assert!(validate_physical_rect(
-            PhysicalRect {
-                left: 100,
-                top: 100,
-                right: 1300,
-                bottom: 900,
-            },
-            &[primary],
-            920,
-            620,
-        ));
-        assert!(validate_physical_rect(
-            PhysicalRect {
-                left: -1600,
-                top: 20,
-                right: -400,
-                bottom: 820,
-            },
-            &[primary, left_shifted],
-            920,
-            620,
-        ));
+        assert!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: 100,
+                    top: 100,
+                    right: 1300,
+                    bottom: 900,
+                },
+                &[primary],
+                920,
+                620,
+            )
+            .is_some()
+        );
+        assert!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: -1600,
+                    top: 20,
+                    right: -400,
+                    bottom: 820,
+                },
+                &[primary, left_shifted],
+                920,
+                620,
+            )
+            .is_some()
+        );
         // Disconnected right monitor.
-        assert!(!validate_physical_rect(
-            PhysicalRect {
-                left: 2600,
-                top: 100,
-                right: 3800,
-                bottom: 900,
-            },
-            &[primary],
-            920,
-            620,
-        ));
+        assert_eq!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: 2600,
+                    top: 100,
+                    right: 3800,
+                    bottom: 900,
+                },
+                &[primary],
+                920,
+                620,
+            ),
+            None
+        );
         // Sliver below 80px overlap.
-        assert!(!validate_physical_rect(
-            PhysicalRect {
-                left: 2500,
-                top: 100,
-                right: 3700,
-                bottom: 900,
-            },
-            &[primary],
-            920,
-            620,
-        ));
+        assert_eq!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: 2500,
+                    top: 100,
+                    right: 3700,
+                    bottom: 900,
+                },
+                &[primary],
+                920,
+                620,
+            ),
+            None
+        );
         // Inverted, undersized, overflow, empty work areas.
-        assert!(!validate_physical_rect(
-            PhysicalRect {
-                left: 500,
-                top: 100,
-                right: 400,
-                bottom: 900,
-            },
-            &[primary],
-            920,
-            620,
-        ));
-        assert!(!validate_physical_rect(
-            PhysicalRect {
-                left: 0,
-                top: 0,
-                right: 600,
-                bottom: 700,
-            },
-            &[primary],
-            920,
-            620,
-        ));
-        assert!(!validate_physical_rect(
-            PhysicalRect {
-                left: i32::MIN,
-                top: 0,
-                right: 1000,
-                bottom: 900,
-            },
-            &[primary],
-            920,
-            620,
-        ));
-        assert!(!validate_physical_rect(
-            PhysicalRect {
-                left: 100,
-                top: 100,
-                right: 1300,
-                bottom: 900,
-            },
-            &[],
-            920,
-            620,
-        ));
+        assert_eq!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: 500,
+                    top: 100,
+                    right: 400,
+                    bottom: 900,
+                },
+                &[primary],
+                920,
+                620,
+            ),
+            None
+        );
+        assert_eq!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: 0,
+                    top: 0,
+                    right: 600,
+                    bottom: 700,
+                },
+                &[primary],
+                920,
+                620,
+            ),
+            None
+        );
+        assert_eq!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: i32::MIN,
+                    top: 0,
+                    right: 1000,
+                    bottom: 900,
+                },
+                &[primary],
+                920,
+                620,
+            ),
+            None
+        );
+        assert_eq!(
+            validate_physical_rect(
+                PhysicalRect {
+                    left: 100,
+                    top: 100,
+                    right: 1300,
+                    bottom: 900,
+                },
+                &[],
+                920,
+                620,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn validate_physical_rect_clamps_offscreen_title_bar_into_work_area() {
+        let wa = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let offscreen_top = PhysicalRect {
+            left: -1000,
+            top: -600,
+            right: 160,
+            bottom: 160,
+        };
+        let clamped = validate_physical_rect(offscreen_top, &[wa], 920, 620)
+            .expect("partially visible rect should clamp into work area");
+        assert!(
+            clamped.top >= wa.top,
+            "top={} < wa.top={}",
+            clamped.top,
+            wa.top
+        );
+        assert!(
+            clamped.top <= wa.bottom - 80,
+            "top={} leaves title bar off bottom",
+            clamped.top
+        );
+        assert_eq!(clamped.right - clamped.left, 1160);
+        assert_eq!(clamped.bottom - clamped.top, 760);
+        let horiz_overlap = clamped.right.min(wa.right) - clamped.left.max(wa.left);
+        assert!(horiz_overlap >= 80, "horiz_overlap={horiz_overlap}");
     }
 }

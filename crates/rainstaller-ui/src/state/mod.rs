@@ -52,15 +52,15 @@ pub fn next_persisted_window_bounds(
     }
 
     let maximized = placement.map(|(_, m)| m).unwrap_or(current.maximized);
-    let normal_rect = placement
-        .map(|(r, _)| r)
-        .or(current.normal_rect)
-        .or_else(|| previous.and_then(|p| p.normal_rect));
 
     if maximized {
         let base = previous
             .filter(|p| has_valid_logical_bounds(*p))
             .unwrap_or(current);
+        let normal_rect = placement
+            .map(|(r, _)| r)
+            .or(current.normal_rect)
+            .or_else(|| previous.and_then(|p| p.normal_rect));
         return Some(rainstaller_core::WindowBounds {
             x: base.x,
             y: base.y,
@@ -71,6 +71,7 @@ pub fn next_persisted_window_bounds(
         });
     }
 
+    let normal_rect = placement.map(|(r, _)| r).or(current.normal_rect);
     Some(rainstaller_core::WindowBounds {
         x: current.x,
         y: current.y,

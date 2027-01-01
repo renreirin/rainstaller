@@ -3,6 +3,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -364,14 +365,28 @@ pub fn format_last_error_entry(
     truncate_utf8_bytes(&raw, MAX_ERROR_LOG_BYTES).to_string()
 }
 
+static ERROR_LOG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub fn write_last_error_log(path: &Path, kind: &str, detail: &str) -> bool {
-    if let Some(parent) = path.parent()
-        && fs::create_dir_all(parent).is_err()
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent
+        && fs::create_dir_all(dir).is_err()
     {
         return false;
     }
+    let dir = parent.unwrap_or_else(|| Path::new("."));
+    let seq = ERROR_LOG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!("last-error.{}.{seq}.tmp", std::process::id()));
     let entry = format_last_error_entry(current_unix_secs(), APP_VERSION, kind, detail);
-    fs::write(path, entry.as_bytes()).is_ok()
+    if fs::write(&tmp_path, entry.as_bytes()).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return false;
+    }
+    if fs::rename(&tmp_path, path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return false;
+    }
+    true
 }
 
 fn write_default_last_error_log(kind: &str, detail: &str) -> Option<PathBuf> {
@@ -457,6 +472,34 @@ mod tests {
         assert!(second.len() <= MAX_ERROR_LOG_BYTES);
         assert!(!second.contains("first failure"));
         assert!(second.contains("kind: panic"));
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .expect("read parent")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "leftover .tmp files: {leftover_tmps:?}"
+        );
+
+        // Atomic rename onto an existing directory fails cleanly and leaves no .tmp file.
+        let blocked = dir.join("blocked-dir");
+        std::fs::create_dir_all(&blocked).expect("create blocking dir");
+        assert!(!write_last_error_log(
+            &blocked,
+            "panic",
+            "cannot replace dir"
+        ));
+        let blocked_tmps: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            blocked_tmps.is_empty(),
+            "leftover .tmp after failed rename: {blocked_tmps:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

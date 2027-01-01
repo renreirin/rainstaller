@@ -143,6 +143,16 @@ fn apply_appearance_to_window(
     (effective, snapshot)
 }
 
+pub(crate) fn resolve_startup_restore_actions(
+    restored: bool,
+    maximized: bool,
+    already_maximized: bool,
+) -> (bool, bool) {
+    let fallback_maximize = !restored && maximized && !already_maximized;
+    let bounds_restore_pending = restored || fallback_maximize;
+    (fallback_maximize, bounds_restore_pending)
+}
+
 impl RainstallerWindow {
     pub fn new(
         engine: CoreEngine,
@@ -173,14 +183,21 @@ impl RainstallerWindow {
         let (effective_backdrop, initial_os_appearance) =
             apply_appearance_to_window(window, initial_pref, initial_backdrop, initial_anim, cx);
         let bounds_restore_pending = if let Some((rect, maximized)) = pending_placement {
-            let _ = platform_win::restore_window_placement(window, rect, maximized);
-            let restore_view = cx.entity().downgrade();
-            window.defer(cx, move |_, cx| {
-                let _ = restore_view.update(cx, |this, _| {
-                    this.bounds_restore_pending = false;
+            let restored = platform_win::restore_window_placement(window, rect, maximized);
+            let (fallback_maximize, pending) =
+                resolve_startup_restore_actions(restored, maximized, window.is_maximized());
+            if fallback_maximize {
+                window.zoom_window();
+            }
+            if pending {
+                let restore_view = cx.entity().downgrade();
+                window.defer(cx, move |_, cx| {
+                    let _ = restore_view.update(cx, |this, _| {
+                        this.bounds_restore_pending = false;
+                    });
                 });
-            });
-            true
+            }
+            pending
         } else {
             false
         };

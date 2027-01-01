@@ -167,17 +167,15 @@ fn main() -> anyhow::Result<()> {
                 .map(|(display, _)| display.id())
         });
         let phys_work_areas = platform_win::enumerate_monitor_work_areas();
-        let pending_placement = initial_config
-            .window_bounds
-            .and_then(|saved| saved.normal_rect.map(|rect| (rect, saved.maximized)))
-            .filter(|(rect, _)| {
-                validate_physical_rect(
-                    *rect,
-                    &phys_work_areas,
-                    MIN_WINDOW_WIDTH as i32,
-                    MIN_WINDOW_HEIGHT as i32,
-                )
-            });
+        let pending_placement = initial_config.window_bounds.and_then(|saved| {
+            let clamped = validate_physical_rect(
+                saved.normal_rect?,
+                &phys_work_areas,
+                MIN_WINDOW_WIDTH as i32,
+                MIN_WINDOW_HEIGHT as i32,
+            )?;
+            Some((clamped, saved.maximized))
+        });
         let initial_bounds = validated
             .map(|b| {
                 let rect = Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height)));

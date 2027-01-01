@@ -1130,4 +1130,28 @@ mod tests {
         assert!(!should_record_bounds(true));
         assert!(should_record_bounds(false));
     }
+
+    #[test]
+    fn startup_restore_fallback_maximizes_only_when_native_restore_fails() {
+        assert_eq!(
+            super::super::resolve_startup_restore_actions(true, true, false),
+            (false, true)
+        );
+        assert_eq!(
+            super::super::resolve_startup_restore_actions(true, false, false),
+            (false, true)
+        );
+        assert_eq!(
+            super::super::resolve_startup_restore_actions(false, true, false),
+            (true, true)
+        );
+        assert_eq!(
+            super::super::resolve_startup_restore_actions(false, true, true),
+            (false, false)
+        );
+        assert_eq!(
+            super::super::resolve_startup_restore_actions(false, false, false),
+            (false, false)
+        );
+    }
 }
