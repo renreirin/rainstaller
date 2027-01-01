@@ -31,9 +31,7 @@ use gpui_kit::{
     AppContext as _, AssetSource, Bounds, Result, SharedString, WindowBounds, WindowOptions,
     component::TitleBar, point, px, size,
 };
-use rainstaller_core::{
-    CoreEngine, WorkArea, validate_physical_rect, validate_window_bounds,
-};
+use rainstaller_core::{CoreEngine, WorkArea, validate_physical_rect, validate_window_bounds};
 
 use crate::theme::BackdropMode;
 use crate::window::RainstallerWindow;
@@ -231,7 +229,7 @@ fn main() -> anyhow::Result<()> {
                     "Failed to open main window",
                     &err.to_string(),
                 );
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();

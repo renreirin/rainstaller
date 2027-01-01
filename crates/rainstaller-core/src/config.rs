@@ -1098,7 +1098,10 @@ mod tests {
 
         let legacy_json = r#"{"window_bounds":{"x":100.0,"y":80.0,"width":1160.0,"height":760.0,"maximized":false}}"#;
         let from_json: Config = serde_json::from_str(legacy_json).expect("parse legacy json");
-        assert_eq!(from_json.window_bounds.expect("json bounds").normal_rect, None);
+        assert_eq!(
+            from_json.window_bounds.expect("json bounds").normal_rect,
+            None
+        );
 
         let rect = PhysicalRect {
             left: 120,

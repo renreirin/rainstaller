@@ -358,7 +358,9 @@ pub fn format_last_error_entry(
     detail: &str,
 ) -> String {
     let ts = format_utc_timestamp(unix_secs);
-    let raw = format!("timestamp: {ts}\napp: Rainstaller v{app_version}\nkind: {kind}\ndetail: {detail}\n");
+    let raw = format!(
+        "timestamp: {ts}\napp: Rainstaller v{app_version}\nkind: {kind}\ndetail: {detail}\n"
+    );
     truncate_utf8_bytes(&raw, MAX_ERROR_LOG_BYTES).to_string()
 }
 
@@ -389,7 +391,12 @@ pub fn install_panic_hook() {
             "non-string panic payload"
         };
         let detail = match info.location() {
-            Some(loc) => format!("{payload} (at {}:{}:{})", loc.file(), loc.line(), loc.column()),
+            Some(loc) => format!(
+                "{payload} (at {}:{}:{})",
+                loc.file(),
+                loc.line(),
+                loc.column()
+            ),
             None => payload.to_string(),
         };
         let log_hint = match write_default_last_error_log("panic", &detail) {
@@ -397,7 +404,9 @@ pub fn install_panic_hook() {
             None => String::new(),
         };
         let summary = truncate_utf8_bytes(&detail, 512);
-        let msg = format!("Rainstaller encountered an unexpected error and must close.\n\n{summary}{log_hint}");
+        let msg = format!(
+            "Rainstaller encountered an unexpected error and must close.\n\n{summary}{log_hint}"
+        );
         platform_win::show_error_message_box("Rainstaller — Unexpected Error", &msg);
     }));
 }
@@ -433,7 +442,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nested").join("last-error.log");
 
-        assert!(write_last_error_log(&path, "startup-error", "first failure"));
+        assert!(write_last_error_log(
+            &path,
+            "startup-error",
+            "first failure"
+        ));
         let first = std::fs::read_to_string(&path).expect("read first");
         assert!(first.contains("first failure"));
         assert!(first.contains(rainstaller_core::APP_VERSION));
@@ -491,9 +504,11 @@ mod tests {
         assert!(out.contains("app: Rainstaller v0.1.9"));
         assert!(out.contains("os: Windows 11 (build 26100.3476)"));
         assert!(out.contains("display: 1160x760 @ 150% (2 displays)"));
-        assert!(out.contains(
-            "appearance: theme=system (dark), backdrop=mica (mica), reduced_motion=off"
-        ));
+        assert!(
+            out.contains(
+                "appearance: theme=system (dark), backdrop=mica (mica), reduced_motion=off"
+            )
+        );
         assert!(out.contains("catalog: source=custom, status=remote, schema=v2, games=2, mods=48"));
         assert!(out.contains("library: configured_games=1"));
         assert!(out.contains("  ror2evil: installed=12, enabled=10, outdated=1, drifted=2"));
@@ -502,19 +517,18 @@ mod tests {
 
     #[test]
     fn build_diagnostic_snapshot_excludes_paths_and_custom_urls_and_counts_outdated_and_drifted() {
-        use std::collections::BTreeMap;
         use rainstaller_core::{
             Catalog, CatalogSource, CoreEngine, Game, GameDetect, GameState, InstalledMod, Mod,
             ModDownload, ModInstall, ModStatus,
         };
+        use std::collections::BTreeMap;
 
         let dir =
             std::env::temp_dir().join(format!("rainstaller-snap-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let engine = CoreEngine::with_base_dir(dir.clone()).expect("engine");
         let mut app = crate::state::AppModel::new(engine);
-        app.config.catalog_url =
-            "https://private.example.invalid/secret-token/catalog.json".into();
+        app.config.catalog_url = "https://private.example.invalid/secret-token/catalog.json".into();
         app.catalog_source = CatalogSource::Remote;
         app.game_folders.insert(
             "ror2".into(),

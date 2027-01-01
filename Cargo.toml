@@ -12,6 +12,13 @@ strip = "symbols"
 panic = "abort"
 opt-level = "z"
 
+# Fast local release-like profile for manual UI smoke checks.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
 # Dev builds: line-tables-only keeps backtraces readable while shrinking `.pdb`
 # and `.rlib` artifacts and cutting link time. For full debugger stepping, build
 # with `CARGO_PROFILE_DEV_DEBUG=full`.

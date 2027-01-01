@@ -58,7 +58,9 @@ pub fn next_persisted_window_bounds(
         .or_else(|| previous.and_then(|p| p.normal_rect));
 
     if maximized {
-        let base = previous.filter(|p| has_valid_logical_bounds(*p)).unwrap_or(current);
+        let base = previous
+            .filter(|p| has_valid_logical_bounds(*p))
+            .unwrap_or(current);
         return Some(rainstaller_core::WindowBounds {
             x: base.x,
             y: base.y,
