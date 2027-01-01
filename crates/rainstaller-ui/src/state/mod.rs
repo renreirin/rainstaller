@@ -20,23 +20,66 @@ use rainstaller_core::{
 
 use crate::theme::{BackdropMode, ThemePreference};
 
-/// Preserves the last valid non-minimized bounds when minimized or given degenerate geometry.
+fn has_valid_logical_bounds(b: rainstaller_core::WindowBounds) -> bool {
+    b.x.is_finite()
+        && b.y.is_finite()
+        && b.width.is_finite()
+        && b.height.is_finite()
+        && b.width > 0.0
+        && b.height > 0.0
+}
+
+/// Computes the next persisted `WindowBounds`, preserving the last normal logical rect when
+/// minimized or maximized while keeping Win32 `normal_rect` and `maximized` up to date.
 pub fn next_persisted_window_bounds(
     previous: Option<rainstaller_core::WindowBounds>,
     current: rainstaller_core::WindowBounds,
     is_minimized: bool,
+    placement: Option<(rainstaller_core::PhysicalRect, bool)>,
 ) -> Option<rainstaller_core::WindowBounds> {
-    if is_minimized
-        || !current.x.is_finite()
-        || !current.y.is_finite()
-        || !current.width.is_finite()
-        || !current.height.is_finite()
-        || current.width <= 0.0
-        || current.height <= 0.0
-    {
+    if is_minimized {
+        return previous.map(|prev| match placement {
+            Some((normal_rect, maximized)) => rainstaller_core::WindowBounds {
+                maximized,
+                normal_rect: Some(normal_rect),
+                ..prev
+            },
+            None => prev,
+        });
+    }
+    if !has_valid_logical_bounds(current) {
         return previous;
     }
-    Some(current)
+
+    let maximized = placement.map(|(_, m)| m).unwrap_or(current.maximized);
+
+    if maximized {
+        let base = previous
+            .filter(|p| has_valid_logical_bounds(*p))
+            .unwrap_or(current);
+        let normal_rect = placement
+            .map(|(r, _)| r)
+            .or(current.normal_rect)
+            .or_else(|| previous.and_then(|p| p.normal_rect));
+        return Some(rainstaller_core::WindowBounds {
+            x: base.x,
+            y: base.y,
+            width: base.width,
+            height: base.height,
+            maximized: true,
+            normal_rect,
+        });
+    }
+
+    let normal_rect = placement.map(|(r, _)| r).or(current.normal_rect);
+    Some(rainstaller_core::WindowBounds {
+        x: current.x,
+        y: current.y,
+        width: current.width,
+        height: current.height,
+        maximized: false,
+        normal_rect,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -314,6 +357,10 @@ impl AppModel {
 
     pub fn game_state(&self, game_id: &str) -> Option<&GameState> {
         self.game_states.get(game_id)
+    }
+
+    pub fn game_state_ids(&self) -> impl Iterator<Item = &str> {
+        self.game_states.keys().map(String::as_str)
     }
 
     #[cfg(test)]

@@ -1049,6 +1049,7 @@ pub fn render_settings(
         .as_ref()
         .map(|parsed| release_notes::render_release_notes(parsed, "settings-upd-notes", &p));
 
+    let copy_diag_view = view.clone();
     let about_section = v_flex()
         .gap(px(CARD_GAP))
         .child(
@@ -1356,6 +1357,35 @@ pub fn render_settings(
                     )
                 }),
         )
+        .child(setting_card(
+            IconName::FileText,
+            "Diagnostics",
+            Some(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(p.muted)
+                    .child("Copy anonymized app, display, and library summary for bug reports. No file paths or URLs.")
+                    .into_any_element(),
+            ),
+            vec![
+                controls::button(
+                    "copy-diagnostics",
+                    "Copy diagnostics",
+                    Some(IconName::Copy),
+                    Tone::Plain,
+                    false,
+                    false,
+                    &p,
+                )
+                .on_click(move |_, window, cx| {
+                    copy_diag_view.update(cx, |this, cx| {
+                        this.copy_diagnostics(window, cx);
+                    });
+                })
+                .into_any_element(),
+            ],
+            &p,
+        ))
         .child(
             v_flex()
                 .px(px(16.0))

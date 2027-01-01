@@ -4,6 +4,7 @@ mod action_dialog;
 mod bridge;
 mod caption;
 mod controls;
+mod diagnostics;
 mod game_header;
 mod home;
 mod inspector;
@@ -27,10 +28,10 @@ mod window;
 use std::borrow::Cow;
 
 use gpui_kit::{
-    AppContext as _, AssetSource, Bounds, Result, SharedString, TaskExt as _, WindowBounds,
-    WindowOptions, component::TitleBar, point, px, size,
+    AppContext as _, AssetSource, Bounds, Result, SharedString, WindowBounds, WindowOptions,
+    component::TitleBar, point, px, size,
 };
-use rainstaller_core::{CoreEngine, WorkArea, validate_window_bounds};
+use rainstaller_core::{CoreEngine, WorkArea, validate_physical_rect, validate_window_bounds};
 
 use crate::theme::BackdropMode;
 use crate::window::RainstallerWindow;
@@ -110,6 +111,7 @@ where
 }
 
 fn main() -> anyhow::Result<()> {
+    diagnostics::install_panic_hook();
     let launched_after_update = has_updated_cli_flag(std::env::args());
     let app = gpui_kit::application().with_assets(AppAssets);
     app.run(move |cx| {
@@ -122,7 +124,10 @@ fn main() -> anyhow::Result<()> {
         let engine = match CoreEngine::new_default() {
             Ok(engine) => engine,
             Err(err) => {
-                eprintln!("Rainstaller failed to initialize core engine: {err}");
+                diagnostics::report_fatal_startup_error(
+                    "Failed to initialize core engine",
+                    &err.to_string(),
+                );
                 cx.quit();
                 return;
             }
@@ -161,10 +166,22 @@ fn main() -> anyhow::Result<()> {
                 })
                 .map(|(display, _)| display.id())
         });
+        let phys_work_areas = platform_win::enumerate_monitor_work_areas();
+        let pending_placement = initial_config.window_bounds.and_then(|saved| {
+            let clamped = validate_physical_rect(
+                saved.normal_rect?,
+                &phys_work_areas,
+                MIN_WINDOW_WIDTH as i32,
+                MIN_WINDOW_HEIGHT as i32,
+            )?;
+            Some((clamped, saved.maximized))
+        });
         let initial_bounds = validated
             .map(|b| {
                 let rect = Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height)));
-                if b.maximized {
+                // When Win32 two-pass `SetWindowPlacement` will restore placement inside
+                // `RainstallerWindow::new`, avoid queuing a racing `ShowWindowAsync(SW_MAXIMIZE)`.
+                if b.maximized && pending_placement.is_none() {
                     WindowBounds::Maximized(rect)
                 } else {
                     WindowBounds::Windowed(rect)
@@ -192,12 +209,28 @@ fn main() -> anyhow::Result<()> {
             ..TitleBar::window_options()
         };
 
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                RainstallerWindow::new(engine, initial_config, launched_after_update, window, cx)
+                RainstallerWindow::new(
+                    engine,
+                    initial_config,
+                    launched_after_update,
+                    pending_placement,
+                    window,
+                    cx,
+                )
             })
+        });
+        cx.spawn(async move |cx| {
+            if let Err(err) = open_task.await {
+                diagnostics::report_fatal_startup_error(
+                    "Failed to open main window",
+                    &err.to_string(),
+                );
+                cx.update(|cx| cx.quit());
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     });
 
     Ok(())

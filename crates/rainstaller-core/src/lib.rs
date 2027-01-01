@@ -17,9 +17,9 @@ pub use catalog::{
     ModInstall,
 };
 pub use config::{
-    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL,
+    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, PhysicalRect,
     SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Theme, USER_AGENT, WindowBounds,
-    WorkArea, validate_window_bounds,
+    WorkArea, validate_physical_rect, validate_window_bounds,
 };
 pub use deploy::{CoreEvent, DeployEngine, InstallResult, LoadoutApplyResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
@@ -71,6 +71,11 @@ pub struct CoreEngine {
     events_tx: broadcast::Sender<CoreEvent>,
 }
 
+/// Returns `%LOCALAPPDATA%\Rainstaller` (or platform local data dir equivalent).
+pub fn local_data_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("Rainstaller"))
+}
+
 impl CoreEngine {
     fn build(
         cfg_store: ConfigStore,
@@ -107,8 +112,8 @@ impl CoreEngine {
         let cat_client = CatalogClient::new(cfg_store.catalog_cache_path(), USER_AGENT)?;
         let downloader = Downloader::new(USER_AGENT)?;
         let updater = Updater::new(downloader.clone(), None, None, Some(USER_AGENT))?;
-        let updates_dir = dirs::data_local_dir()
-            .map(|d| d.join("Rainstaller").join("updates"))
+        let updates_dir = local_data_dir()
+            .map(|d| d.join("updates"))
             .unwrap_or_else(|| cfg_store.base_dir().join("updates"));
         let updater_store = UpdaterStore::new(updates_dir);
         let steam_det = SteamDetector::default_detector();
