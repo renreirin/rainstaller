@@ -61,6 +61,7 @@ impl RainstallerWindow {
                         if !install_res.notices.is_empty() {
                             let mod_name = this.app.read(cx).mod_display_name(&game_id, &mod_id);
                             this.app.update(cx, |app, cx| {
+                                app.clear_dismissible_launch_options();
                                 app.pending_dialog = Some(PendingDialog::UnmanagedNotice {
                                     title: format!("Installed {mod_name}"),
                                     notices: install_res.notices,
@@ -359,6 +360,7 @@ impl RainstallerWindow {
                     let key = AppModel::verify_result_key(&game_id, &mod_id);
                     this.app.update(cx, |app, cx| {
                         app.verify_results.insert(key, verify.clone());
+                        app.clear_dismissible_launch_options();
                         app.pending_dialog = Some(PendingDialog::UninstallConfirm {
                             game_id,
                             mod_id,
@@ -641,6 +643,7 @@ impl RainstallerWindow {
                     },
                 };
                 self.app.update(cx, |app, cx| {
+                    app.clear_dismissible_launch_options();
                     app.pending_dialog = Some(dialog);
                     cx.notify();
                 });
@@ -653,6 +656,7 @@ impl RainstallerWindow {
             } => {
                 let mod_name = self.app.read(cx).mod_display_name(game_id, &target_id);
                 self.app.update(cx, |app, cx| {
+                    app.clear_dismissible_launch_options();
                     app.pending_dialog = Some(PendingDialog::MissingDepsEnable {
                         game_id: game_id.to_string(),
                         mod_id: target_id,
@@ -671,6 +675,7 @@ impl RainstallerWindow {
                 path,
             } => {
                 self.app.update(cx, |app, cx| {
+                    app.clear_dismissible_launch_options();
                     app.pending_dialog = Some(PendingDialog::Conflict {
                         game_id: game_id.to_string(),
                         mod_id: target_id,
@@ -720,6 +725,7 @@ impl RainstallerWindow {
                     {
                         app.import_loadout_dialog = None;
                     }
+                    app.clear_dismissible_launch_options();
                     app.pending_dialog = Some(PendingDialog::FolderSwitch {
                         game_id: err_game_id,
                         deployed_root: (!deployed_root.as_os_str().is_empty())
@@ -732,10 +738,47 @@ impl RainstallerWindow {
             }
             AppError::FileLocked { path, .. } => {
                 self.app.update(cx, |app, cx| {
+                    app.clear_dismissible_launch_options();
                     app.pending_dialog = Some(PendingDialog::FileLocked {
                         game_id: game_id.to_string(),
                         path,
                         message,
+                    });
+                    cx.notify();
+                });
+            }
+            AppError::GameRunning {
+                game_id: err_gid,
+                executable,
+                pid,
+            } => {
+                let target_gid = if err_gid.is_empty() {
+                    game_id.to_string()
+                } else {
+                    err_gid
+                };
+                let game_name = self
+                    .app
+                    .read(cx)
+                    .games()
+                    .iter()
+                    .find(|g| g.id == target_gid)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| target_gid.clone());
+                self.app.update(cx, |app, cx| {
+                    if app
+                        .import_loadout_dialog
+                        .as_ref()
+                        .is_some_and(|d| !d.applying)
+                    {
+                        app.import_loadout_dialog = None;
+                    }
+                    app.clear_dismissible_launch_options();
+                    app.pending_dialog = Some(PendingDialog::GameRunning {
+                        game_id: target_gid,
+                        game_name,
+                        executable,
+                        pid,
                     });
                     cx.notify();
                 });

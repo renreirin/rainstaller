@@ -1,10 +1,14 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use gpui_kit::{Context, PathPromptOptions, Window};
-use rainstaller_core::{AppError, LaunchOutcome};
+use rainstaller_core::{AppError, ConfigPatch, GameLaunchOptions, LaunchMode, LaunchOutcome};
 use tokio_util::sync::CancellationToken;
 
-use crate::{bridge, state::AppModel, toasts::Toast};
+use crate::{
+    bridge,
+    state::{AppModel, LaunchOptionsDialogState},
+    toasts::Toast,
+};
 
 use super::{RainstallerWindow, cleared_mods_message, fetch_game_snapshot, mod_ops::ErrorIntent};
 
@@ -390,6 +394,7 @@ impl RainstallerWindow {
             (app.engine.clone(), name, override_path)
         };
         let gid = game_id.clone();
+        let window_handle = self.window_handle;
         let rx = bridge::spawn_tokio(async move {
             let res = engine.launch_game(&gid).await;
             let refreshed = if matches!(res, Err(AppError::GameExeMissing { .. })) {
@@ -409,7 +414,8 @@ impl RainstallerWindow {
                 });
                 return;
             };
-            let succeeded = res.is_ok();
+            let launched = matches!(res, Ok(LaunchOutcome::DirectExe) | Ok(LaunchOutcome::Steam));
+            let needs_choice = matches!(res, Ok(LaunchOutcome::NeedsLaunchChoice));
             let _ = this.update(cx, |this, cx| {
                 if let Some((folder, state, _)) = refreshed {
                     this.app.update(cx, |app, cx| {
@@ -424,11 +430,17 @@ impl RainstallerWindow {
                     Ok(LaunchOutcome::DirectExe) => {
                         this.push_toast(Toast::info(format!("Launching {game_name}…")), cx);
                     }
-                    Ok(LaunchOutcome::SteamFallback) => {
+                    Ok(LaunchOutcome::Steam) => {
                         this.push_toast(
                             Toast::info(format!("Launching {game_name} via Steam…")),
                             cx,
                         );
+                    }
+                    Ok(LaunchOutcome::NeedsLaunchChoice) => {
+                        this.ops.update(cx, |ops, cx| {
+                            ops.finish_launching(&game_id);
+                            cx.notify();
+                        });
                     }
                     Err(err) => {
                         this.ops.update(cx, |ops, cx| {
@@ -443,7 +455,23 @@ impl RainstallerWindow {
                     }
                 }
             });
-            if succeeded {
+            if needs_choice {
+                let this_for_dialog = this.clone();
+                let gid_for_dialog = game_id.clone();
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this_for_dialog.update(cx, |this, cx| {
+                        if !this.open_launch_options_dialog(gid_for_dialog, true, window, cx) {
+                            this.push_toast(
+                                Toast::info(
+                                    "Close the open dialog, then click Play again to choose how to launch this game.",
+                                ),
+                                cx,
+                            );
+                        }
+                    });
+                });
+            }
+            if launched {
                 cx.background_executor()
                     .timer(Duration::from_millis(2500))
                     .await;
@@ -454,6 +482,300 @@ impl RainstallerWindow {
                     });
                 });
             }
+        })
+        .detach();
+    }
+
+    pub fn open_launch_options_dialog(
+        &mut self,
+        game_id: String,
+        first_run_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let blocked = self.ops.read(cx).is_launch_options_saving(&game_id) || {
+            let app = self.app.read(cx);
+            if app.launch_options_dialog.as_ref().is_some_and(|d| d.saving)
+                || app
+                    .import_loadout_dialog
+                    .as_ref()
+                    .is_some_and(|d| d.applying)
+                || app.update_dialog.as_ref().is_some_and(|mode| {
+                    !crate::update_dialog::is_update_dialog_closable(mode, &app.app_update_status)
+                })
+            {
+                true
+            } else {
+                first_run_prompt && app.is_dialog_open()
+            }
+        };
+        if blocked {
+            return false;
+        }
+
+        self.close_context_menu(window, cx);
+        self.launch_options_probe_seq = self.launch_options_probe_seq.wrapping_add(1);
+        let probe_seq = self.launch_options_probe_seq;
+        let (engine, game_name, has_steam_app_id, current_opts) = {
+            let app = self.app.read(cx);
+            let game = app.games().iter().find(|g| g.id == game_id);
+            let name = game
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| game_id.clone());
+            let has_steam = game.is_some_and(|g| g.detect.steam_app_id.is_some_and(|id| id > 0));
+            let opts = app
+                .config
+                .game_launch_options
+                .get(&game_id)
+                .cloned()
+                .unwrap_or_default();
+            (app.engine.clone(), name, has_steam, opts)
+        };
+
+        let initial_mode = if first_run_prompt {
+            LaunchMode::Direct
+        } else {
+            crate::launch_options_dialog::normalize_launch_mode(current_opts.mode, has_steam_app_id)
+        };
+        let initial_steam_managed = if first_run_prompt || !has_steam_app_id {
+            Some(false)
+        } else {
+            None
+        };
+        let args_text = current_opts.args;
+
+        self.launch_args_input.update(cx, |input, cx| {
+            input.set_value(args_text.clone(), window, cx);
+        });
+        self.app.update(cx, |app, cx| {
+            app.pending_dialog = None;
+            app.import_loadout_dialog = None;
+            app.update_dialog = None;
+            app.launch_options_dialog = Some(LaunchOptionsDialogState {
+                game_id: game_id.clone(),
+                game_name,
+                has_steam_app_id,
+                steam_managed: initial_steam_managed,
+                mode: initial_mode,
+                args_text,
+                first_run_prompt,
+                saving: false,
+                probe_seq,
+            });
+            cx.notify();
+        });
+
+        if initial_steam_managed.is_none() {
+            let gid_probe = game_id.clone();
+            let rx =
+                bridge::spawn_tokio(async move { engine.is_game_steam_managed(&gid_probe).await });
+            cx.spawn(async move |this, cx| {
+                let Ok(managed) = rx.recv().await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.app.update(cx, |app, cx| {
+                        if let Some(dlg) = app.launch_options_dialog.as_mut()
+                            && dlg.probe_seq == probe_seq
+                            && dlg.game_id == game_id
+                        {
+                            dlg.steam_managed = Some(managed);
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+        }
+        true
+    }
+
+    pub fn dismiss_launch_options_dialog(&mut self, cx: &mut Context<Self>) {
+        if self
+            .app
+            .read(cx)
+            .launch_options_dialog
+            .as_ref()
+            .is_some_and(|d| d.saving)
+        {
+            return;
+        }
+        self.app.update(cx, |app, cx| {
+            if app.launch_options_dialog.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn set_launch_options_mode(&mut self, mode: LaunchMode, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if let Some(dlg) = app.launch_options_dialog.as_mut()
+                && !dlg.saving
+                && dlg.mode != mode
+            {
+                dlg.mode = mode;
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn on_launch_args_input_changed(&mut self, value: String, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if let Some(dlg) = app.launch_options_dialog.as_mut()
+                && !dlg.saving
+                && dlg.args_text != value
+            {
+                dlg.args_text = value;
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn save_launch_options(&mut self, launch_after: bool, cx: &mut Context<Self>) {
+        let Some((engine, game_id, opts)) = ({
+            let app = self.app.read(cx);
+            app.launch_options_dialog.as_ref().and_then(|dlg| {
+                if !crate::launch_options_dialog::can_save_launch_options(dlg) {
+                    return None;
+                }
+                if launch_after && !app.can_play_game(&dlg.game_id, self.ops.read(cx)) {
+                    return None;
+                }
+                Some((
+                    app.engine.clone(),
+                    dlg.game_id.clone(),
+                    GameLaunchOptions {
+                        mode: dlg.mode,
+                        args: dlg.args_text.trim().to_string(),
+                    },
+                ))
+            })
+        }) else {
+            return;
+        };
+
+        self.app.update(cx, |app, cx| {
+            if let Some(dlg) = app.launch_options_dialog.as_mut() {
+                dlg.saving = true;
+                cx.notify();
+            }
+        });
+
+        let mut map = BTreeMap::new();
+        map.insert(game_id.clone(), Some(opts));
+        let patch = ConfigPatch {
+            game_launch_options: Some(map),
+            ..ConfigPatch::default()
+        };
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            let res = rx.recv().await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Ok(updated_cfg)) => {
+                    this.app.update(cx, |app, cx| {
+                        app.config = updated_cfg;
+                        app.launch_options_dialog = None;
+                        cx.notify();
+                    });
+                    if launch_after {
+                        this.launch_game(game_id, cx);
+                    }
+                }
+                Ok(Err(err)) => {
+                    this.app.update(cx, |app, cx| {
+                        if let Some(dlg) = app.launch_options_dialog.as_mut() {
+                            dlg.saving = false;
+                            cx.notify();
+                        }
+                    });
+                    this.push_toast(
+                        Toast::error(err.to_string()).title("Failed to save launch options"),
+                        cx,
+                    );
+                }
+                Err(_) => {
+                    this.app.update(cx, |app, cx| {
+                        if let Some(dlg) = app.launch_options_dialog.as_mut() {
+                            dlg.saving = false;
+                            cx.notify();
+                        }
+                    });
+                    this.push_toast(
+                        Toast::error("Save task terminated unexpectedly.")
+                            .title("Failed to save launch options"),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_game_launch_mode(
+        &mut self,
+        game_id: String,
+        mode: LaunchMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ops.read(cx).is_launch_options_saving(&game_id) {
+            return;
+        }
+        self.ops.update(cx, |ops, cx| {
+            ops.mark_launch_options_saving(&game_id);
+            cx.notify();
+        });
+        let (engine, existing_args) = {
+            let app = self.app.read(cx);
+            let args = app
+                .config
+                .game_launch_options
+                .get(&game_id)
+                .map(|o| o.args.clone())
+                .unwrap_or_default();
+            (app.engine.clone(), args)
+        };
+        let mut map = BTreeMap::new();
+        map.insert(
+            game_id.clone(),
+            Some(GameLaunchOptions {
+                mode,
+                args: existing_args,
+            }),
+        );
+        let patch = ConfigPatch {
+            game_launch_options: Some(map),
+            ..ConfigPatch::default()
+        };
+        let rx = bridge::spawn_tokio(async move { engine.update_settings(patch).await });
+        cx.spawn(async move |this, cx| {
+            let res = rx.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                this.ops.update(cx, |ops, cx| {
+                    ops.clear_launch_options_saving(&game_id);
+                    cx.notify();
+                });
+                match res {
+                    Ok(Ok(updated_cfg)) => {
+                        this.app.update(cx, |app, cx| {
+                            app.config = updated_cfg;
+                            cx.notify();
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        this.push_toast(
+                            Toast::error(err.to_string()).title("Failed to update launch mode"),
+                            cx,
+                        );
+                    }
+                    Err(_) => {
+                        this.push_toast(
+                            Toast::error("Save task terminated unexpectedly.")
+                                .title("Failed to update launch mode"),
+                            cx,
+                        );
+                    }
+                }
+            });
         })
         .detach();
     }

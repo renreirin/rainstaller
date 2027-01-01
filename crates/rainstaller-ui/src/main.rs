@@ -8,6 +8,7 @@ mod diagnostics;
 mod game_header;
 mod home;
 mod inspector;
+mod launch_options_dialog;
 mod loadout_dialog;
 mod menus;
 mod mod_list;

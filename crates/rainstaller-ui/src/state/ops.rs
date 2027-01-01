@@ -1,10 +1,10 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
 };
 
 use rainstaller_core::{
-    AppUpdateStatus, AppliedUpdate, DownloadProgress, ExportLoadoutResult, LoadoutCode,
+    AppUpdateStatus, AppliedUpdate, DownloadProgress, ExportLoadoutResult, LaunchMode, LoadoutCode,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -63,6 +63,12 @@ pub enum PendingDialog {
         path: PathBuf,
         message: String,
     },
+    GameRunning {
+        game_id: String,
+        game_name: String,
+        executable: String,
+        pid: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +102,19 @@ pub struct ImportLoadoutState {
     pub applying: bool,
     pub progress: Option<LoadoutProgressState>,
     pub apply_feedback: Option<LoadoutApplyFeedback>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchOptionsDialogState {
+    pub game_id: String,
+    pub game_name: String,
+    pub has_steam_app_id: bool,
+    pub steam_managed: Option<bool>,
+    pub mode: LaunchMode,
+    pub args_text: String,
+    pub first_run_prompt: bool,
+    pub saving: bool,
+    pub probe_seq: u64,
 }
 
 pub fn copy_loadout_toast_message(game_name: &str, res: &ExportLoadoutResult) -> String {
@@ -267,6 +286,7 @@ pub struct OpsModel {
     tokens: BTreeMap<String, (CancellationToken, String)>,
     active_game_ops: BTreeMap<String, usize>,
     launching_games: BTreeSet<String>,
+    pending_launch_options_saves: HashSet<String>,
     update_all_tokens: BTreeMap<String, CancellationToken>,
 }
 
@@ -493,6 +513,19 @@ impl OpsModel {
 
     pub fn is_launching(&self, game_id: &str) -> bool {
         self.launching_games.contains(game_id)
+    }
+
+    pub fn mark_launch_options_saving(&mut self, game_id: &str) {
+        self.pending_launch_options_saves
+            .insert(game_id.to_string());
+    }
+
+    pub fn clear_launch_options_saving(&mut self, game_id: &str) {
+        self.pending_launch_options_saves.remove(game_id);
+    }
+
+    pub fn is_launch_options_saving(&self, game_id: &str) -> bool {
+        self.pending_launch_options_saves.contains(game_id)
     }
 
     pub fn active_summary(&self) -> (usize, Option<f64>) {

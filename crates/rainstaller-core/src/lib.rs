@@ -17,9 +17,10 @@ pub use catalog::{
     ModInstall,
 };
 pub use config::{
-    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL, ModSort,
-    ModSortDir, PhysicalRect, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Theme,
-    USER_AGENT, WindowBounds, WorkArea, validate_physical_rect, validate_window_bounds,
+    APP_VERSION, Backdrop, Config, ConfigPatch, ConfigStore, DEFAULT_CATALOG_URL,
+    GameLaunchOptions, LaunchMode, ModSort, ModSortDir, PhysicalRect, SIDEBAR_WIDTH_DEFAULT,
+    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Theme, USER_AGENT, WindowBounds, WorkArea,
+    validate_physical_rect, validate_window_bounds,
 };
 pub use deploy::{CoreEvent, DeployEngine, InstallResult, LoadoutApplyResult, UpdateAllResult};
 pub use download::{DownloadProgress, Downloader};
@@ -31,7 +32,8 @@ pub use loadout::{
     looks_like_loadout_code, plan_loadout,
 };
 pub use platform::{
-    LaunchOutcome, OpenConfigOutcome, is_safe_config_extension, resolve_contained_file_sync,
+    LaunchOutcome, OpenConfigOutcome, RunningProcess, find_running_process_in_dir,
+    is_safe_config_extension, parse_launch_args, resolve_contained_file_sync,
     resolve_game_config_dir_sync, static_dir_prefix_from_glob,
 };
 pub use reconcile::VerifyResult;
@@ -343,6 +345,57 @@ impl CoreEngine {
         platform::open_config_file(game_dir, rel_path).await
     }
 
+    async fn resolve_game_dir_for_launch(
+        &self,
+        game_id: &str,
+        game: &Game,
+        cfg: &Config,
+    ) -> Result<PathBuf> {
+        if let Some(override_dir) = cfg
+            .game_folders
+            .get(game_id)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            return Ok(override_dir.clone());
+        }
+        if let Some(detected) = self
+            .steam_det
+            .detect_game(&game.detect)
+            .await
+            .ok()
+            .and_then(|d| d.path)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            return Ok(detected);
+        }
+        let st = self.state_store.load().await?;
+        st.games
+            .get(game_id)
+            .and_then(|gs| gs.deployed_root.clone())
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| AppError::GameExeMissing {
+                game_id: game.id.clone(),
+                path: PathBuf::new(),
+                executable: game.detect.executable.clone(),
+            })
+    }
+
+    /// Reports whether the active folder for `game_id` is an ACF-backed Steam library install.
+    pub async fn is_game_steam_managed(&self, game_id: &str) -> bool {
+        let Ok(game) = self.find_game(game_id).await else {
+            return false;
+        };
+        let Ok(cfg) = self.cfg_store.load().await else {
+            return false;
+        };
+        let Ok(game_dir) = self.resolve_game_dir_for_launch(game_id, &game, &cfg).await else {
+            return false;
+        };
+        self.steam_det
+            .is_steam_managed_install(&game_dir, &game)
+            .await
+    }
+
     pub async fn launch_game(&self, game_id: &str) -> Result<LaunchOutcome> {
         self.launch_game_with(game_id, platform::spawn_game_exe_os, platform::open_url_os)
             .await
@@ -355,7 +408,7 @@ impl CoreEngine {
         open_url: O,
     ) -> Result<LaunchOutcome>
     where
-        S: FnMut(&Path, &Path) -> Result<()> + Send + 'static,
+        S: FnMut(&Path, &Path, &[String]) -> Result<()> + Send + 'static,
         O: FnMut(&str) -> Result<()> + Send + 'static,
     {
         let _op_rw = self.deploy.try_acquire_op()?;
@@ -363,32 +416,23 @@ impl CoreEngine {
 
         let game = self.find_game(game_id).await?;
         let cfg = self.cfg_store.load().await?;
-        let game_dir = if let Some(override_dir) = cfg
-            .game_folders
+        let game_dir = self
+            .resolve_game_dir_for_launch(game_id, &game, &cfg)
+            .await?;
+
+        let launch_options = cfg
+            .game_launch_options
             .get(game_id)
-            .filter(|p| !p.as_os_str().is_empty())
+            .cloned()
+            .unwrap_or_default();
+        let is_steam_managed = if launch_options.mode == LaunchMode::Auto
+            && game.detect.steam_app_id.is_some_and(|id| id > 0)
         {
-            override_dir.clone()
-        } else if let Some(detected) = self
-            .steam_det
-            .detect_game(&game.detect)
-            .await
-            .ok()
-            .and_then(|d| d.path)
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            detected
+            self.steam_det
+                .is_steam_managed_install(&game_dir, &game)
+                .await
         } else {
-            let st = self.state_store.load().await?;
-            st.games
-                .get(game_id)
-                .and_then(|gs| gs.deployed_root.clone())
-                .filter(|p| !p.as_os_str().is_empty())
-                .ok_or_else(|| AppError::GameExeMissing {
-                    game_id: game.id.clone(),
-                    path: PathBuf::new(),
-                    executable: game.detect.executable.clone(),
-                })?
+            false
         };
 
         let steam_app_id = game.detect.steam_app_id.map(|id| id.to_string());
@@ -400,6 +444,8 @@ impl CoreEngine {
                 &game_dir,
                 &exe,
                 steam_app_id.as_deref(),
+                &launch_options,
+                is_steam_managed,
                 spawn_exe,
                 open_url,
             )
@@ -1689,13 +1735,13 @@ mod tests {
             mods: vec![],
         });
 
-        // 1. Unconfigured game folder rejects without Steam fallback.
+        // 1. Unconfigured game folder rejects without Steam launch.
         let opener_called = Arc::new(AtomicBool::new(false));
         let oc = opener_called.clone();
         let err = engine
             .launch_game_with(
                 "test-game",
-                |_, _| Ok(()),
+                |_, _, _| Ok(()),
                 move |_| {
                     oc.store(true, Ordering::SeqCst);
                     Ok(())
@@ -1706,7 +1752,7 @@ mod tests {
         assert!(matches!(err, AppError::GameExeMissing { .. }));
         assert!(!opener_called.load(Ordering::SeqCst));
 
-        // 2. Deleted override folder rejects without Steam fallback.
+        // 2. Deleted override folder rejects without Steam launch.
         engine
             .set_game_folder("test-game", game_dir.clone())
             .await
@@ -1716,7 +1762,7 @@ mod tests {
         let err = engine
             .launch_game_with(
                 "test-game",
-                |_, _| Ok(()),
+                |_, _, _| Ok(()),
                 move |_| {
                     oc.store(true, Ordering::SeqCst);
                     Ok(())
@@ -1727,7 +1773,7 @@ mod tests {
         assert!(matches!(err, AppError::GameExeMissing { .. }));
         assert!(!opener_called.load(Ordering::SeqCst));
 
-        // 3. Busy game lock rejects launch without invoking spawner or fallback.
+        // 3. Busy game lock rejects launch without invoking spawner or opener.
         fs::create_dir_all(&game_dir).expect("recreate folder");
         fs::write(game_dir.join("Game.exe"), b"exe").expect("rewrite exe");
         let held_guard = engine
@@ -1739,7 +1785,7 @@ mod tests {
         let err = engine
             .launch_game_with(
                 "test-game",
-                |_, _| panic!("must not spawn while busy"),
+                |_, _, _| panic!("must not spawn while busy"),
                 move |_| {
                     oc.store(true, Ordering::SeqCst);
                     Ok(())
@@ -1751,17 +1797,46 @@ mod tests {
         assert!(!opener_called.load(Ordering::SeqCst));
         drop(held_guard);
 
-        // 4. Configured valid folder spawns detached without fallback, and falls back on spawn error.
-        let spawned = Arc::new(AtomicBool::new(false));
-        let sp = spawned.clone();
+        // 4. Auto mode on non-Steam folder returns NeedsLaunchChoice without spawning.
+        assert!(!engine.is_game_steam_managed("test-game").await);
+        let choice = engine
+            .launch_game_with(
+                "test-game",
+                |_, _, _| panic!("must not spawn on NeedsLaunchChoice"),
+                |_| panic!("must not open url on NeedsLaunchChoice"),
+            )
+            .await
+            .expect("needs choice ok");
+        assert_eq!(choice, LaunchOutcome::NeedsLaunchChoice);
+
+        // 5. Direct mode with custom args spawns detached with parsed argv and no Steam fallback.
+        let mut opts_map = std::collections::BTreeMap::new();
+        opts_map.insert(
+            "test-game".to_string(),
+            Some(GameLaunchOptions {
+                mode: LaunchMode::Direct,
+                args: r#"--windowed -dir C:\Games\Test"#.into(),
+            }),
+        );
+        engine
+            .update_settings(ConfigPatch {
+                game_launch_options: Some(opts_map),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("save direct launch opts");
+
+        let spawned_args = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sa = spawned_args.clone();
         let oc = opener_called.clone();
+        let gd_expected = game_dir.clone();
         let direct = engine
             .launch_game_with(
                 "test-game",
-                move |exe, cwd| {
-                    assert_eq!(exe, game_dir.join("Game.exe"));
-                    assert_eq!(cwd, game_dir);
-                    sp.store(true, Ordering::SeqCst);
+                move |exe, cwd, args| {
+                    assert_eq!(exe, gd_expected.join("Game.exe"));
+                    assert_eq!(cwd, gd_expected);
+                    *sa.lock().expect("lock") = args.to_vec();
                     Ok(())
                 },
                 move |_| {
@@ -1770,27 +1845,91 @@ mod tests {
                 },
             )
             .await
-            .expect("launch ok");
+            .expect("direct launch ok");
         assert_eq!(direct, LaunchOutcome::DirectExe);
-        assert!(spawned.load(Ordering::SeqCst));
+        assert_eq!(
+            *spawned_args.lock().expect("lock"),
+            vec!["--windowed", "-dir", r"C:\Games\Test"]
+        );
         assert!(!opener_called.load(Ordering::SeqCst));
+
+        // 6. Steam mode opens steam://rungameid/<appId>.
+        let mut steam_map = std::collections::BTreeMap::new();
+        steam_map.insert(
+            "test-game".to_string(),
+            Some(GameLaunchOptions {
+                mode: LaunchMode::Steam,
+                args: String::new(),
+            }),
+        );
+        engine
+            .update_settings(ConfigPatch {
+                game_launch_options: Some(steam_map),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("save steam launch opts");
 
         let opened_url = Arc::new(std::sync::Mutex::new(None::<String>));
         let ou = opened_url.clone();
-        let fallback = engine
+        let steam_res = engine
             .launch_game_with(
                 "test-game",
-                |_, _| Err(AppError::Io(io::Error::other("spawn denied"))),
+                |_, _, _| panic!("steam mode must not spawn exe"),
                 move |url| {
                     *ou.lock().expect("lock") = Some(url.to_string());
                     Ok(())
                 },
             )
             .await
-            .expect("steam fallback ok");
-        assert_eq!(fallback, LaunchOutcome::SteamFallback);
+            .expect("steam launch ok");
+        assert_eq!(steam_res, LaunchOutcome::Steam);
         assert_eq!(
             opened_url.lock().expect("lock").as_deref(),
+            Some("steam://rungameid/632360")
+        );
+
+        // 7. Auto mode on an ACF-managed Steam folder launches directly via Steam.
+        let steam_root = tmp.path().join("Steam");
+        let steam_game_dir = steam_root.join("steamapps").join("common").join("TestGame");
+        fs::create_dir_all(&steam_game_dir).expect("mkdir steam game");
+        fs::write(steam_game_dir.join("Game.exe"), b"exe").expect("write steam exe");
+        fs::write(
+            steam_root.join("steamapps").join("appmanifest_632360.acf"),
+            "\"AppState\" { \"installdir\" \"TestGame\" }\n",
+        )
+        .expect("write acf");
+        let base_dir2 = tmp.path().join("cfg2");
+        fs::create_dir_all(&base_dir2).expect("cfg2");
+        let cfg_store2 = ConfigStore::new(base_dir2.clone());
+        let cat_client2 =
+            CatalogClient::with_http_allowed_for_tests(cfg_store2.catalog_cache_path(), USER_AGENT)
+                .expect("cat client 2");
+        let downloader2 = Downloader::with_http_allowed_for_tests(USER_AGENT).expect("dl 2");
+        let engine2 = CoreEngine::with_test_deps(
+            base_dir2,
+            SteamDetector::with_root(steam_root),
+            cat_client2,
+            downloader2,
+        );
+        *engine2.current_catalog.write().await = engine.current_catalog.read().await.clone();
+        assert!(engine2.is_game_steam_managed("test-game").await);
+        let opened2 = Arc::new(std::sync::Mutex::new(None::<String>));
+        let o2 = opened2.clone();
+        let auto_steam = engine2
+            .launch_game_with(
+                "test-game",
+                |_, _, _| panic!("steam-managed auto must not spawn"),
+                move |url| {
+                    *o2.lock().expect("lock") = Some(url.to_string());
+                    Ok(())
+                },
+            )
+            .await
+            .expect("auto steam ok");
+        assert_eq!(auto_steam, LaunchOutcome::Steam);
+        assert_eq!(
+            opened2.lock().expect("lock").as_deref(),
             Some("steam://rungameid/632360")
         );
     }

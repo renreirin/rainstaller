@@ -3322,3 +3322,129 @@ fn derived_cache_invalidates_on_sort_and_dir_changes_and_gates_fast_path() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pending_dialog_game_running_marks_dialog_open() {
+    let (mut model, dir) = sample_model();
+    assert!(!model.is_dialog_open());
+    model.pending_dialog = Some(PendingDialog::GameRunning {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        executable: "GTFO.exe".into(),
+        pid: 4242,
+    });
+    assert!(model.is_dialog_open());
+    model.pending_dialog = None;
+    assert!(!model.is_dialog_open());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn launch_options_dialog_marks_dialog_open() {
+    use rainstaller_core::LaunchMode;
+
+    let (mut model, dir) = sample_model();
+    assert!(!model.is_dialog_open());
+    model.launch_options_dialog = Some(LaunchOptionsDialogState {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        has_steam_app_id: true,
+        steam_managed: Some(false),
+        mode: LaunchMode::Direct,
+        args_text: String::new(),
+        first_run_prompt: true,
+        saving: false,
+        probe_seq: 1,
+    });
+    assert!(model.is_dialog_open());
+    model.launch_options_dialog = None;
+    assert!(!model.is_dialog_open());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saving_launch_options_blocks_sibling_dialogs_and_clear_dismissible_respects_saving() {
+    use rainstaller_core::LaunchMode;
+
+    let (mut model, dir) = sample_model();
+    assert!(model.can_open_sibling_dialog(false));
+
+    // Dismissible Launch Options clears via clear_dismissible_launch_options().
+    model.launch_options_dialog = Some(LaunchOptionsDialogState {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        has_steam_app_id: true,
+        steam_managed: Some(true),
+        mode: LaunchMode::Auto,
+        args_text: String::new(),
+        first_run_prompt: false,
+        saving: false,
+        probe_seq: 1,
+    });
+    assert!(!model.can_open_sibling_dialog(true));
+    model.clear_dismissible_launch_options();
+    assert!(model.launch_options_dialog.is_none());
+    assert!(!model.can_open_sibling_dialog(true));
+    assert!(model.can_open_sibling_dialog(false));
+
+    // Non-dismissible saving == true Launch Options survives clear and blocks sibling dialogs.
+    model.launch_options_dialog = Some(LaunchOptionsDialogState {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        has_steam_app_id: true,
+        steam_managed: Some(true),
+        mode: LaunchMode::Direct,
+        args_text: "--windowed".into(),
+        first_run_prompt: false,
+        saving: true,
+        probe_seq: 2,
+    });
+    model.clear_dismissible_launch_options();
+    assert!(model.launch_options_dialog.is_some());
+    model.pending_dialog = Some(PendingDialog::GameRunning {
+        game_id: "gtfo".into(),
+        game_name: "GTFO".into(),
+        executable: "GTFO.exe".into(),
+        pid: 4242,
+    });
+    assert!(!model.can_open_sibling_dialog(true));
+    assert!(!model.can_open_sibling_dialog(false));
+
+    // Clearing Launch Options and closing its overlay unblocks the queued sibling dialog.
+    model.launch_options_dialog = None;
+    assert!(!model.can_open_sibling_dialog(true));
+    assert!(model.can_open_sibling_dialog(false));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn can_play_game_returns_false_while_launch_options_saving_and_recovers_on_clear() {
+    let (mut model, dir) = sample_model();
+    let mut ops = OpsModel::new();
+    for gid in ["gtfo", "ror2"] {
+        model.game_folders.insert(
+            gid.into(),
+            GameFolderInfo {
+                override_path: Some(PathBuf::from(format!(r"D:\Games\{gid}"))),
+                detected: None,
+                override_verified: true,
+                config_dir: None,
+            },
+        );
+    }
+
+    assert!(model.can_play_game("gtfo", &ops));
+    assert!(model.can_play_game("ror2", &ops));
+    assert!(!ops.is_launch_options_saving("gtfo"));
+
+    ops.mark_launch_options_saving("gtfo");
+    assert!(ops.is_launch_options_saving("gtfo"));
+    assert!(!model.can_play_game("gtfo", &ops));
+    assert!(model.can_play_game("ror2", &ops));
+
+    ops.clear_launch_options_saving("gtfo");
+    assert!(!ops.is_launch_options_saving("gtfo"));
+    assert!(model.can_play_game("gtfo", &ops));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

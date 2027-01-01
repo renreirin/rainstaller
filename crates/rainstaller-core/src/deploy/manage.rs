@@ -66,6 +66,9 @@ impl DeployEngine {
         let order_set: HashSet<String> = order.iter().cloned().collect();
 
         let existing_dir = Self::existing_deployed_dir_async(&cfg, &gs, game_id).await?;
+        if let Some(ref gd) = existing_dir {
+            self.ensure_game_not_running(gd, game_id, &op_token).await?;
+        }
 
         let stage = match &existing_dir {
             Some(gd) => Some(

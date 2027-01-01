@@ -87,6 +87,8 @@ impl DeployEngine {
         }
 
         let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
+        self.ensure_game_not_running(&game_dir, game_id, &op_token)
+            .await?;
         let now = now_rfc3339();
 
         if !existing.enabled {
@@ -684,6 +686,7 @@ impl DeployEngine {
         let _op_rw = self.try_acquire_op()?;
         let _game_guard = self.game_lock(game_id).await;
 
+        let cfg = self.cfg_store.load().await?;
         let state = self.state_store.load().await?;
         let gs = state.games.get(game_id).cloned().unwrap_or_default();
 
@@ -712,6 +715,12 @@ impl DeployEngine {
         for id in &order {
             validate_mod_id_segment(id)?;
         }
+        if !order.is_empty()
+            && let Some(game_dir) = Self::existing_deployed_dir_async(&cfg, &gs, game_id).await?
+        {
+            self.ensure_game_not_running(&game_dir, game_id, &token)
+                .await?;
+        }
         let mut res = UpdateAllResult {
             updated: Vec::with_capacity(order.len()),
             failed: BTreeMap::new(),
@@ -732,6 +741,7 @@ impl DeployEngine {
                     res.cancelled = true;
                     return Ok(res);
                 }
+                Err(err @ AppError::GameRunning { .. }) => return Err(err),
                 Err(err) => {
                     res.failed.insert(id, err.to_string());
                 }

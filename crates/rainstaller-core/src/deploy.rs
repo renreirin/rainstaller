@@ -30,6 +30,7 @@ use crate::{
     download::{DownloadProgress, Downloader},
     error::{AppError, Result, map_io_error},
     extract::{self, ExtractLimits, ExtractOptions, StagedFile},
+    platform::{RunningProcess, find_running_game_process_os},
     state::{GameState, StateStore},
     steam::{SteamDetector, verify_folder_sync},
     updater::AppUpdateStatus,
@@ -115,6 +116,9 @@ pub struct LoadoutApplyResult {
     pub notices: Vec<String>,
 }
 
+type RunningProcessProbe =
+    Arc<dyn Fn(&Path, &CancellationToken) -> Result<Option<RunningProcess>> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct DeployEngine {
     cfg_store: ConfigStore,
@@ -126,6 +130,7 @@ pub struct DeployEngine {
     game_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_ops: Arc<StdMutex<HashMap<String, (u64, CancellationToken)>>>,
     next_op_id: Arc<AtomicU64>,
+    running_process_probe: RunningProcessProbe,
 }
 
 impl DeployEngine {
@@ -146,7 +151,43 @@ impl DeployEngine {
             game_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             active_ops: Arc::new(StdMutex::new(HashMap::new())),
             next_op_id: Arc::new(AtomicU64::new(1)),
+            running_process_probe: Arc::new(find_running_game_process_os),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_running_process_probe(
+        mut self,
+        probe: impl Fn(&Path, &CancellationToken) -> Result<Option<RunningProcess>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.running_process_probe = Arc::new(probe);
+        self
+    }
+
+    pub(crate) async fn ensure_game_not_running(
+        &self,
+        game_dir: &Path,
+        game_id: &str,
+        token: &CancellationToken,
+    ) -> Result<()> {
+        if token.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        let probe = self.running_process_probe.clone();
+        let dir = game_dir.to_path_buf();
+        let gid = game_id.to_string();
+        let tok = token.clone();
+        if let Some(proc_info) = tokio::task::spawn_blocking(move || (probe)(&dir, &tok)).await?? {
+            return Err(AppError::GameRunning {
+                game_id: gid,
+                executable: proc_info.executable,
+                pid: proc_info.pid,
+            });
+        }
+        Ok(())
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<CoreEvent> {

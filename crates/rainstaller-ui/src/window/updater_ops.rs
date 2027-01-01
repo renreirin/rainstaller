@@ -86,6 +86,7 @@ impl RainstallerWindow {
 
     pub fn open_update_dialog(&mut self, mode: UpdateDialogMode, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| {
+            app.clear_dismissible_launch_options();
             app.update_dialog = Some(mode);
             cx.notify();
         });

@@ -309,6 +309,7 @@ pub struct AppModel {
     pub pending_dialog: Option<PendingDialog>,
     pub update_dialog: Option<UpdateDialogMode>,
     pub import_loadout_dialog: Option<ImportLoadoutState>,
+    pub launch_options_dialog: Option<LaunchOptionsDialogState>,
     pub app_update_status: AppUpdateStatus,
     pub announced_update_version: Option<String>,
     pub current_release_notes: Option<AppliedUpdate>,
@@ -348,6 +349,7 @@ impl AppModel {
             pending_dialog: None,
             update_dialog: None,
             import_loadout_dialog: None,
+            launch_options_dialog: None,
             app_update_status: AppUpdateStatus::default(),
             announced_update_version: None,
             current_release_notes: None,
@@ -405,6 +407,21 @@ impl AppModel {
         self.pending_dialog.is_some()
             || self.update_dialog.is_some()
             || self.import_loadout_dialog.is_some()
+            || self.launch_options_dialog.is_some()
+    }
+
+    pub fn clear_dismissible_launch_options(&mut self) {
+        if self
+            .launch_options_dialog
+            .as_ref()
+            .is_some_and(|d| !d.saving)
+        {
+            self.launch_options_dialog = None;
+        }
+    }
+
+    pub fn can_open_sibling_dialog(&self, launch_options_dialog_active: bool) -> bool {
+        self.launch_options_dialog.is_none() && !launch_options_dialog_active
     }
 
     pub fn enabled_catalog_mod_count(&self, game_id: &str) -> usize {
@@ -510,7 +527,10 @@ impl AppModel {
 
     pub fn can_play_game(&self, game_id: &str, ops: &OpsModel) -> bool {
         let folder = self.folder_info(game_id);
-        folder.active_path().is_some() && folder.is_verified() && !ops.is_game_locked(game_id)
+        folder.active_path().is_some()
+            && folder.is_verified()
+            && !ops.is_game_locked(game_id)
+            && !ops.is_launch_options_saving(game_id)
     }
 
     pub fn active_game(&self) -> Option<&Game> {
