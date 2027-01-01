@@ -67,6 +67,12 @@ pub enum AppError {
     },
     #[error("unsafe entry {entry}: {reason}")]
     UnsafeEntry { entry: String, reason: String },
+    #[error("game {game_id} is running ({executable}, PID {pid})")]
+    GameRunning {
+        game_id: String,
+        executable: String,
+        pid: u32,
+    },
     #[error("file is locked: {path}: {source}")]
     FileLocked {
         path: PathBuf,
@@ -99,6 +105,7 @@ impl AppError {
             Self::GameExeMissing { .. } => "ERR_GAME_EXE_MISSING",
             Self::Sha256Mismatch { .. } => "ERR_SHA256_MISMATCH",
             Self::UnsafeEntry { .. } => "ERR_UNSAFE_ENTRY",
+            Self::GameRunning { .. } => "ERR_GAME_RUNNING",
             Self::FileLocked { .. } => "ERR_FILE_LOCKED",
             Self::Network(_) => "ERR_NETWORK",
             Self::Archive(_) => "ERR_ARCHIVE",
@@ -219,6 +226,14 @@ mod tests {
                     reason: "traversal".into(),
                 },
                 "ERR_UNSAFE_ENTRY",
+            ),
+            (
+                AppError::GameRunning {
+                    game_id: "ror2".into(),
+                    executable: "Risk of Rain 2.exe".into(),
+                    pid: 4242,
+                },
+                "ERR_GAME_RUNNING",
             ),
             (
                 AppError::FileLocked {

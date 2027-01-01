@@ -4891,3 +4891,353 @@ async fn stage_mod_for_enable_redownloads_disabled_dep_with_missing_preserved_co
     assert!(st.games[GAME_ID].backups.is_empty());
     assert_tmp_clean(&h.game_path);
 }
+
+#[tokio::test]
+async fn game_running_blocks_all_ten_mutating_ops_before_writes_or_downloads() {
+    use crate::{
+        loadout::{LoadoutCode, plan_loadout},
+        platform::RunningProcess,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let h = setup_harness().await;
+    let mod_a_v1 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+    let mod_a_v2 = make_zip(&[("BepInEx/plugins/a.dll", b"a-v2")]);
+    let mod_b_v1 = make_zip(&[("BepInEx/plugins/b.dll", b"b-v1")]);
+
+    let server = start_server(vec![
+        ("/a-v1.zip".into(), mod_a_v1.clone()),
+        ("/b-v1.zip".into(), mod_b_v1.clone()),
+    ])
+    .await;
+    let base = format!("http://{}", server.addr);
+
+    let cat_v1 = make_catalog(vec![
+        make_archive_mod(
+            "mod-a",
+            "1.0.0",
+            Some("mod"),
+            vec![],
+            format!("{base}/a-v1.zip"),
+            &mod_a_v1,
+            vec![],
+        ),
+        make_archive_mod(
+            "mod-b",
+            "1.0.0",
+            Some("mod"),
+            vec![],
+            format!("{base}/b-v1.zip"),
+            &mod_b_v1,
+            vec![],
+        ),
+    ]);
+
+    // Install mod-a (enabled) and mod-b (installed, then disabled) while game is NOT running.
+    h.engine
+        .install_mod(&cat_v1, GAME_ID, "mod-a", CancellationToken::new())
+        .await
+        .expect("install mod-a");
+    h.engine
+        .install_mod(&cat_v1, GAME_ID, "mod-b", CancellationToken::new())
+        .await
+        .expect("install mod-b");
+    h.engine
+        .disable_mod(GAME_ID, "mod-b", false, CancellationToken::new())
+        .await
+        .expect("disable mod-b");
+    // Seed a vanilla snapshot containing mod-b so restore_vanilla_snapshot has work to do.
+    h.state_store
+        .update(|st| {
+            st.ensure_game(GAME_ID).vanilla_snapshot = vec!["mod-b".into()];
+            Ok(())
+        })
+        .await
+        .expect("seed snapshot");
+    // Corrupt mod-a on disk so repair_mod would otherwise re-download it.
+    fs::write(h.game_path.join("BepInEx/plugins/a.dll"), b"corrupt").expect("corrupt a.dll");
+
+    // Start a counting HTTP server that records any download attempt.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let count_addr = listener.local_addr().expect("addr");
+    let hits_srv = hits.clone();
+    let count_handle = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = sock
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+    let count_base = format!("http://{count_addr}");
+
+    let cat_v2 = make_catalog(vec![
+        make_archive_mod(
+            "mod-a",
+            "2.0.0",
+            Some("mod"),
+            vec![],
+            format!("{count_base}/a-v2.zip"),
+            &mod_a_v2,
+            vec![],
+        ),
+        make_archive_mod(
+            "mod-b",
+            "1.0.0",
+            Some("mod"),
+            vec![],
+            format!("{count_base}/b-v1.zip"),
+            &mod_b_v1,
+            vec![],
+        ),
+        make_archive_mod(
+            "mod-c",
+            "1.0.0",
+            Some("mod"),
+            vec![],
+            format!("{count_base}/c-v1.zip"),
+            &mod_b_v1,
+            vec![],
+        ),
+    ]);
+
+    let running_engine = h.engine.clone().with_running_process_probe(|_| {
+        Some(RunningProcess {
+            executable: GAME_EXE.to_string(),
+            pid: 9999,
+        })
+    });
+
+    let assert_game_running = |label: &str, err: AppError| {
+        assert!(
+            matches!(
+                err,
+                AppError::GameRunning {
+                    ref game_id,
+                    ref executable,
+                    pid: 9999,
+                } if game_id == GAME_ID && executable == GAME_EXE
+            ),
+            "{label} expected GameRunning, got {err:?}"
+        );
+    };
+
+    // 1. install_mod
+    assert_game_running(
+        "install_mod",
+        running_engine
+            .install_mod(&cat_v2, GAME_ID, "mod-c", CancellationToken::new())
+            .await
+            .expect_err("install_mod must block"),
+    );
+    // 2. update_mod
+    assert_game_running(
+        "update_mod",
+        running_engine
+            .update_mod(&cat_v2, GAME_ID, "mod-a", CancellationToken::new())
+            .await
+            .expect_err("update_mod must block"),
+    );
+    // 3. update_all
+    assert_game_running(
+        "update_all",
+        running_engine
+            .update_all(&cat_v2, GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("update_all must block"),
+    );
+    // 4. enable_mod
+    assert_game_running(
+        "enable_mod",
+        running_engine
+            .enable_mod(Some(&cat_v2), GAME_ID, "mod-b", false, CancellationToken::new())
+            .await
+            .expect_err("enable_mod must block"),
+    );
+    // 5. disable_mod
+    assert_game_running(
+        "disable_mod",
+        running_engine
+            .disable_mod(GAME_ID, "mod-a", false, CancellationToken::new())
+            .await
+            .expect_err("disable_mod must block"),
+    );
+    // 6. disable_all_mods
+    assert_game_running(
+        "disable_all_mods",
+        running_engine
+            .disable_all_mods(GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("disable_all_mods must block"),
+    );
+    // 7. uninstall_mod
+    assert_game_running(
+        "uninstall_mod",
+        running_engine
+            .uninstall_mod(GAME_ID, "mod-a", false, false, CancellationToken::new())
+            .await
+            .expect_err("uninstall_mod must block"),
+    );
+    // 8. repair_mod
+    assert_game_running(
+        "repair_mod",
+        running_engine
+            .repair_mod(Some(&cat_v2), GAME_ID, "mod-a", CancellationToken::new())
+            .await
+            .expect_err("repair_mod must block"),
+    );
+    // 9. restore_vanilla_snapshot
+    assert_game_running(
+        "restore_vanilla_snapshot",
+        running_engine
+            .restore_vanilla_snapshot(Some(&cat_v2), GAME_ID, CancellationToken::new())
+            .await
+            .expect_err("restore_vanilla_snapshot must block"),
+    );
+    // 10. apply_loadout
+    let cur_state = h.state_store.load().await.expect("load state");
+    let plan = plan_loadout(
+        &LoadoutCode {
+            game_id: GAME_ID.into(),
+            mod_ids: vec!["mod-b".into()],
+        },
+        &cat_v2,
+        &cur_state,
+        false,
+    );
+    assert!(plan.can_apply(), "plan must be applicable");
+    assert_game_running(
+        "apply_loadout",
+        running_engine
+            .apply_loadout(&cat_v2, &plan, CancellationToken::new())
+            .await
+            .expect_err("apply_loadout must block"),
+    );
+
+    count_handle.abort();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no HTTP download attempts may run when game is running"
+    );
+    assert_tmp_clean(&h.game_path);
+    assert_eq!(
+        fs::read(h.game_path.join("BepInEx/plugins/a.dll")).unwrap(),
+        b"corrupt",
+        "on-disk file must remain untouched"
+    );
+    let after = h.state_store.load().await.expect("load state after");
+    assert!(after.games[GAME_ID].mods["mod-a"].enabled);
+    assert!(!after.games[GAME_ID].mods["mod-b"].enabled);
+    assert_eq!(
+        after.games[GAME_ID].vanilla_snapshot,
+        vec!["mod-b".to_string()],
+        "vanilla_snapshot must not be cleared on GameRunning rejection"
+    );
+}
+
+#[tokio::test]
+async fn game_running_does_not_block_reconcile_or_verify_integrity() {
+    use crate::platform::RunningProcess;
+
+    let h = setup_harness().await;
+    let mod_a = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+    let server = start_server(vec![("/a.zip".into(), mod_a.clone())]).await;
+    let cat = make_catalog(vec![make_archive_mod(
+        "mod-a",
+        "1.0.0",
+        Some("mod"),
+        vec![],
+        format!("http://{}/a.zip", server.addr),
+        &mod_a,
+        vec![],
+    )]);
+    h.engine
+        .install_mod(&cat, GAME_ID, "mod-a", CancellationToken::new())
+        .await
+        .expect("install");
+
+    let running_engine = h.engine.clone().with_running_process_probe(|_| {
+        Some(RunningProcess {
+            executable: GAME_EXE.to_string(),
+            pid: 4242,
+        })
+    });
+
+    let gs = running_engine
+        .reconcile_game(GAME_ID)
+        .await
+        .expect("reconcile_game must not block while running");
+    assert!(gs.mods["mod-a"].enabled);
+
+    let verify = running_engine
+        .verify_mod_integrity(GAME_ID, "mod-a", CancellationToken::new())
+        .await
+        .expect("verify_mod_integrity must not block while running");
+    assert!(verify.ok);
+}
+
+#[tokio::test]
+async fn missing_folder_disable_and_uninstall_still_clean_orphans_with_running_probe() {
+    use crate::platform::RunningProcess;
+
+    let h = setup_harness().await;
+    let mod_a = make_zip(&[("BepInEx/plugins/a.dll", b"a-v1")]);
+    let mod_b = make_zip(&[("BepInEx/plugins/b.dll", b"b-v1")]);
+    let server = start_server(vec![
+        ("/a.zip".into(), mod_a.clone()),
+        ("/b.zip".into(), mod_b.clone()),
+    ])
+    .await;
+    let cat = make_catalog(vec![
+        make_archive_mod(
+            "mod-a",
+            "1.0.0",
+            Some("mod"),
+            vec![],
+            format!("http://{}/a.zip", server.addr),
+            &mod_a,
+            vec![],
+        ),
+        make_archive_mod(
+            "mod-b",
+            "1.0.0",
+            Some("mod"),
+            vec![],
+            format!("http://{}/b.zip", server.addr),
+            &mod_b,
+            vec![],
+        ),
+    ]);
+    h.engine
+        .install_mod(&cat, GAME_ID, "mod-a", CancellationToken::new())
+        .await
+        .expect("install a");
+    h.engine
+        .install_mod(&cat, GAME_ID, "mod-b", CancellationToken::new())
+        .await
+        .expect("install b");
+
+    // Delete the deployed game folder from disk.
+    fs::remove_dir_all(&h.game_path).expect("delete game dir");
+
+    let running_engine = h.engine.clone().with_running_process_probe(|_| {
+        Some(RunningProcess {
+            executable: GAME_EXE.to_string(),
+            pid: 5555,
+        })
+    });
+
+    let disabled = running_engine
+        .disable_mod(GAME_ID, "mod-a", false, CancellationToken::new())
+        .await
+        .expect("missing-folder disable_mod must clean orphans");
+    assert_eq!(disabled, vec!["mod-a".to_string()]);
+
+    let uninstalled = running_engine
+        .uninstall_mod(GAME_ID, "mod-b", false, false, CancellationToken::new())
+        .await
+        .expect("missing-folder uninstall_mod must clean orphans");
+    assert_eq!(uninstalled, vec!["mod-b".to_string()]);
+}

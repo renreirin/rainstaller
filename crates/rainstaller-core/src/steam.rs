@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::GameDetect,
+    catalog::{Game, GameDetect},
     error::{AppError, Result, map_io_error},
     platform,
 };
@@ -381,6 +381,19 @@ fn load_library_roots_sync(raw_root: &Path) -> Result<Vec<PathBuf>> {
     Ok(roots)
 }
 
+fn canonical_or_dedup_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| clean_os_path(path));
+    let raw = resolved.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(verbatim)
+    } else {
+        resolved
+    };
+    path_dedup_key(&clean_os_path(&stripped))
+}
+
 /// Reports whether `dir` contains `executable` as an existing regular file.
 pub fn verify_folder_sync(dir: &Path, executable: &str) -> bool {
     let exe_trimmed = executable.trim();
@@ -440,6 +453,46 @@ impl SteamDetector {
     pub async fn library_roots(&self) -> Result<Vec<PathBuf>> {
         let root = self.resolve_root().await?;
         tokio::task::spawn_blocking(move || load_library_roots_sync(&root)).await?
+    }
+
+    /// Returns `true` when `game` has a valid non-zero `steam_app_id` and `game_dir` resolves to
+    /// the `steamapps/common/<installdir>` path declared in an `appmanifest_<appId>.acf` across
+    /// the detected Steam libraries.
+    pub async fn is_steam_managed_install(&self, game_dir: &Path, game: &Game) -> bool {
+        let Some(app_id) = game.detect.steam_app_id.filter(|&id| id > 0) else {
+            return false;
+        };
+        if game_dir.as_os_str().is_empty()
+            || game_dir.to_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return false;
+        }
+        let Ok(roots) = self.library_roots().await else {
+            return false;
+        };
+        let target_dir = game_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let target_key = canonical_or_dedup_key(&target_dir);
+            let acf_name = format!("appmanifest_{app_id}.acf");
+            for root in &roots {
+                let Some(install_dir) =
+                    read_app_manifest_install_dir(&root.join("steamapps").join(&acf_name))
+                else {
+                    continue;
+                };
+                let Some(candidate) =
+                    join_rel_slash(&root.join("steamapps").join("common"), &install_dir)
+                else {
+                    continue;
+                };
+                if is_existing_dir(&candidate) && canonical_or_dedup_key(&candidate) == target_key {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Searches all Steam libraries for the game using `appmanifest_<appId>.acf` first,
@@ -802,5 +855,109 @@ mod tests {
         );
         assert!(!verify_folder_sync(Path::new(""), "Game.exe"));
         assert!(!verify_folder_sync(dir.path(), "  "));
+    }
+
+    #[tokio::test]
+    async fn is_steam_managed_install_matches_acf_dir_across_libraries() {
+        let dir = TempDir::new().expect("temp dir");
+        let steam_root = dir.path().join("Steam");
+        let secondary_root = dir.path().join("SteamLib2");
+        let primary_game = steam_root.join("steamapps").join("common").join("RoR2");
+        let secondary_game = secondary_root
+            .join("steamapps")
+            .join("common")
+            .join("GTFO");
+        let unmanifested_game = steam_root.join("steamapps").join("common").join("NoAcf");
+        let standalone_game = dir.path().join("Standalone").join("RoR2");
+
+        for p in [
+            &primary_game,
+            &secondary_game,
+            &unmanifested_game,
+            &standalone_game,
+        ] {
+            fs::create_dir_all(p).expect("mkdir game");
+        }
+        fs::write(
+            steam_root.join("steamapps").join("libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} \"1\" {{ \"path\" \"{}\" }} }}\n",
+                steam_root.to_string_lossy().replace('\\', "\\\\"),
+                secondary_root.to_string_lossy().replace('\\', "\\\\"),
+            ),
+        )
+        .expect("write vdf");
+        fs::write(
+            steam_root.join("steamapps").join("appmanifest_632360.acf"),
+            "\"AppState\" { \"installdir\" \"RoR2\" }\n",
+        )
+        .expect("write primary acf");
+        fs::write(
+            secondary_root
+                .join("steamapps")
+                .join("appmanifest_493520.acf"),
+            "\"AppState\" { \"installdir\" \"GTFO\" }\n",
+        )
+        .expect("write secondary acf");
+
+        let detector = SteamDetector::with_root(steam_root);
+        let ror2 = crate::catalog::Game {
+            id: "ror2".into(),
+            name: "Risk of Rain 2".into(),
+            detect: GameDetect {
+                steam_app_id: Some(632360),
+                steam_folder_name: Some("RoR2".into()),
+                executable: "Risk of Rain 2.exe".into(),
+            },
+        };
+        let gtfo = crate::catalog::Game {
+            id: "gtfo".into(),
+            name: "GTFO".into(),
+            detect: GameDetect {
+                steam_app_id: Some(493520),
+                steam_folder_name: Some("GTFO".into()),
+                executable: "GTFO.exe".into(),
+            },
+        };
+        let no_acf = crate::catalog::Game {
+            id: "no-acf".into(),
+            name: "NoAcf".into(),
+            detect: GameDetect {
+                steam_app_id: Some(999999),
+                steam_folder_name: Some("NoAcf".into()),
+                executable: "NoAcf.exe".into(),
+            },
+        };
+        let non_steam = crate::catalog::Game {
+            id: "non-steam".into(),
+            name: "NonSteam".into(),
+            detect: GameDetect {
+                steam_app_id: None,
+                steam_folder_name: None,
+                executable: "Game.exe".into(),
+            },
+        };
+
+        assert!(detector.is_steam_managed_install(&primary_game, &ror2).await);
+        assert!(
+            detector
+                .is_steam_managed_install(&secondary_game, &gtfo)
+                .await
+        );
+        assert!(
+            !detector
+                .is_steam_managed_install(&standalone_game, &ror2)
+                .await
+        );
+        assert!(
+            !detector
+                .is_steam_managed_install(&unmanifested_game, &no_acf)
+                .await
+        );
+        assert!(
+            !detector
+                .is_steam_managed_install(&primary_game, &non_steam)
+                .await
+        );
     }
 }

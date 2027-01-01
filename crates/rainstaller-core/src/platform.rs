@@ -5,13 +5,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::error::{AppError, Result, map_io_error};
+use crate::{
+    config::{GameLaunchOptions, LaunchMode},
+    error::{AppError, Result, map_io_error},
+};
 
-/// Distinguishes direct executable launch from `steam://` protocol fallback.
+/// Outcome of resolving and initiating a game launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchOutcome {
     DirectExe,
-    SteamFallback,
+    Steam,
+    NeedsLaunchChoice,
+}
+
+/// Active process discovered running from inside a game installation directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProcess {
+    pub executable: String,
+    pub pid: u32,
 }
 
 /// Result of attempting to open a mod config file via OS file association or Explorer fallback.
@@ -225,6 +236,200 @@ fn is_blank_path(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
 
+fn normalized_path_components(path: &Path) -> Vec<String> {
+    if is_blank_path(path) {
+        return Vec::new();
+    }
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
+        verbatim.to_string()
+    } else {
+        raw.into_owned()
+    };
+
+    let normalized = if cfg!(windows) {
+        stripped.replace('/', "\\")
+    } else {
+        stripped
+    };
+
+    let mut comps = Vec::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            other => {
+                let s = other.as_os_str().to_string_lossy();
+                if cfg!(windows) {
+                    comps.push(s.to_lowercase());
+                } else {
+                    comps.push(s.into_owned());
+                }
+            }
+        }
+    }
+    comps
+}
+
+fn match_process_in_dir_components(
+    dir_comps: &[String],
+    pid: u32,
+    proc_path: &Path,
+) -> Option<RunningProcess> {
+    let proc_comps = normalized_path_components(proc_path);
+    if proc_comps.len() <= dir_comps.len() || proc_comps[..dir_comps.len()] != *dir_comps {
+        return None;
+    }
+    let executable = proc_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| proc_path.to_string_lossy().into_owned());
+    Some(RunningProcess { executable, pid })
+}
+
+/// Returns the first process in `processes` whose executable image resides inside `game_dir`.
+///
+/// Compares canonicalized/normalized path components (case-insensitively on Windows), rejecting
+/// sibling prefix collisions such as `C:\Games\GTFO` vs `C:\Games\GTFO2\GTFO.exe`.
+pub fn find_running_process_in_dir(
+    game_dir: &Path,
+    processes: &[(u32, PathBuf)],
+) -> Option<RunningProcess> {
+    let dir_comps = normalized_path_components(game_dir);
+    if dir_comps.is_empty() {
+        return None;
+    }
+    for (pid, proc_path) in processes {
+        if let Some(hit) = match_process_in_dir_components(&dir_comps, *pid, proc_path) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+struct HandleGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: `self.0` is an owned Win32 kernel handle opened by CreateToolhelp32Snapshot or OpenProcess.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_process_image_path(handle: windows::Win32::Foundation::HANDLE) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::{
+        Win32::{
+            Foundation::ERROR_INSUFFICIENT_BUFFER,
+            System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW},
+        },
+        core::PWSTR,
+    };
+
+    const INITIAL_CAP: usize = 1024;
+    const MAX_CAP: usize = 32_768;
+
+    let mut cap = INITIAL_CAP;
+    loop {
+        let mut buf = vec![0u16; cap];
+        let mut len = cap as u32;
+        // SAFETY: `buf` holds `len` writable UTF-16 code units for the duration of the call.
+        let res = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        };
+        match res {
+            Ok(()) => {
+                let actual = (len as usize).min(buf.len());
+                if actual == 0 {
+                    return None;
+                }
+                return Some(PathBuf::from(OsString::from_wide(&buf[..actual])));
+            }
+            Err(err) if err.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() && cap < MAX_CAP => {
+                cap = (cap * 2).min(MAX_CAP);
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Enumerates running Windows processes via Toolhelp and returns the first process executing from
+/// inside `game_dir`. Best-effort: returns `None` if snapshot creation fails or access is denied.
+#[cfg(windows)]
+pub fn find_running_game_process_os(game_dir: &Path) -> Option<RunningProcess> {
+    use std::mem::size_of;
+    use windows::Win32::System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+
+    let dir_comps = normalized_path_components(game_dir);
+    if dir_comps.is_empty() {
+        return None;
+    }
+
+    // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointer arguments.
+    let snapshot_handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let _snapshot = HandleGuard(snapshot_handle);
+
+    let self_pid = std::process::id();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    // SAFETY: `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()` and `snapshot_handle` is valid.
+    if unsafe { Process32FirstW(snapshot_handle, &mut entry) }.is_err() {
+        return None;
+    }
+
+    loop {
+        let pid = entry.th32ProcessID;
+        if pid != 0 && pid != self_pid {
+            // SAFETY: Requesting limited query access for a single PID; closed immediately by `HandleGuard`.
+            if let Ok(proc_handle) =
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            {
+                let _proc_guard = HandleGuard(proc_handle);
+                if let Some(image_path) = query_process_image_path(proc_handle)
+                    && let Some(hit) = match_process_in_dir_components(&dir_comps, pid, &image_path)
+                {
+                    return Some(hit);
+                }
+            }
+        }
+        // SAFETY: `entry.dwSize` remains valid and `snapshot_handle` is live until `_snapshot` drops.
+        if unsafe { Process32NextW(snapshot_handle, &mut entry) }.is_err() {
+            break;
+        }
+    }
+
+    None
+}
+
+#[cfg(not(windows))]
+pub fn find_running_game_process_os(_game_dir: &Path) -> Option<RunningProcess> {
+    None
+}
+
 fn clean_dir_for_launch(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
@@ -329,31 +534,132 @@ pub fn resolve_game_exe_sync(game_id: &str, game_dir: &Path, executable: &str) -
     Ok(exe_path)
 }
 
-/// Validates game folder/exe containment, attempts detached direct spawn with `current_dir == game_dir`,
-/// and falls back to `steam://rungameid/<id>` only if spawning fails and `steam_app_id` is numeric.
+/// Parses custom Direct launch arguments into argv tokens using Win32 `CommandLineToArgvW`
+/// quoting and backslash rules (zero shell interpolation; rejects NUL bytes and unclosed quotes).
+pub fn parse_launch_args(raw: &str) -> Result<Vec<String>> {
+    if raw.contains('\0') {
+        return Err(AppError::InvalidInput(
+            "launch arguments cannot contain NUL bytes".into(),
+        ));
+    }
+
+    let mut args = Vec::new();
+    let mut chars = raw.chars().peekable();
+
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            break;
+        }
+
+        let mut arg = String::new();
+        let mut in_quotes = false;
+
+        while let Some(&next) = chars.peek() {
+            if !in_quotes && next.is_whitespace() {
+                break;
+            }
+            let ch = chars.next().expect("peeked char");
+            match ch {
+                '\\' => {
+                    let mut bs = 1usize;
+                    while chars.peek() == Some(&'\\') {
+                        chars.next();
+                        bs += 1;
+                    }
+                    if chars.peek() == Some(&'"') {
+                        for _ in 0..(bs / 2) {
+                            arg.push('\\');
+                        }
+                        chars.next();
+                        if bs % 2 == 1 {
+                            arg.push('"');
+                        } else if in_quotes && chars.peek() == Some(&'"') {
+                            chars.next();
+                            arg.push('"');
+                        } else {
+                            in_quotes = !in_quotes;
+                        }
+                    } else {
+                        for _ in 0..bs {
+                            arg.push('\\');
+                        }
+                    }
+                }
+                '"' => {
+                    if in_quotes && chars.peek() == Some(&'"') {
+                        chars.next();
+                        arg.push('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                }
+                other => {
+                    arg.push(other);
+                }
+            }
+        }
+
+        if in_quotes {
+            return Err(AppError::InvalidInput(
+                "unclosed quote in launch arguments".into(),
+            ));
+        }
+        args.push(arg);
+    }
+
+    Ok(args)
+}
+
+/// Validates game folder/exe containment and resolves launch execution according to the game's
+/// configured [`LaunchMode`], custom Direct arguments, and Steam library ownership.
+#[allow(clippy::too_many_arguments)]
 pub fn launch_game_sync_with<S, O>(
     game_id: &str,
     game_dir: &Path,
     executable: &str,
     steam_app_id: Option<&str>,
+    launch_options: &GameLaunchOptions,
+    is_steam_managed: bool,
     mut spawn_exe: S,
     mut open_url: O,
 ) -> Result<LaunchOutcome>
 where
-    S: FnMut(&Path, &Path) -> Result<()>,
+    S: FnMut(&Path, &Path, &[String]) -> Result<()>,
     O: FnMut(&str) -> Result<()>,
 {
     let exe_path = resolve_game_exe_sync(game_id, game_dir, executable)?;
     let launch_dir = clean_dir_for_launch(game_dir);
-    let spawn_err = match spawn_exe(&exe_path, &launch_dir) {
-        Ok(()) => return Ok(LaunchOutcome::DirectExe),
-        Err(err) => err,
-    };
-    if let Some(app_id) = steam_app_id.filter(|id| is_valid_steam_app_id(id)) {
-        let url = format!("steam://rungameid/{app_id}");
-        return open_url(&url).map(|()| LaunchOutcome::SteamFallback);
+    let valid_steam_id = steam_app_id.filter(|id| is_valid_steam_app_id(id));
+
+    match launch_options.mode {
+        LaunchMode::Steam => {
+            if let Some(app_id) = valid_steam_id {
+                let url = format!("steam://rungameid/{app_id}");
+                open_url(&url).map(|()| LaunchOutcome::Steam)
+            } else {
+                let tokens = parse_launch_args(&launch_options.args)?;
+                spawn_exe(&exe_path, &launch_dir, &tokens).map(|()| LaunchOutcome::DirectExe)
+            }
+        }
+        LaunchMode::Direct => {
+            let tokens = parse_launch_args(&launch_options.args)?;
+            spawn_exe(&exe_path, &launch_dir, &tokens).map(|()| LaunchOutcome::DirectExe)
+        }
+        LaunchMode::Auto => match valid_steam_id {
+            None => {
+                let tokens = parse_launch_args(&launch_options.args)?;
+                spawn_exe(&exe_path, &launch_dir, &tokens).map(|()| LaunchOutcome::DirectExe)
+            }
+            Some(app_id) if is_steam_managed => {
+                let url = format!("steam://rungameid/{app_id}");
+                open_url(&url).map(|()| LaunchOutcome::Steam)
+            }
+            Some(_) => Ok(LaunchOutcome::NeedsLaunchChoice),
+        },
     }
-    Err(spawn_err)
 }
 
 /// Validates that `path` is an existing directory and opens it in the OS file manager.
@@ -596,7 +902,7 @@ fn open_file_os(_path: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) fn spawn_game_exe_os(exe_path: &Path, game_dir: &Path) -> Result<()> {
+pub(crate) fn spawn_game_exe_os(exe_path: &Path, game_dir: &Path, args: &[String]) -> Result<()> {
     use std::{
         os::windows::process::CommandExt,
         process::{Command, Stdio},
@@ -607,6 +913,7 @@ pub(crate) fn spawn_game_exe_os(exe_path: &Path, game_dir: &Path) -> Result<()> 
     let clean_dir = clean_windows_path(game_dir);
     // Avoid CREATE_NO_WINDOW so GUI games and optional BepInEx consoles stay visible.
     Command::new(&clean_exe)
+        .args(args)
         .current_dir(&clean_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -618,7 +925,11 @@ pub(crate) fn spawn_game_exe_os(exe_path: &Path, game_dir: &Path) -> Result<()> 
 }
 
 #[cfg(not(windows))]
-pub(crate) fn spawn_game_exe_os(_exe_path: &Path, _game_dir: &Path) -> Result<()> {
+pub(crate) fn spawn_game_exe_os(
+    _exe_path: &Path,
+    _game_dir: &Path,
+    _args: &[String],
+) -> Result<()> {
     Err(AppError::InvalidInput(
         "game launch is not supported on this OS".into(),
     ))
@@ -875,85 +1186,214 @@ mod tests {
     }
 
     #[test]
-    fn launch_game_spawns_detached_with_game_dir_cwd_and_skips_fallback() {
-        let dir = TempDir::new().expect("temp dir");
-        let exe = dir.path().join("Game.exe");
-        std::fs::write(&exe, b"bin").expect("write exe");
-
-        let mut spawned = Vec::new();
-        let mut opened = Vec::new();
-        let outcome = launch_game_sync_with(
-            "ror2",
-            dir.path(),
-            "Game.exe",
-            Some("632360"),
-            |p, cwd| {
-                spawned.push((p.to_path_buf(), cwd.to_path_buf()));
-                Ok(())
-            },
-            |url| {
-                opened.push(url.to_string());
-                Ok(())
-            },
-        )
-        .expect("launch ok");
-
-        assert_eq!(outcome, LaunchOutcome::DirectExe);
-        assert_eq!(spawned.len(), 1);
-        assert_eq!(spawned[0].0, exe);
-        assert_eq!(spawned[0].1, dir.path());
-        assert!(opened.is_empty(), "steam fallback must not run on success");
+    fn parse_launch_args_follows_win32_command_line_rules() {
+        assert_eq!(parse_launch_args("").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_launch_args("   \t\r\n  ").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_launch_args(r"-dir C:\Games\GTFO --fullscreen").unwrap(),
+            vec!["-dir", r"C:\Games\GTFO", "--fullscreen"]
+        );
+        assert_eq!(
+            parse_launch_args(r#"--log "my log file.txt" --cfg="C:\My Games\cfg.ini""#).unwrap(),
+            vec!["--log", "my log file.txt", r"--cfg=C:\My Games\cfg.ini"]
+        );
+        // 2n backslashes before '"' emit n backslashes + toggle quote;
+        // 2n+1 emit n backslashes + literal '"'; backslashes not preceding '"' stay literal.
+        assert_eq!(
+            parse_launch_args(r#""C:\My Games\GTFO\\" "say \"hi\"" "\\server\share" """#).unwrap(),
+            vec![r"C:\My Games\GTFO\", r#"say "hi""#, r"\\server\share", "",]
+        );
+        // Doubled quotes inside a quoted argument emit a literal '"' and remain quoted.
+        assert_eq!(
+            parse_launch_args(r#""a""b" """" "C:\Games\\""x""#).unwrap(),
+            vec![r#"a"b"#, "\"", r#"C:\Games\"x"#]
+        );
     }
 
     #[test]
-    fn launch_game_spawn_failure_with_numeric_steam_id_falls_back_to_steam_url() {
-        let dir = TempDir::new().expect("temp dir");
-        std::fs::write(dir.path().join("Game.exe"), b"bin").expect("write exe");
-
-        let mut opened = Vec::new();
-        let outcome = launch_game_sync_with(
-            "ror2",
-            dir.path(),
-            "Game.exe",
-            Some("632360"),
-            |_, _| Err(AppError::Io(std::io::Error::other("access denied"))),
-            |url| {
-                opened.push(url.to_string());
-                Ok(())
-            },
-        )
-        .expect("fallback succeeds");
-
-        assert_eq!(outcome, LaunchOutcome::SteamFallback);
-        assert_eq!(opened, vec!["steam://rungameid/632360"]);
-    }
-
-    #[test]
-    fn launch_game_spawn_failure_without_or_non_numeric_steam_id_errors_without_fallback() {
-        let dir = TempDir::new().expect("temp dir");
-        std::fs::write(dir.path().join("Game.exe"), b"bin").expect("write exe");
-
-        for app_id in [None, Some(""), Some("abc"), Some("123abc"), Some("0")] {
-            let mut opened = Vec::new();
-            let err = launch_game_sync_with(
-                "ror2",
-                dir.path(),
-                "Game.exe",
-                app_id,
-                |_, _| Err(AppError::Io(std::io::Error::other("spawn failed"))),
-                |url| {
-                    opened.push(url.to_string());
-                    Ok(())
-                },
-            )
-            .expect_err("must fail without valid steam app id");
-            assert!(matches!(err, AppError::Io(_)), "got {err:?}");
-            assert!(opened.is_empty(), "must not call fallback for {app_id:?}");
+    fn parse_launch_args_rejects_unclosed_quote_and_nul() {
+        for bad in [
+            "\"unterminated",
+            r#"--path "C:\Games\""#,
+            "--arg\0evil",
+            "\"ok\" \0",
+        ] {
+            let err = parse_launch_args(bad).expect_err("must reject invalid args");
+            assert!(
+                matches!(err, AppError::InvalidInput(_)),
+                "expected InvalidInput for {bad:?}, got {err:?}"
+            );
         }
     }
 
     #[test]
+    fn launch_game_matrix_covers_auto_steam_and_direct_modes() {
+        use crate::config::{GameLaunchOptions, LaunchMode};
+
+        let dir = TempDir::new().expect("temp dir");
+        let exe = dir.path().join("Game.exe");
+        std::fs::write(&exe, b"bin").expect("write exe");
+
+        // 1. Direct mode spawns exe with parsed args and does NOT fall back to Steam on spawn error.
+        let mut spawned = Vec::new();
+        let mut opened = Vec::new();
+        let opts = GameLaunchOptions {
+            mode: LaunchMode::Direct,
+            args: r#"-dir C:\Games\GTFO --log "my log.txt""#.into(),
+        };
+        let outcome = launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            &opts,
+            true,
+            |p, cwd, args| {
+                spawned.push((p.to_path_buf(), cwd.to_path_buf(), args.to_vec()));
+                Ok(())
+            },
+            |url| {
+                opened.push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect("direct launch ok");
+        assert_eq!(outcome, LaunchOutcome::DirectExe);
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].0, exe);
+        assert_eq!(spawned[0].1, dir.path());
+        assert_eq!(
+            spawned[0].2,
+            vec!["-dir", r"C:\Games\GTFO", "--log", "my log.txt"]
+        );
+        assert!(opened.is_empty());
+
+        let direct_err = launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            &opts,
+            true,
+            |_, _, _| Err(AppError::Io(std::io::Error::other("spawn failed"))),
+            |url| {
+                opened.push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect_err("direct spawn error must not fall back to steam");
+        assert!(matches!(direct_err, AppError::Io(_)));
+        assert!(opened.is_empty());
+
+        // 2. Steam mode with valid steam_app_id opens steam://rungameid/<id>.
+        let steam_opts = GameLaunchOptions {
+            mode: LaunchMode::Steam,
+            args: String::new(),
+        };
+        let outcome = launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            &steam_opts,
+            false,
+            |_, _, _| panic!("steam mode must not spawn exe"),
+            |url| {
+                opened.push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect("steam launch ok");
+        assert_eq!(outcome, LaunchOutcome::Steam);
+        assert_eq!(opened, vec!["steam://rungameid/632360"]);
+        opened.clear();
+
+        // 3. Steam mode without valid steam_app_id falls back to DirectExe.
+        let mut fallback_args = Vec::new();
+        let outcome = launch_game_sync_with(
+            "nonsteam",
+            dir.path(),
+            "Game.exe",
+            None,
+            &GameLaunchOptions {
+                mode: LaunchMode::Steam,
+                args: "--fast".into(),
+            },
+            false,
+            |_, _, args| {
+                fallback_args = args.to_vec();
+                Ok(())
+            },
+            |_| panic!("no steam url without app id"),
+        )
+        .expect("steam without app id falls back to direct");
+        assert_eq!(outcome, LaunchOutcome::DirectExe);
+        assert_eq!(fallback_args, vec!["--fast"]);
+
+        // 4. Auto mode: no steam_app_id -> DirectExe with args.
+        let auto_opts = GameLaunchOptions {
+            mode: LaunchMode::Auto,
+            args: "--windowed".into(),
+        };
+        let mut auto_args = Vec::new();
+        let outcome = launch_game_sync_with(
+            "nonsteam",
+            dir.path(),
+            "Game.exe",
+            None,
+            &auto_opts,
+            false,
+            |_, _, args| {
+                auto_args = args.to_vec();
+                Ok(())
+            },
+            |_| panic!("must not open steam url"),
+        )
+        .expect("auto non-steam ok");
+        assert_eq!(outcome, LaunchOutcome::DirectExe);
+        assert_eq!(auto_args, vec!["--windowed"]);
+
+        // 5. Auto mode: valid steam_app_id + steam_managed -> Steam.
+        let outcome = launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            &auto_opts,
+            true,
+            |_, _, _| panic!("steam-managed auto must not spawn exe"),
+            |url| {
+                opened.push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect("auto steam ok");
+        assert_eq!(outcome, LaunchOutcome::Steam);
+        assert_eq!(opened, vec!["steam://rungameid/632360"]);
+        opened.clear();
+
+        // 6. Auto mode: valid steam_app_id + !steam_managed -> NeedsLaunchChoice (no spawn/open).
+        let outcome = launch_game_sync_with(
+            "ror2",
+            dir.path(),
+            "Game.exe",
+            Some("632360"),
+            &auto_opts,
+            false,
+            |_, _, _| panic!("needs choice must not spawn"),
+            |_| panic!("needs choice must not open url"),
+        )
+        .expect("auto needs choice ok");
+        assert_eq!(outcome, LaunchOutcome::NeedsLaunchChoice);
+    }
+
+    #[test]
     fn launch_game_missing_or_deleted_folder_and_traversal_reject_without_fallback() {
+        use crate::config::GameLaunchOptions;
+
         let dir = TempDir::new().expect("temp dir");
         let missing = dir.path().join("deleted");
         let cases: Vec<(&Path, &str)> = vec![
@@ -972,7 +1412,9 @@ mod tests {
                 game_dir,
                 exe,
                 Some("632360"),
-                |_, _| {
+                &GameLaunchOptions::default(),
+                true,
+                |_, _, _| {
                     spawned = true;
                     Ok(())
                 },
@@ -1179,6 +1621,64 @@ mod tests {
         assert_eq!(
             std::fs::canonicalize(&res1).unwrap(),
             std::fs::canonicalize(&bepinex_cfg).unwrap()
+        );
+    }
+
+    #[test]
+    fn find_running_process_in_dir_matches_direct_and_nested_child_case_insensitively() {
+        let processes = vec![
+            (100, PathBuf::from(r"C:\Windows\System32\notepad.exe")),
+            (2048, PathBuf::from(r"c:\games\gtfo\bin\helper.exe")),
+            (4096, PathBuf::from(r"C:\Games\GTFO\GTFO.exe")),
+        ];
+        let hit = find_running_process_in_dir(Path::new(r"C:\Games\GTFO"), &processes)
+            .expect("must match child process");
+        assert_eq!(
+            hit,
+            RunningProcess {
+                executable: "helper.exe".to_string(),
+                pid: 2048,
+            }
+        );
+
+        let verbatim_hit = find_running_process_in_dir(Path::new(r"\\?\C:\Games\GTFO"), &processes)
+            .expect("verbatim game_dir must match normal process path");
+        assert_eq!(verbatim_hit, hit);
+    }
+
+    #[test]
+    fn find_running_process_in_dir_rejects_sibling_prefix_and_empty_dir() {
+        let processes = vec![
+            (101, PathBuf::from(r"C:\Games\GTFO2\GTFO.exe")),
+            (102, PathBuf::from(r"C:\Games\GTFO_backup\GTFO.exe")),
+            (103, PathBuf::from(r"C:\Games\GTFO")),
+        ];
+        assert_eq!(
+            find_running_process_in_dir(Path::new(r"C:\Games\GTFO"), &processes),
+            None
+        );
+        assert_eq!(find_running_process_in_dir(Path::new(""), &processes), None);
+        assert_eq!(
+            find_running_process_in_dir(Path::new("   "), &processes),
+            None
+        );
+    }
+
+    #[test]
+    fn find_running_process_in_dir_matches_canonical_tempdir_and_non_verbatim_process_path() {
+        let dir = TempDir::new().expect("temp dir");
+        let exe = dir.path().join("Game.exe");
+        std::fs::write(&exe, b"bin").expect("write exe");
+        let canon_dir = std::fs::canonicalize(dir.path()).expect("canonicalize");
+
+        let hit = find_running_process_in_dir(&canon_dir, &[(7777, exe.clone())])
+            .expect("canonical dir must match non-verbatim child");
+        assert_eq!(
+            hit,
+            RunningProcess {
+                executable: "Game.exe".to_string(),
+                pid: 7777,
+            }
         );
     }
 }

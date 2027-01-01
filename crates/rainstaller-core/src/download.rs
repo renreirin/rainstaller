@@ -294,6 +294,7 @@ impl Downloader {
                 Err(
                     err @ (AppError::Cancelled
                     | AppError::Io(_)
+                    | AppError::GameRunning { .. }
                     | AppError::FileLocked { .. }
                     | AppError::TaskJoin(_)
                     | AppError::InvalidInput(_)),

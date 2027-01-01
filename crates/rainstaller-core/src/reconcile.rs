@@ -352,6 +352,7 @@ impl DeployEngine {
         validate_mod_id_segment(&m.id)?;
 
         let game_dir = Self::resolve_deployed_game_dir_async(&cfg, &gs, game_id).await?;
+        self.ensure_game_not_running(&game_dir, game_id).await?;
 
         let game_dir_inspect = game_dir.clone();
         let m_inspect = m.clone();

@@ -243,6 +243,29 @@ pub fn validate_physical_rect(
     })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchMode {
+    #[default]
+    Auto,
+    Steam,
+    Direct,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameLaunchOptions {
+    #[serde(default)]
+    pub mode: LaunchMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub args: String,
+}
+
+impl GameLaunchOptions {
+    pub fn is_default(&self) -> bool {
+        self.mode == LaunchMode::Auto && self.args.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -275,6 +298,8 @@ pub struct Config {
     pub mod_sort: ModSort,
     #[serde(default)]
     pub mod_sort_dir: ModSortDir,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_launch_options: BTreeMap<String, GameLaunchOptions>,
 }
 
 fn default_true() -> bool {
@@ -303,6 +328,7 @@ impl Default for Config {
             dismissed_update_version: None,
             mod_sort: ModSort::default(),
             mod_sort_dir: ModSortDir::default(),
+            game_launch_options: BTreeMap::new(),
         }
     }
 }
@@ -323,6 +349,7 @@ pub struct ConfigPatch {
     pub dismissed_update_version: Option<Option<String>>,
     pub mod_sort: Option<ModSort>,
     pub mod_sort_dir: Option<ModSortDir>,
+    pub game_launch_options: Option<BTreeMap<String, Option<GameLaunchOptions>>>,
 }
 
 struct TempFileGuard {
@@ -432,6 +459,13 @@ fn normalize_config(cfg: &mut Config) -> Result<()> {
         .take()
         .map(|ver| ver.trim().to_string())
         .filter(|ver| !ver.is_empty());
+    cfg.game_launch_options.retain(|game_id, opts| {
+        if game_id.trim().is_empty() {
+            return false;
+        }
+        opts.args = opts.args.trim().to_string();
+        !opts.is_default()
+    });
     Ok(())
 }
 
@@ -577,6 +611,23 @@ impl ConfigStore {
                         }
                         _ => {
                             cfg.game_folders.remove(&game_id);
+                        }
+                    }
+                }
+            }
+            if let Some(game_launch_options) = patch.game_launch_options {
+                for (game_id, opts) in game_launch_options {
+                    match opts {
+                        Some(mut opts) if !game_id.trim().is_empty() => {
+                            opts.args = opts.args.trim().to_string();
+                            if opts.is_default() {
+                                cfg.game_launch_options.remove(&game_id);
+                            } else {
+                                cfg.game_launch_options.insert(game_id, opts);
+                            }
+                        }
+                        _ => {
+                            cfg.game_launch_options.remove(&game_id);
                         }
                     }
                 }
@@ -1402,5 +1453,87 @@ mod tests {
             assert_eq!(reloaded.mod_sort, sort);
             assert_eq!(reloaded.mod_sort_dir, dir_val);
         }
+    }
+
+    #[tokio::test]
+    async fn config_game_launch_options_roundtrip_and_default_pruning() {
+        let dir = TempDir::new().expect("temp dir");
+        let store = ConfigStore::new(dir.path().to_path_buf());
+
+        let mut patch_map = BTreeMap::new();
+        patch_map.insert(
+            "ror2".to_string(),
+            Some(GameLaunchOptions {
+                mode: LaunchMode::Direct,
+                args: "  --windowed -popupwindow  ".to_string(),
+            }),
+        );
+        patch_map.insert(
+            "gtfo".to_string(),
+            Some(GameLaunchOptions {
+                mode: LaunchMode::Steam,
+                args: String::new(),
+            }),
+        );
+        patch_map.insert(
+            "default-pruned".to_string(),
+            Some(GameLaunchOptions {
+                mode: LaunchMode::Auto,
+                args: "   ".to_string(),
+            }),
+        );
+
+        let updated = store
+            .update(ConfigPatch {
+                game_launch_options: Some(patch_map),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("update launch options");
+        assert_eq!(updated.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(
+            updated.game_launch_options.get("ror2"),
+            Some(&GameLaunchOptions {
+                mode: LaunchMode::Direct,
+                args: "--windowed -popupwindow".to_string(),
+            })
+        );
+        assert_eq!(
+            updated.game_launch_options.get("gtfo"),
+            Some(&GameLaunchOptions {
+                mode: LaunchMode::Steam,
+                args: String::new(),
+            })
+        );
+        assert!(
+            !updated.game_launch_options.contains_key("default-pruned"),
+            "default (Auto, empty) entry must be pruned"
+        );
+
+        let raw = fs::read_to_string(store.config_path()).expect("read config.toml");
+        assert!(raw.contains("mode = \"direct\""), "got:\n{raw}");
+        assert!(raw.contains("mode = \"steam\""), "got:\n{raw}");
+
+        let reloaded = store.load().await.expect("reload");
+        assert_eq!(reloaded.game_launch_options, updated.game_launch_options);
+
+        // Resetting an entry back to default (Auto, "") removes it from config.toml.
+        let mut reset_map = BTreeMap::new();
+        reset_map.insert(
+            "ror2".to_string(),
+            Some(GameLaunchOptions {
+                mode: LaunchMode::Auto,
+                args: String::new(),
+            }),
+        );
+        reset_map.insert("gtfo".to_string(), None);
+        let cleared = store
+            .update(ConfigPatch {
+                game_launch_options: Some(reset_map),
+                ..ConfigPatch::default()
+            })
+            .await
+            .expect("clear launch options");
+        assert!(cleared.game_launch_options.is_empty());
     }
 }
