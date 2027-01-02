@@ -1,9 +1,9 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
-    App, Bounds, BoxShadow, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    App, Bounds, BoxShadow, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     assets::IconName,
     base::{Button as BaseButton, ElementExt as _, Tab, Tabs, motion::transition},
     component::{h_flex, scroll::ScrollableElement as _, v_flex},
@@ -268,6 +268,8 @@ pub fn render_sidebar(
     width: f32,
     expanded: bool,
     dragging: bool,
+    pane_focus: &FocusHandle,
+    toggle_focus: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -562,6 +564,7 @@ pub fn render_sidebar(
 
     v_flex()
         .relative()
+        .track_focus(pane_focus)
         .w(px(width))
         .flex_shrink_0()
         .h_full()
@@ -572,6 +575,7 @@ pub fn render_sidebar(
         .child(
             BaseButton::new("toggle-sidebar")
                 .relative()
+                .track_focus(toggle_focus)
                 .accessibility_label(toggle_aria)
                 .aria_expanded(expanded)
                 .w_full()

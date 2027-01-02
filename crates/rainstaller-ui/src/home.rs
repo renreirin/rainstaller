@@ -1,15 +1,19 @@
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::Path,
+    rc::Rc,
     time::Duration,
 };
 
 use gpui_kit::{
-    App, ClickEvent, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    App, Bounds, ClickEvent, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
     assets::IconName,
+    base::ElementExt as _,
     component::{ActiveTheme as _, Icon, h_flex, scroll::ScrollableElement as _, v_flex},
-    div,
+    div, point,
     prelude::FluentBuilder as _,
     px,
 };
@@ -18,7 +22,7 @@ use rainstaller_core::GameState;
 use crate::{
     controls::{self, Tone},
     game_header, motion,
-    state::{self, AppModel, GameFolderInfo, ModFilter, OpsModel},
+    state::{self, AppModel, GameFolderInfo, ModFilter, OpenContextMenu, OpsModel},
     theme,
     window::RainstallerWindow,
 };
@@ -155,10 +159,12 @@ pub fn reconcile_card_focus_handles<T>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_home(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
+    pane_focus: &FocusHandle,
     card_focus_handles: &HashMap<String, FocusHandle>,
     home_cards_cue: &motion::MotionCue,
     window: &mut Window,
@@ -582,7 +588,28 @@ pub fn render_home(
                                 .text_color(p.muted),
                         ),
                 )
-                .child(motion::icon::icon_probe(card_icon_key))
+                .child(motion::icon::icon_probe(card_icon_key));
+            let key_view = ctx_view.clone();
+            let key_gid = ctx_gid.clone();
+            let card_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+            let card_bounds_action = Rc::clone(&card_bounds);
+            let card_el = card_el
+                .on_action(move |_: &OpenContextMenu, window, cx| {
+                    let anchor = card_bounds_action
+                        .get()
+                        .map(|bounds| {
+                            point(
+                                bounds.origin.x + px(24.0).min(bounds.size.width * 0.5),
+                                bounds.origin.y + bounds.size.height * 0.5,
+                            )
+                        })
+                        .unwrap_or_else(|| point(px(24.0), px(24.0)));
+                    let items =
+                        game_header::build_game_context_menu(key_view.clone(), key_gid.clone(), cx);
+                    key_view.update(cx, |this, cx| {
+                        this.open_keyboard_context_menu(anchor, items, window, cx);
+                    });
+                })
                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     cx.stop_propagation();
                     let items =
@@ -591,14 +618,18 @@ pub fn render_home(
                         this.open_context_menu(event.position, items, window, cx);
                     });
                 });
-            home_cards_cue.apply_slide_fade(
-                card_el,
-                base_dur,
-                Duration::from_millis(motion::stagger_delay_ms(idx)),
-                motion::SLIDE_PX,
-                window,
-                cx,
-            )
+            home_cards_cue
+                .apply_slide_fade(
+                    card_el,
+                    base_dur,
+                    Duration::from_millis(motion::stagger_delay_ms(idx)),
+                    motion::SLIDE_PX,
+                    window,
+                    cx,
+                )
+                .on_prepaint(move |bounds, _, _| {
+                    card_bounds.set(Some(bounds));
+                })
         })
         .collect();
 
@@ -619,6 +650,7 @@ pub fn render_home(
 
     div()
         .id("home-scroll")
+        .track_focus(pane_focus)
         .flex_1()
         .min_w_0()
         .min_h_0()

@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Window,
     assets::IconName,
     base::motion::transition,
@@ -166,11 +166,33 @@ fn toggle_row(
         .into_any_element()
 }
 
+pub(crate) fn keyboard_shortcut_rows() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("Home", "Ctrl+0"),
+        ("Switch game", "Ctrl+1–9"),
+        ("Cycle focus between panes", "F6 / Shift+F6"),
+        ("Search mods", "/ or Ctrl+F"),
+        ("Paste co-op loadout", "Ctrl+V"),
+        ("Launch active game", "F5"),
+        ("Navigate mod list", "↑ / ↓"),
+        ("Jump to first / last mod", "Home / End"),
+        ("Page through mod list", "PgUp / PgDn"),
+        ("Toggle or install focused mod", "Space"),
+        ("Inspect focused mod", "Enter"),
+        ("Open context menu", "Shift+F10 / Menu"),
+        ("Refresh catalog", "Ctrl+R"),
+        ("Toggle sidebar", "Ctrl+B"),
+        ("Open settings", "Ctrl+,"),
+        ("Dismiss dialog, inspector, or settings", "Esc"),
+    ]
+}
+
 pub fn render_settings(
     view: Entity<RainstallerWindow>,
     app_entity: &Entity<AppModel>,
     ops_entity: &Entity<OpsModel>,
     catalog_url_input: &Entity<InputState>,
+    pane_focus: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -1419,29 +1441,17 @@ pub fn render_settings(
                         ),
                 )
                 .child(
-                    v_flex()
-                        .gap(px(8.0))
-                        .pl(px(36.0))
-                        .child(shortcut_row("Home", &["Ctrl+0"], &p))
-                        .child(shortcut_row("Switch game", &["Ctrl+1–9"], &p))
-                        .child(shortcut_row("Search mods", &["/", "Ctrl+F"], &p))
-                        .child(shortcut_row("Launch active game", &["F5"], &p))
-                        .child(shortcut_row("Navigate mod list", &["↑ / ↓"], &p))
-                        .child(shortcut_row("Toggle or install focused mod", &["Space"], &p))
-                        .child(shortcut_row("Inspect focused mod", &["Enter"], &p))
-                        .child(shortcut_row("Refresh catalog", &["Ctrl+R"], &p))
-                        .child(shortcut_row("Toggle sidebar", &["Ctrl+B"], &p))
-                        .child(shortcut_row("Open settings", &["Ctrl+,"], &p))
-                        .child(shortcut_row(
-                            "Dismiss dialog, inspector, or settings",
-                            &["Esc"],
-                            &p,
-                        )),
+                    v_flex().gap(px(8.0)).pl(px(36.0)).children(
+                        keyboard_shortcut_rows()
+                            .iter()
+                            .map(|&(desc, keys)| shortcut_row(desc, keys, &p)),
+                    ),
                 ),
         );
 
     div()
         .id("settings-scroll")
+        .track_focus(pane_focus)
         .flex_1()
         .min_w_0()
         .min_h_0()
@@ -1484,26 +1494,75 @@ pub fn render_settings(
         )
 }
 
-fn shortcut_row(desc: &'static str, keys: &[&'static str], p: &ShellPalette) -> impl IntoElement {
+fn shortcut_row(desc: &'static str, keys: &'static str, p: &ShellPalette) -> impl IntoElement {
     h_flex()
         .justify_between()
         .items_center()
         .gap_4()
         .child(div().text_size(px(13.0)).text_color(p.ink).child(desc))
-        .child(
-            h_flex()
-                .gap(px(4.0))
-                .items_center()
-                .children(keys.iter().enumerate().flat_map(|(ix, key)| {
-                    let sep = (ix > 0).then(|| {
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(p.faint)
-                            .child("or")
-                            .into_any_element()
-                    });
-                    sep.into_iter()
-                        .chain(std::iter::once(controls::keycap(key, p).into_any_element()))
-                })),
-        )
+        .child(h_flex().gap(px(4.0)).items_center().children(
+            keys.split(" or ").enumerate().flat_map(|(ix, key)| {
+                let sep = (ix > 0).then(|| {
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(p.faint)
+                        .child("or")
+                        .into_any_element()
+                });
+                sep.into_iter()
+                    .chain(std::iter::once(controls::keycap(key, p).into_any_element()))
+            }),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::keyboard_shortcut_rows;
+
+    #[test]
+    fn keyboard_shortcut_rows_are_unique_non_empty_and_synced_with_shortcuts() {
+        let rows = keyboard_shortcut_rows();
+        assert!(!rows.is_empty());
+
+        let mut labels = HashSet::new();
+        let mut keys = HashSet::new();
+        for &(label, key) in rows {
+            assert!(!label.trim().is_empty(), "shortcut label must not be empty");
+            assert!(!key.trim().is_empty(), "shortcut key must not be empty");
+            assert!(
+                labels.insert(label),
+                "duplicate shortcut label `{label}` in settings card"
+            );
+            assert!(
+                keys.insert(key),
+                "duplicate shortcut key `{key}` in settings card"
+            );
+        }
+
+        for expected_key in [
+            "Ctrl+0",
+            "Ctrl+1–9",
+            "F6 / Shift+F6",
+            "/ or Ctrl+F",
+            "Ctrl+V",
+            "F5",
+            "↑ / ↓",
+            "Home / End",
+            "PgUp / PgDn",
+            "Space",
+            "Enter",
+            "Shift+F10 / Menu",
+            "Ctrl+R",
+            "Ctrl+B",
+            "Ctrl+,",
+            "Esc",
+        ] {
+            assert!(
+                rows.iter().any(|&(_, key)| key == expected_key),
+                "expected shortcut `{expected_key}` in keyboard_shortcut_rows()"
+            );
+        }
+    }
 }
